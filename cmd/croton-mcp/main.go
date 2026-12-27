@@ -80,7 +80,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	flags.SetOutput(io.Discard)
 	var configPath, bind, authorizer, cert, key, dir, publicOrigin, publicMode string
 	var tailnetBind, tailnetOwner, tailnetCert, tailnetKey string
-	var draftCallback bool // the flag was given, so an empty value is refused
+	var badDraftCallback bool // any value given was invalid, even if a later one is not
 	var localUpload bool
 	flags.StringVar(&configPath, "config", "", "absolute path to the Croton configuration file")
 	if command == "serve" {
@@ -120,9 +120,10 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		flags.StringVar(&tailnetOwner, "tailnet-owner", "", "owner's Tailscale user ID")
 		flags.StringVar(&tailnetCert, "tailnet-tls-cert", "", "private approval HTTPS certificate")
 		flags.StringVar(&tailnetKey, "tailnet-tls-key", "", "private approval HTTPS private key")
-		// Checked after parsing, so its error can name the flag.
+		// Reported after parsing, so the error can name the flag.
 		flags.Func("tailnet-draft-callback", "the one HTTPS redirect that private approval may grant mail.read and mail.draft", func(raw string) error {
-			settings.Tailnet.DraftCallback, draftCallback = raw, true
+			settings.Tailnet.DraftCallback = raw
+			badDraftCallback = badDraftCallback || !owneroauth.ValidDraftCallback(raw)
 			return nil
 		})
 		flags.BoolVar(&localUpload, "local-upload", false, "let every program of the serving user stage draft files on this Linux host")
@@ -141,8 +142,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	err := flags.Parse(arguments)
 	// Checked before other argument errors, because a flag without its value
 	// ends the command or takes the next flag as one.
-	if draftCallback && !owneroauth.ValidDraftCallback(settings.Tailnet.DraftCallback) ||
-		err != nil && err.Error() == "flag needs an argument: -tailnet-draft-callback" {
+	if badDraftCallback || err != nil && err.Error() == "flag needs an argument: -tailnet-draft-callback" {
 		return errors.New("use --tailnet-draft-callback with one exact HTTPS redirect URL")
 	}
 	if err != nil || (!forwardOwner && flags.NArg() != 0) {
@@ -185,7 +185,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			return errLocalUploadOS
 		}
 
-		if draftCallback && (tailnetBind == "" || tailnetOwner == "" || tailnetCert == "" || tailnetKey == "" || settings.Tailnet.Origin == "" || settings.Tailnet.TailnetID == "") {
+		if settings.Tailnet.DraftCallback != "" && (tailnetBind == "" || tailnetOwner == "" || tailnetCert == "" || tailnetKey == "" || settings.Tailnet.Origin == "" || settings.Tailnet.TailnetID == "") {
 			return errors.New("--tailnet-draft-callback needs every other --tailnet flag")
 		}
 

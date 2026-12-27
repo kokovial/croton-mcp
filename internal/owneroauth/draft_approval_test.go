@@ -145,7 +145,7 @@ func TestTailnetDraftApproval(t *testing.T) {
 		}
 		for name, redirect := range map[string]string{
 			"trailing slash": draftCallback + "/", "path case": "https://client.test/Callback", "host case": "https://Client.test/callback",
-			"query": draftCallback + "?source=test", "empty query": draftCallback + "?",
+			"scheme case": "HTTPS://client.test/callback", "query": draftCallback + "?source=test", "empty query": draftCallback + "?",
 		} {
 			tests = append(tests, refusal{name, []string{redirect}, redirect, readDraft})
 		}

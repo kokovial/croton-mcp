@@ -196,6 +196,9 @@ func TestTailnetDraftCallback(t *testing.T) {
 		callback + " https://other.test/callback", callback + "?source=test https://other.test/callback", " " + callback, "https://client.test/" + strings.Repeat("a", 2048),
 	} {
 		requireError(t, invalid, with(value, others...)...)
+		// A valid callback before or after it does not hide it.
+		requireError(t, invalid, with(value, with(callback, others...)...)...)
+		requireError(t, invalid, with(callback, with(value, others...)...)...)
 	}
 	// Without its value, the flag ends the command or takes the next flag as one.
 	for _, bare := range []string{"--tailnet-draft-callback", "-tailnet-draft-callback"} {

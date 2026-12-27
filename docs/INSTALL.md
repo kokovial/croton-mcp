@@ -340,8 +340,8 @@ and create drafts and cannot send, move or delete mail, and the button reads
 connection needs its own approval. A request for `mail.draft` alone or with any
 other scope, or from a client with another or a second redirect, still needs
 the terminal, and so does every request for `mail.organize` or `mail.send`.
-`serve` takes one callback and refuses to start if the value is not one HTTPS
-redirect URL or another tailnet flag is missing.
+`serve` takes one callback and refuses to start if any value given is not one
+HTTPS redirect URL or another tailnet flag is missing.
 
 The callback decides only where the sign-in code is delivered. It does not
 prove who asked: anyone can start a sign-in that returns to it, and a client
