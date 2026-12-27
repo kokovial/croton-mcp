@@ -186,16 +186,12 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	switch form.Get("decision") {
 	case "approve":
 		// The approval drops a terminal request, so note first what it grants.
-		reviews := a.tailnetReviews()
-		i := slices.IndexFunc(reviews, func(r review) bool { return matches(r.RequestID, form.Get("request")) })
-		if i < 0 {
-			return errDenied
-		}
+		draft := slices.ContainsFunc(a.tailnetReviews(), func(r review) bool { return r.Draft && matches(r.RequestID, form.Get("request")) })
 		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), nil, true); err != nil {
 			return err
 		}
 		tmpl := privateApprovedPage
-		if reviews[i].Draft {
+		if draft {
 			tmpl = privateDraftApprovedPage
 		}
 		renderPage(w, http.StatusOK, tmpl, pageData{})
