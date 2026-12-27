@@ -2170,9 +2170,10 @@ under another name, is not refused or dropped for it: it is saved as
 inline, with its uploaded name and exact bytes, which Croton never re-encodes.
 `list_attachments` with `draftFingerprints` lists the saved type, and
 [`send_draft`](#send_draft) must approve exactly that type.
-[`edit_draft`](#edit_draft) keeps the name of an `image/png` file only together
-with its type and under its stricter name rules, so a file with an uppercase
-suffix or a dot in its stem can be kept there only without `filename`, as
+[`edit_draft`](#edit_draft) keeps the name of an `image/png` file, including one
+with an uppercase suffix or a dot in its stem, only together with its type and
+under its own ASCII name rules. A file with any other name, such as one with a
+space, can be kept there only without `filename`, as
 `application/octet-stream` under a generated name.
 
 #### Files from the chat
@@ -2368,6 +2369,12 @@ inside `add`, in one of two ways:
   `partMetadata` name rules: at most 100 bytes, an ASCII letter or digit,
   then only ASCII letters, digits, `-` and `_`, so no dot in the stem, then
   one lowercase suffix that fixes the bare `contentType` in its table.
+  Beside `keep` only, `image/png` also takes a name under the `filename`
+  alone rule above that ends in `.png` in any ASCII case, such as
+  `plot.v2.png` or `plot.PNG`, still spelled exactly as listed. This holds
+  for any such `image/png` part of the original, not only an
+  [uploaded PNG](#uploaded-pngs): Croton cannot tell where a stored file
+  came from.
 
 No two names of the replacement, generated names included, may be alike in
 any case. Croton never infers a name or type from mail: an entry without
@@ -2379,8 +2386,8 @@ twice under any spelling, including a file both kept and added from the
 original, returns `invalid_argument`. So do a `contentType` without
 `filename`, a `filename` alone beside `add`, either key inside `add`, an
 empty or unsafe `filename`, a typed name with a dot in its stem or a suffix
-that does not fix its `contentType`, any other `contentType`, two names
-alike in any case, including a name that matches another position's
+that does not fix its `contentType`, except a kept PNG as above, any other
+`contentType`, two names alike in any case, including a name that matches another position's
 generated name, a `keep` of another message's part and an `add` whose part
 is not of its `messageId`. More than ten entries return
 `bounds_exceeded`, and an ID this Croton process did not issue, or a message

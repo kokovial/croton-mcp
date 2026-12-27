@@ -278,6 +278,7 @@ func TestEditDraftParts(t *testing.T) {
 	t.Run("Types", func(t *testing.T) {
 		pdf, png, octet := "application/pdf", "image/png", "application/octet-stream"
 		chart, payload, stored := exportPayload(800), exportPayload(900), exportPayload(600)
+		dotted, upper := pngBytes(t, 3, 2), pngBytes(t, 5, 4)
 		to, cc := []string{"a@example.test"}, []string{"c@example.test"}
 		f, _ := editDraftFixture(t, true)
 		f.useDraftSenders(t, aliasSender)
@@ -292,7 +293,8 @@ func TestEditDraftParts(t *testing.T) {
 			})
 		}
 		serve(filePart("report.pdf", pdf, report), filePart("data.v2.bin", octet, payload), filePart("notes.txt", "text/plain", notes),
-			filePart("stored.pdf", octet, stored))
+			filePart("stored.pdf", octet, stored), filePart("plot.v2.png", png, dotted), filePart("plot.PNG", png, upper),
+			filePart("plot.PNG", octet, upper))
 		id := f.draftID(t, f.client)
 		kept := f.listedPartIDs(t, id)
 		sources := []sourceFile{
@@ -325,9 +327,11 @@ func TestEditDraftParts(t *testing.T) {
 		}
 		reportPair, chartPair := typed(keep(kept[0]), "report.pdf", pdf), typed(add(f.id, added[0]), "chart.png", png)
 
-		// The kept PDF and the added PNG keep their approved pairs, beside a
-		// dotted name kept alone and a generated name, in selection order.
-		requireEdit(t, callTool(t, local, editDraftTool, args(reportPair, chartPair, map[string]any{"keep": kept[1], "filename": "data.v2.bin"}, keep(kept[2]))),
+		// The kept PDF and PNGs and the added PNG keep their approved pairs,
+		// beside a dotted name kept alone and a generated name, in selection
+		// order.
+		requireEdit(t, callTool(t, local, editDraftTool, args(reportPair, chartPair, map[string]any{"keep": kept[1], "filename": "data.v2.bin"}, keep(kept[2]),
+			typed(keep(kept[5]), "plot.PNG", png), typed(keep(kept[4]), "plot.v2.png", png))),
 			"accepted", bridge.OutcomeApplied, "")
 		literal := f.requireEditParts(t, slices.Concat(filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0]))), f.wholeDraftReads()), f.editMoved()...)
 		requireCc(t, requireAlias(t, literal), to, cc)
@@ -340,7 +344,8 @@ func TestEditDraftParts(t *testing.T) {
 		if body, err := io.ReadAll(text); err != nil || string(body) != "New text" {
 			t.Fatalf("the replacement's text = %q, want the edited text", body)
 		}
-		want := []sentFile{{"report.pdf", pdf, report}, {"chart.png", png, chart}, {"data.v2.bin", octet, payload}, {"attachment-4.bin", octet, notes}}
+		want := []sentFile{{"report.pdf", pdf, report}, {"chart.png", png, chart}, {"data.v2.bin", octet, payload}, {"attachment-4.bin", octet, notes},
+			{"plot.PNG", png, upper}, {"plot.v2.png", png, dotted}}
 		if saved := savedFiles(t, literal); !slices.EqualFunc(saved, want, func(got savedFile, want sentFile) bool {
 			return got.kind == want.contentType && got.name == want.filename && bytes.Equal(got.content, want.content)
 		}) {
@@ -360,12 +365,19 @@ func TestEditDraftParts(t *testing.T) {
 			}
 		}
 
-		// A .pdf stored as application/octet-stream is not approved as
-		// application/pdf: a keep is refused after the original's whole
-		// read, and an add, or a pair its declarations do not give whole
-		// and alike, after its BODYSTRUCTURE or MIME header.
-		requireToolError(t, callTool(t, local, editDraftTool, args(typed(keep(kept[3]), "stored.pdf", pdf))), errInvalidArgument)
-		f.requireEditRefused(t, f.wholeDraftReads())
+		// A .pdf or .PNG stored as application/octet-stream is not approved
+		// as application/pdf or image/png, nor a PNG under another case: a
+		// keep is refused after the original's whole read, and an add, or a
+		// pair its declarations do not give whole and alike, after its
+		// BODYSTRUCTURE or MIME header.
+		for _, choice := range []map[string]any{
+			typed(keep(kept[3]), "stored.pdf", pdf),
+			typed(keep(kept[5]), "plot.png", png),
+			typed(keep(kept[6]), "plot.PNG", png),
+		} {
+			requireToolError(t, callTool(t, local, editDraftTool, args(choice)), errInvalidArgument)
+			f.requireEditRefused(t, f.wholeDraftReads())
+		}
 		for index, reads := range [][]string{filesRead(), filesRead(), filesRead(), filesRead(mimeRead("6"))} {
 			choice := typed(add(f.id, added[index+1]), "stored.pdf", pdf)
 			if index > 0 {
@@ -375,7 +387,8 @@ func TestEditDraftParts(t *testing.T) {
 			f.requireEditRefused(t, reads)
 		}
 
-		// Incomplete pairs, dotted or mismatched typed names, a contentType
+		// Incomplete pairs, a dotted typed PDF keep or PNG add, a kept PNG
+		// name with a path separator, mismatched typed names, a contentType
 		// inside add, and names alike in any case, generated ones included,
 		// are refused before any Bridge command.
 		for _, files := range [][]any{
@@ -385,6 +398,7 @@ func TestEditDraftParts(t *testing.T) {
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0], "filename": "chart.png", "contentType": png}}},
 			{typed(keep(kept[0]), "re.port.pdf", pdf)},
 			{typed(add(f.id, added[0]), "chart.v2.png", png)},
+			{typed(keep(kept[5]), "dir/plot.PNG", png)},
 			{typed(keep(kept[0]), "report.pdf", png)},
 			{typed(keep(kept[0]), "report.PDF", pdf)},
 			{typed(keep(kept[0]), ".pdf", pdf)},
