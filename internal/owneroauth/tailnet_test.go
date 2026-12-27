@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -154,7 +155,7 @@ func (f *tailnetFixture) approve(t *testing.T, p *tailnetPending, decision strin
 }
 
 func publicRequest(a *Authority, method, path string, form url.Values, cookies []*http.Cookie, headers http.Header) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, issuer+path, strings.NewReader(form.Encode()))
+	r := httptest.NewRequest(method, a.issuer+path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", issuer)
 	for name, values := range headers {
@@ -214,6 +215,7 @@ func (f *tailnetFixture) authorize(t *testing.T, clientID, scope string) *tailne
 	t.Helper()
 	p := &tailnetPending{clientID: clientID, redirect: "http://127.0.0.1:9876/callback?source=test"}
 	q := authorizationQuery(p.clientID, p.redirect)
+	q.Set("resource", f.a.issuer+"/mcp")
 	if scope != "" {
 		q.Set("scope", scope)
 	}
@@ -516,35 +518,61 @@ func TestTailnetOwnerPairing(t *testing.T) {
 
 func TestApprovalPageLink(t *testing.T) {
 	const back = "return to this tab and select Continue after approval"
-	for _, test := range []struct {
-		name   string
-		window bool
-		scope  string
-	}{{"window", true, ScopeRead}, {"unattended", false, readDraft}} {
-		t.Run(test.name, func(t *testing.T) {
-			f := newDraftFixture(t, draftCallback)
-			page := f.connectDraft(t, test.window, test.scope).approvePage
-			link := `<a class="button" href="` + f.private + `/owner/approve" target="_blank" rel="noopener noreferrer">Open approval page in new tab</a>`
-			if strings.Count(page, "<a ") != 1 || !strings.Contains(page, link) {
-				t.Errorf("the page's only link is not %s", link)
-			}
-			if !strings.Contains(page, back) {
-				t.Error("the page does not send the owner back to this tab")
-			}
-		})
-	}
 
-	t.Run("no tailnet", func(t *testing.T) {
-		f := &tailnetFixture{a: openTest(t, privateDir(t), Defaults())}
-		page := f.signIn(t, ScopeRead).approvePage
-		if strings.Contains(page, "<a ") || strings.Contains(page, back) {
-			t.Fatal("offered the private page")
+	t.Run("Offered", func(t *testing.T) {
+		check := func(t *testing.T, page, address string) {
+			t.Helper()
+			page = html.UnescapeString(page)
+			link := `<a class="button" href="` + address + `" target="_blank" rel="noopener noreferrer">Open approval page in new tab</a>`
+			for _, part := range []string{link, "<code>" + address + "</code>", back} {
+				if !strings.Contains(page, part) {
+					t.Errorf("missing %q", part)
+				}
+			}
+			if strings.Count(page, "<a ") != 1 {
+				t.Error("the page does not have exactly one link")
+			}
+		}
+		for name, window := range map[string]bool{"window": true, "unattended": false} {
+			t.Run(name, func(t *testing.T) {
+				// The private listener matches these characters only unescaped.
+				settings := Defaults()
+				settings.BasePath = "/owner's(v2)"
+				f := newTailnetFixture(t, settings)
+				if window {
+					f.a.start()
+				}
+				check(t, f.reachApproval(t, "").approvePage, f.private+settings.BasePath+"/owner/approve")
+
+				f = newDraftFixture(t, draftCallback)
+				check(t, f.connectDraft(t, window, readDraft).approvePage, f.private+"/owner/approve")
+			})
+		}
+	})
+
+	t.Run("NotOffered", func(t *testing.T) {
+		for _, test := range []struct {
+			name, scope string
+			f           *tailnetFixture
+		}{
+			{"no tailnet", ScopeRead, &tailnetFixture{a: openTest(t, privateDir(t), Defaults())}},
+			{"terminal approval", ScopeRead + " " + ScopeOrganize, newDraftFixture(t, draftCallback)},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				page := test.f.signIn(t, test.scope).approvePage
+				// The client's redirect is http, so any https address is the private one.
+				for _, part := range []string{"<a ", "https://", "/owner/approve", back} {
+					if strings.Contains(page, part) {
+						t.Errorf("the page contains %q", part)
+					}
+				}
+			})
 		}
 	})
 }
 
 func publicRegister(a *Authority) (int, string) {
-	r := httptest.NewRequest("POST", issuer+"/register", strings.NewReader(`{"redirect_uris":["`+nativeRedirect+`"],"token_endpoint_auth_method":"none"}`))
+	r := httptest.NewRequest("POST", a.issuer+"/register", strings.NewReader(`{"redirect_uris":["`+nativeRedirect+`"],"token_endpoint_auth_method":"none"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, r)

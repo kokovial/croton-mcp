@@ -84,7 +84,14 @@ input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; p
 `
 
 func page(title, content string) *template.Template {
-	return template.Must(template.New(title).Funcs(template.FuncMap{"quote": strconv.QuoteToASCII}).Parse(pageHeader + content + "\n</main></body></html>"))
+	return template.Must(template.New(title).Funcs(template.FuncMap{"quote": strconv.QuoteToASCII, "href": href}).Parse(pageHeader + content + "\n</main></body></html>"))
+}
+
+// href links to exactly the address. In a plain href, html/template
+// percent-encodes quotes and parentheses, which the base path may hold and
+// the private listener matches literally.
+func href(address string) template.HTMLAttr {
+	return template.HTMLAttr(`href="` + template.HTMLEscapeString(address) + `"`)
 }
 
 var signinPage = page("Sign in to Croton", `
@@ -106,7 +113,7 @@ var approvePage = page("Approve Croton client", `
 {{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
 {{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
 {{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
-{{end}}{{end}}{{with .TailnetApprove}}<p><a class="button" href="{{.}}" target="_blank" rel="noopener noreferrer">Open approval page in new tab</a></p>
+{{end}}{{end}}{{with .TailnetApprove}}<p><a class="button" {{href .}} target="_blank" rel="noopener noreferrer">Open approval page in new tab</a></p>
 <p>After you approve there, return to this tab and select Continue after approval.</p>
 {{end}}
 <div class="comparison">
