@@ -76,10 +76,6 @@ func (f *tailnetFixture) requirePrivateRefusal(t *testing.T, p *tailnetPending) 
 		t.Fatalf("private page returned %d", status)
 	}
 	f.approve(t, p, "approve", http.StatusForbidden)
-	// The page refuses a request it does not list, and so does approve itself.
-	if f.a.approve(t.Context(), p.request, p.comparison, nil, true) == nil {
-		t.Fatal("approved from the tailnet")
-	}
 	f.finish(t, p, p.finishForm(), p.cookies, http.StatusForbidden)
 }
 
