@@ -386,7 +386,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 
-			if origin := a.settings.Tailnet.Origin; origin != "" && data.Scopes == ScopeRead && (data.TailnetOnly || a.tailnetReviewable(id)) {
+			if origin := a.settings.Tailnet.Origin; origin != "" && data.Private && (data.TailnetOnly || a.tailnetReviewable(id)) {
 				data.TailnetApprove = origin + base + "/owner/approve"
 			}
 			renderPage(w, http.StatusOK, approvePage, data)

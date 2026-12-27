@@ -94,14 +94,17 @@ var signinPage = page("Sign in to Croton", `
 document.forms[0].submit();
 </script>`)
 
+const draftAccess = `<p>With your approval, this client can read mail and create drafts. It cannot send, move or delete mail.</p>`
+
 var approvePage = page("Approve Croton client", `
 <dl>
 	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
 	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
 </dl>
-{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
+{{if .Draft}}`+draftAccess+`
+{{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
 {{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
-{{with .TailnetApprove}}<p>To approve read access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
+{{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
 {{end}}{{end}}
 <div class="comparison">
 	<code id="comparison-code"><strong>{{.Code}}</strong></code>
@@ -131,7 +134,7 @@ document.getElementById("copy-code").addEventListener("click", async () => {
 });
 </script>`)
 
-var privateApprovePage = page("Approve read access", `
+const privateApproveForms = `
 {{range .Reviews}}<dl>
 	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
 	<dt>Client ID</dt><dd><code>{{quote .Client}}</code></dd>
@@ -139,17 +142,28 @@ var privateApprovePage = page("Approve read access", `
 	<dt>Resource</dt><dd><code>{{quote .Resource}}</code></dd>
 	<dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd>
 </dl>
-<form method="post">
+{{if .Draft}}` + draftAccess + `
+{{end}}<form method="post">
 	<input type="hidden" name="request" value="{{.RequestID}}">
 	<label for="code-{{.RequestID}}">Comparison code shown in the browser that started sign-in</label>
 	<input id="code-{{.RequestID}}" name="code" autocomplete="off" required>
-	<button name="decision" value="approve">Approve read access</button>
+	<button name="decision" value="approve">Approve read {{if .Draft}}and draft {{end}}access</button>
 	<button class="secondary" name="decision" value="deny" formnovalidate>Deny</button>
 </form>
-{{end}}`)
+{{end}}`
 
-var privateApprovedPage = page("Read access approved", `
-<p>Return to the browser that started sign-in and select <strong>Continue after approval</strong>.</p>`)
+var privateApprovePage = page("Approve read access", privateApproveForms)
+
+// privateDraftApprovePage lists a draft request, with any read-only ones.
+var privateDraftApprovePage = page("Approve mail access", privateApproveForms)
+
+const privateApprovedReturn = `
+<p>Return to the browser that started sign-in and select <strong>Continue after approval</strong>.</p>`
+
+var privateApprovedPage = page("Read access approved", privateApprovedReturn)
+
+var privateDraftApprovedPage = page("Read and draft access approved", `
+`+draftAccess+privateApprovedReturn)
 
 var privateDeniedPage = page("Request denied", `
 {{if .TailnetOnly}}<p>The request is closed. Start sign-in again from your MCP client to retry.</p>

@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,4 +160,77 @@ func TestTailnetServeStartup(t *testing.T) {
 			t.Fatal("tailnet approval did not carry the validated settings")
 		}
 	})
+}
+
+func TestTailnetDraftCallback(t *testing.T) {
+	const (
+		callback = "https://client.test/callback"
+		alone    = "--tailnet-draft-callback needs every other --tailnet flag"
+		invalid  = "use --tailnet-draft-callback with one exact HTTPS redirect URL"
+		unread   = "cannot read --tailnet-draft-callback. Check the flags before it"
+	)
+	config := writeServerConfig(t, fixtureBridge(t))
+	dir := httpStateDir(t)
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	others := []string{
+		"--tailnet-bind=100.64.0.0:8443", "--tailnet-url=https://node.tail.test:8443", "--tailnet-id=Towner.test",
+		"--tailnet-owner=7", "--tailnet-tls-cert=" + missing, "--tailnet-tls-key=" + missing,
+	}
+	requireError := func(t *testing.T, want string, flags ...string) {
+		t.Helper()
+		args := append([]string{"serve", "--config", config, "--authorizer", "owner", "--state-dir", dir}, flags...)
+		if err := run(t.Context(), args, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != want {
+			t.Errorf("%q: startup error = %v, want %s", flags, err, want)
+		}
+	}
+	with := func(value string, flags ...string) []string {
+		return append([]string{"--tailnet-draft-callback", value}, flags...)
+	}
+
+	// The missing settings are reported before unrelated ones.
+	requireError(t, alone, with(callback)...)
+	requireError(t, alone, with(callback, "--config=", "--authorizer=", "--bind=")...)
+	requireError(t, alone, with(callback, "--bind")...)
+	for i, other := range others {
+		// Each other setting is needed, whether it is left out, empty or bare.
+		name, _, _ := strings.Cut(other, "=")
+		rest := slices.Delete(slices.Clone(others), i, i+1)
+		requireError(t, alone, with(callback, rest...)...)
+		requireError(t, alone, with(callback, append([]string{name + "="}, rest...)...)...)
+		requireError(t, alone, append([]string{name + "="}, with(callback, rest...)...)...)
+		requireError(t, alone, with(callback, append(slices.Clone(rest), name)...)...)
+		// Bare before the callback flag, it takes that flag as its value.
+		requireError(t, unread, append([]string{name, "--tailnet-draft-callback=" + callback}, rest...)...)
+		requireError(t, unread, append([]string{name, "-tailnet-draft-callback", callback}, rest...)...)
+	}
+	requireError(t, unread, append([]string{"--pending-limit=x"}, with(callback, others...)...)...)
+	// A setting that is given but wrong is not reported as missing, and a
+	// valid one before or after it does not hide it.
+	badURL := "--tailnet-url=http://node.tail.test:8443"
+	requireError(t, "invalid arguments", with(callback, append(slices.Clone(others), badURL)...)...)
+	requireError(t, "invalid arguments", with(callback, append([]string{badURL}, others...)...)...)
+	requireError(t, "invalid arguments", with(callback, append([]string{badURL}, slices.Delete(slices.Clone(others), 1, 2)...)...)...)
+	requireError(t, "invalid arguments", with(callback, append(slices.Clone(others), "--bind")...)...)
+	// Nor is one that the parser never reached.
+	requireError(t, "invalid arguments", with(callback, append([]string{"--pending-limit=x"}, others...)...)...)
+	for _, value := range []string{
+		"", "client.test/callback", "http://client.test/callback", "http://127.0.0.1/callback", "app.test:/callback", "https://", "https:///callback",
+		callback + "#", callback + "#part", "https://owner@client.test/callback", "https://client.test:0/callback", callback + "?code=1",
+		callback + " https://other.test/callback", callback + "?source=test https://other.test/callback", " " + callback, "https://client.test/" + strings.Repeat("a", 2048),
+	} {
+		requireError(t, invalid, with(value, others...)...)
+		// A valid callback before or after it does not hide it.
+		requireError(t, invalid, with(value, with(callback, others...)...)...)
+		requireError(t, invalid, with(callback, with(value, others...)...)...)
+		requireError(t, invalid, append([]string{"--tailnet-url="}, with(value)...)...)
+	}
+	// Without its value, the flag ends the command or takes the next flag as one.
+	for _, bare := range []string{"--tailnet-draft-callback", "-tailnet-draft-callback"} {
+		requireError(t, invalid, append(slices.Clone(others), bare)...)
+	}
+	requireError(t, invalid, with("--bind", append([]string{"127.0.0.1:8787"}, others...)...)...)
+	// An accepted callback leaves startup to the next check, the missing certificate.
+	for _, value := range []string{callback, callback + "/", callback + "?source=test", "https://client.test:8443/callback"} {
+		requireError(t, "tailnet TLS unavailable", with(value, others...)...)
+	}
 }

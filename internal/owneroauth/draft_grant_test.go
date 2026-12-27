@@ -17,8 +17,8 @@ import (
 
 const readDraft = ScopeRead + " " + ScopeDraft
 
-// A client that names mail.draft pairs only at the terminal, which says what
-// the scope allows.
+// Without a configured draft callback, a client that names mail.draft pairs
+// only at the terminal, which says what the scope allows.
 func TestDraftPair(t *testing.T) {
 	settings := Defaults()
 	settings.SetWrites(bridge.WritesConfig{})
