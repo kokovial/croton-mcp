@@ -64,10 +64,8 @@ func (f *tailnetFixture) collect(t *testing.T, p *tailnetPending) tokenPair {
 	if w.Code != http.StatusSeeOther || err != nil || !strings.HasPrefix(location.String(), p.redirect+"?") {
 		t.Fatalf("finish returned %d", w.Code)
 	}
-	return IssuedPair(t, PostToken(f.a, url.Values{
-		"grant_type": {"authorization_code"}, "code": {location.Query().Get("code")}, "client_id": {p.clientID},
-		"redirect_uri": {p.redirect}, "resource": {issuer + "/mcp"}, "code_verifier": {verifier},
-	}))
+	req := &authorization{grant: grant{Client: p.clientID, Redirect: p.redirect, Resource: issuer + "/mcp"}}
+	return IssuedPair(t, PostToken(f.a, codeForm(location.Query().Get("code"), req)))
 }
 
 // requirePrivateRefusal checks that the private page neither lists nor

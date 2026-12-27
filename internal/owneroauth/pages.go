@@ -105,7 +105,7 @@ var approvePage = page("Approve Croton client", `
 {{if .Draft}}`+draftAccess+`
 {{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
 {{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
-{{with .TailnetApprove}}<p>To approve {{if $.Draft}}read and draft access{{else}}read access{{end}} from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
+{{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
 {{end}}{{end}}
 <div class="comparison">
 	<code id="comparison-code"><strong>{{.Code}}</strong></code>
@@ -148,7 +148,7 @@ const privateApproveForms = `
 	<input type="hidden" name="request" value="{{.RequestID}}">
 	<label for="code-{{.RequestID}}">Comparison code shown in the browser that started sign-in</label>
 	<input id="code-{{.RequestID}}" name="code" autocomplete="off" required>
-	<button name="decision" value="approve">{{if .Draft}}Approve read and draft access{{else}}Approve read access{{end}}</button>
+	<button name="decision" value="approve">Approve read {{if .Draft}}and draft {{end}}access</button>
 	<button class="secondary" name="decision" value="deny" formnovalidate>Deny</button>
 </form>
 {{end}}`
