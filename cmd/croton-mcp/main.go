@@ -120,7 +120,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		flags.StringVar(&tailnetOwner, "tailnet-owner", "", "owner's Tailscale user ID")
 		flags.StringVar(&tailnetCert, "tailnet-tls-cert", "", "private approval HTTPS certificate")
 		flags.StringVar(&tailnetKey, "tailnet-tls-key", "", "private approval HTTPS private key")
-		// Checked once every flag is read, so its error can name the flag.
+		// Checked after parsing, so its error can name the flag.
 		flags.Func("tailnet-draft-callback", "the one HTTPS redirect that private approval may grant mail.read and mail.draft", func(raw string) error {
 			settings.Tailnet.DraftCallback, draftCallback = raw, true
 			return nil
@@ -138,7 +138,14 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			arguments = append(arguments[1:], "--", arguments[0])
 		}
 	}
-	if err := flags.Parse(arguments); err != nil || (!forwardOwner && flags.NArg() != 0) {
+	err := flags.Parse(arguments)
+	// Checked before other argument errors, because a flag without its value
+	// ends the command or takes the next flag as one.
+	if draftCallback && !owneroauth.ValidDraftCallback(settings.Tailnet.DraftCallback) ||
+		err != nil && err.Error() == "flag needs an argument: -tailnet-draft-callback" {
+		return errors.New("use --tailnet-draft-callback with one exact HTTPS redirect URL")
+	}
+	if err != nil || (!forwardOwner && flags.NArg() != 0) {
 		return errors.New("invalid arguments")
 	}
 	if command == "serve" && dir == "" {
@@ -178,13 +185,8 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			return errLocalUploadOS
 		}
 
-		if draftCallback {
-			if tailnetBind == "" || tailnetOwner == "" || tailnetCert == "" || tailnetKey == "" || settings.Tailnet.Origin == "" || settings.Tailnet.TailnetID == "" {
-				return errors.New("--tailnet-draft-callback needs every other --tailnet flag")
-			}
-			if !owneroauth.ValidDraftCallback(settings.Tailnet.DraftCallback) {
-				return errors.New("use --tailnet-draft-callback with one exact HTTPS redirect URL")
-			}
+		if draftCallback && (tailnetBind == "" || tailnetOwner == "" || tailnetCert == "" || tailnetKey == "" || settings.Tailnet.Origin == "" || settings.Tailnet.TailnetID == "") {
+			return errors.New("--tailnet-draft-callback needs every other --tailnet flag")
 		}
 
 		var private *privateListener
