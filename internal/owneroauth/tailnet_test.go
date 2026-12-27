@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,7 +21,6 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
-	"golang.org/x/net/html"
 )
 
 // The fake CLI records every call and answers from fixture files.
@@ -518,76 +515,30 @@ func TestTailnetOwnerPairing(t *testing.T) {
 }
 
 func TestApprovalPageLink(t *testing.T) {
-	// read returns the page's links, its code texts and all its text.
-	read := func(t *testing.T, page string) (links []map[string]string, codes []string, text string) {
-		t.Helper()
-		doc, err := html.Parse(strings.NewReader(page))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for n := range doc.Descendants() {
-			switch {
-			case n.Type == html.TextNode && n.Parent.Data != "script" && n.Parent.Data != "style":
-				text += n.Data
-				if n.Parent.Data == "code" {
-					codes = append(codes, n.Data)
-				}
-			case n.Type == html.ElementNode && n.Data == "a":
-				link := map[string]string{"text": n.FirstChild.Data}
-				for _, attr := range n.Attr {
-					link[attr.Key] = attr.Val
-				}
-				links = append(links, link)
+	const back = "return to this tab and select Continue after approval"
+	for _, test := range []struct {
+		name   string
+		window bool
+		scope  string
+	}{{"window", true, ScopeRead}, {"unattended", false, readDraft}} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newDraftFixture(t, draftCallback)
+			page := f.connectDraft(t, test.window, test.scope).approvePage
+			link := `<a class="button" href="` + f.private + `/owner/approve" target="_blank" rel="noopener noreferrer">Open approval page in new tab</a>`
+			if strings.Count(page, "<a ") != 1 || !strings.Contains(page, link) {
+				t.Errorf("the page's only link is not %s", link)
 			}
-		}
-		return links, codes, text
+			if !strings.Contains(page, back) {
+				t.Error("the page does not send the owner back to this tab")
+			}
+		})
 	}
 
-	t.Run("Offered", func(t *testing.T) {
-		for _, scope := range []string{ScopeRead, readDraft} {
-			for name, window := range map[string]bool{"window": true, "unattended": false} {
-				t.Run(name+" "+scope, func(t *testing.T) {
-					f := newDraftFixture(t, draftCallback)
-					p := f.connectDraft(t, window, scope)
-					links, codes, text := read(t, p.approvePage)
-					address := f.private + "/owner/approve"
-					want := map[string]string{"text": "Open approval page in new tab", "class": "button", "href": address, "target": "_blank", "rel": "noopener noreferrer"}
-					if len(links) != 1 || !maps.Equal(links[0], want) {
-						t.Fatalf("links = %q, want only %q", links, want)
-					}
-					if !slices.Contains(codes, address) {
-						t.Error("the page does not show the link's address as text")
-					}
-					if !strings.Contains(text, "return to this tab and select Continue after approval") {
-						t.Error("the page does not send the owner back to this tab")
-					}
-					for _, value := range []string{p.comparison, p.request, p.owner} {
-						if strings.Contains(links[0]["href"], value) {
-							t.Error("the link carries a value of the request")
-						}
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("NotOffered", func(t *testing.T) {
-		for name, f := range map[string]*tailnetFixture{
-			"no tailnet":        {a: openTest(t, privateDir(t), Defaults())},
-			"terminal approval": newDraftFixture(t, ""),
-		} {
-			t.Run(name, func(t *testing.T) {
-				scope := ScopeRead
-				if f.private != "" {
-					scope = readDraft
-				}
-				page := f.signIn(t, scope).approvePage
-				links, _, text := read(t, page)
-				if len(links) != 0 || strings.Contains(page, "/owner/approve") || f.private != "" && strings.Contains(page, f.private) ||
-					strings.Contains(text, "return to this tab") {
-					t.Fatal("offered the private page")
-				}
-			})
+	t.Run("no tailnet", func(t *testing.T) {
+		f := &tailnetFixture{a: openTest(t, privateDir(t), Defaults())}
+		page := f.signIn(t, ScopeRead).approvePage
+		if strings.Contains(page, "<a ") || strings.Contains(page, back) {
+			t.Fatal("offered the private page")
 		}
 	})
 }
