@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/net/html"
 )
 
 // The fake CLI records every call and answers from fixture files.
@@ -154,7 +157,7 @@ func (f *tailnetFixture) approve(t *testing.T, p *tailnetPending, decision strin
 }
 
 func publicRequest(a *Authority, method, path string, form url.Values, cookies []*http.Cookie, headers http.Header) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, issuer+path, strings.NewReader(form.Encode()))
+	r := httptest.NewRequest(method, a.issuer+path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", issuer)
 	for name, values := range headers {
@@ -214,6 +217,7 @@ func (f *tailnetFixture) authorize(t *testing.T, clientID, scope string) *tailne
 	t.Helper()
 	p := &tailnetPending{clientID: clientID, redirect: "http://127.0.0.1:9876/callback?source=test"}
 	q := authorizationQuery(p.clientID, p.redirect)
+	q.Set("resource", f.a.issuer+"/mcp")
 	if scope != "" {
 		q.Set("scope", scope)
 	}
@@ -514,8 +518,104 @@ func TestTailnetOwnerPairing(t *testing.T) {
 	})
 }
 
+func TestApprovalPageLink(t *testing.T) {
+	const back = "return to this tab and select Continue after approval"
+
+	// read parses the page as a browser does and returns each link's
+	// attributes and text, each code element's text and all visible text.
+	read := func(t *testing.T, page string) (links []map[string]string, codes []string, text string) {
+		t.Helper()
+		doc, err := html.Parse(strings.NewReader(page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible := func(n *html.Node) string {
+			var b strings.Builder
+			for child := range n.Descendants() {
+				if child.Type == html.TextNode && child.Parent.Data != "script" && child.Parent.Data != "style" {
+					b.WriteString(child.Data)
+				}
+			}
+			return strings.Join(strings.Fields(b.String()), " ")
+		}
+		for n := range doc.Descendants() {
+			if n.Type != html.ElementNode {
+				continue
+			}
+			switch n.Data {
+			case "a", "area":
+				link := map[string]string{"text": visible(n)}
+				for _, attr := range n.Attr {
+					link[attr.Key] = attr.Val
+				}
+				links = append(links, link)
+			case "code":
+				codes = append(codes, visible(n))
+			}
+		}
+		return links, codes, visible(doc)
+	}
+
+	t.Run("Offered", func(t *testing.T) {
+		check := func(t *testing.T, page, address string) {
+			t.Helper()
+			links, codes, text := read(t, page)
+			want := map[string]string{"text": "Open approval page in new tab", "class": "button", "href": address, "target": "_blank", "rel": "noopener noreferrer"}
+			if len(links) != 1 || !maps.Equal(links[0], want) {
+				t.Errorf("links = %q, want only %q", links, want)
+			}
+			if !slices.Contains(codes, address) {
+				t.Errorf("the page does not show %s as text", address)
+			}
+			if !strings.Contains(text, back) {
+				t.Error("the page does not send the owner back to this tab")
+			}
+		}
+		for name, window := range map[string]bool{"window": true, "unattended": false} {
+			t.Run(name, func(t *testing.T) {
+				// The private listener matches these characters only unescaped.
+				settings := Defaults()
+				settings.BasePath = "/owner's(v2)"
+				f := newTailnetFixture(t, settings)
+				if window {
+					f.a.start()
+				}
+				check(t, f.reachApproval(t, "").approvePage, f.private+settings.BasePath+"/owner/approve")
+
+				f = newDraftFixture(t, draftCallback)
+				check(t, f.connectDraft(t, window, readDraft).approvePage, f.private+"/owner/approve")
+			})
+		}
+	})
+
+	t.Run("NotOffered", func(t *testing.T) {
+		for _, test := range []struct {
+			name, scope string
+			f           *tailnetFixture
+		}{
+			{"no tailnet", ScopeRead, &tailnetFixture{a: openTest(t, privateDir(t), Defaults())}},
+			{"organize", ScopeRead + " " + ScopeOrganize, newDraftFixture(t, draftCallback)},
+			{"draft without a callback", readDraft, newDraftFixture(t, "")},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				page := test.f.signIn(t, test.scope).approvePage
+				links, _, text := read(t, page)
+				if len(links) != 0 || strings.Contains(text, back) {
+					t.Errorf("offered the private page with links %q", links)
+				}
+				// The client's redirect is http, so any https address is the private one.
+				for _, part := range []string{"https://", "/owner/approve"} {
+					if strings.Contains(html.UnescapeString(page), part) {
+						t.Errorf("the page contains %q", part)
+					}
+				}
+			})
+		}
+	})
+}
+
 func publicRegister(a *Authority) (int, string) {
-	r := httptest.NewRequest("POST", issuer+"/register", strings.NewReader(`{"redirect_uris":["`+nativeRedirect+`"],"token_endpoint_auth_method":"none"}`))
+	r := httptest.NewRequest("POST", a.issuer+"/register", strings.NewReader(`{"redirect_uris":["`+nativeRedirect+`"],"token_endpoint_auth_method":"none"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, r)

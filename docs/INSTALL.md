@@ -305,8 +305,9 @@ others fill the unattended queue, wait for their registrations to expire.
 If five sign-ins are already pending in a terminal window, authorization
 returns `temporarily_unavailable` until one is approved or reaches its three
 minutes. Reopening the window does not free them, so wait, then retry.
-When the public browser shows the comparison code, open the displayed private
-URL. Find the request with the
+When the public browser shows the comparison code, copy the code. If that
+browser is on another of your tailnet devices, select **Open approval page in
+new tab**; otherwise open the displayed private URL on one that is. Find the request with the
 client, redirect, resource and scopes you expect. Enter the code and select
 **Approve read access**, or **Deny** to drop the request. The page shows,
 approves and denies a request made in a terminal window only while that
@@ -314,7 +315,7 @@ window is open and no newer `pair` has replaced it. Approving one closes the
 window to new registrations and sign-ins, and requests already pending stay
 approvable with `croton-mcp approve`; denying one closes the window and drops
 every pending request it admitted. Then select
-**Continue after approval** in the public browser within `--code-lifetime` of approving (one minute by default).
+**Continue after approval** in the public browser's original tab within `--code-lifetime` of approving (one minute by default).
 A request made without a terminal window must also continue before its three
 minutes end. Croton records such a client only when that browser continues.
 Until then, or until either deadline passes, the request keeps its place in

@@ -49,11 +49,12 @@ main > :last-child { margin-bottom: 0; }
 dt { font-weight: 600; }
 dd { margin: .125rem 0 .75rem; }
 code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
-button {
+button, .button {
 	font: inherit; font-weight: 600; cursor: pointer; border-radius: .5rem; padding: .5rem .9rem;
 	color: var(--on-accent); background: var(--accent); border: 1px solid var(--accent);
 }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.button { display: inline-block; text-decoration: none; }
+button:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .comparison {
 	display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; padding: .75rem 1rem;
 	background: var(--background); border: 1px solid var(--border); border-radius: .5rem;
@@ -83,7 +84,14 @@ input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; p
 `
 
 func page(title, content string) *template.Template {
-	return template.Must(template.New(title).Funcs(template.FuncMap{"quote": strconv.QuoteToASCII}).Parse(pageHeader + content + "\n</main></body></html>"))
+	return template.Must(template.New(title).Funcs(template.FuncMap{"quote": strconv.QuoteToASCII, "href": href}).Parse(pageHeader + content + "\n</main></body></html>"))
+}
+
+// href links to exactly the address. In a plain href, html/template
+// percent-encodes quotes and parentheses, which the base path may hold and
+// the private listener matches literally.
+func href(address string) template.HTMLAttr {
+	return template.HTMLAttr(`href="` + template.HTMLEscapeString(address) + `"`)
 }
 
 var signinPage = page("Sign in to Croton", `
@@ -105,7 +113,9 @@ var approvePage = page("Approve Croton client", `
 {{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
 {{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
 {{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
-{{end}}{{end}}
+{{end}}{{end}}{{with .TailnetApprove}}<p><a class="button" {{href .}} target="_blank" rel="noopener noreferrer">Open approval page in new tab</a></p>
+<p>After you approve there, return to this tab and select Continue after approval.</p>
+{{end}}
 <div class="comparison">
 	<code id="comparison-code"><strong>{{.Code}}</strong></code>
 	<button type="button" id="copy-code">Copy code</button>
