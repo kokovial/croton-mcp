@@ -94,7 +94,6 @@ var signinPage = page("Sign in to Croton", `
 document.forms[0].submit();
 </script>`)
 
-// draftAccess tells the owner what a read and draft grant allows.
 const draftAccess = `<p>With your approval, this client can read mail and create drafts. It cannot send, move or delete mail.</p>`
 
 var approvePage = page("Approve Croton client", `
