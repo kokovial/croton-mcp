@@ -278,7 +278,7 @@ func TestEditDraftParts(t *testing.T) {
 	t.Run("Types", func(t *testing.T) {
 		pdf, png, octet := "application/pdf", "image/png", "application/octet-stream"
 		chart, payload, stored := exportPayload(800), exportPayload(900), exportPayload(600)
-		dotted, upper := exportPayload(500), exportPayload(400)
+		dotted, upper := pngBytes(t, 3, 2), pngBytes(t, 5, 4)
 		to, cc := []string{"a@example.test"}, []string{"c@example.test"}
 		f, _ := editDraftFixture(t, true)
 		f.useDraftSenders(t, aliasSender)
@@ -293,7 +293,8 @@ func TestEditDraftParts(t *testing.T) {
 			})
 		}
 		serve(filePart("report.pdf", pdf, report), filePart("data.v2.bin", octet, payload), filePart("notes.txt", "text/plain", notes),
-			filePart("stored.pdf", octet, stored), filePart("plot.v2.png", png, dotted), filePart("plot.PNG", png, upper))
+			filePart("stored.pdf", octet, stored), filePart("plot.v2.png", png, dotted), filePart("plot.PNG", png, upper),
+			filePart("plot.PNG", octet, upper))
 		id := f.draftID(t, f.client)
 		kept := f.listedPartIDs(t, id)
 		sources := []sourceFile{
@@ -364,12 +365,19 @@ func TestEditDraftParts(t *testing.T) {
 			}
 		}
 
-		// A .pdf stored as application/octet-stream is not approved as
-		// application/pdf: a keep is refused after the original's whole
-		// read, and an add, or a pair its declarations do not give whole
-		// and alike, after its BODYSTRUCTURE or MIME header.
-		requireToolError(t, callTool(t, local, editDraftTool, args(typed(keep(kept[3]), "stored.pdf", pdf))), errInvalidArgument)
-		f.requireEditRefused(t, f.wholeDraftReads())
+		// A .pdf or .PNG stored as application/octet-stream is not approved
+		// as application/pdf or image/png, nor a PNG under another case: a
+		// keep is refused after the original's whole read, and an add, or a
+		// pair its declarations do not give whole and alike, after its
+		// BODYSTRUCTURE or MIME header.
+		for _, choice := range []map[string]any{
+			typed(keep(kept[3]), "stored.pdf", pdf),
+			typed(keep(kept[5]), "plot.png", png),
+			typed(keep(kept[6]), "plot.PNG", png),
+		} {
+			requireToolError(t, callTool(t, local, editDraftTool, args(choice)), errInvalidArgument)
+			f.requireEditRefused(t, f.wholeDraftReads())
+		}
 		for index, reads := range [][]string{filesRead(), filesRead(), filesRead(), filesRead(mimeRead("6"))} {
 			choice := typed(add(f.id, added[index+1]), "stored.pdf", pdf)
 			if index > 0 {
