@@ -75,34 +75,6 @@ func editPartsArgs(id string, files ...any) map[string]any {
 	return args
 }
 
-// typed is choice with its approved filename and contentType.
-func typed(choice map[string]any, filename, contentType string) map[string]any {
-	choice = maps.Clone(choice)
-	choice["filename"], choice["contentType"] = filename, contentType
-	return choice
-}
-
-// aliasTo and aliasCc are the recipients of a draft from draftAlias.
-var aliasTo, aliasCc = []string{"a@example.test"}, []string{"c@example.test"}
-
-// setAliasDraftParts serves parts as the files of a draft from the approved
-// alternate, to aliasTo and aliasCc.
-func (f *forwardFixture) setAliasDraftParts(parts ...draftPart) {
-	f.setDraftParts("Hello", parts...)
-	f.locked(func() {
-		from := "From: " + forwardLogin + "\r\n"
-		alias := "From: " + draftAlias + "\r\nTo: " + aliasTo[0] + "\r\nCc: " + aliasCc[0] + "\r\n"
-		f.header, f.message = strings.Replace(f.header, from, alias, 1), strings.Replace(f.message, from, alias, 1)
-	})
-}
-
-// aliasEditArgs replaces such a draft, keeping its sender and recipients.
-func aliasEditArgs(id string, files ...any) map[string]any {
-	args := editPartsArgs(id, files...)
-	args["from"], args["to"], args["cc"] = draftAlias, aliasTo, aliasCc
-	return args
-}
-
 // wholeDraftReads returns the draft's selection, size probe, whole read and
 // Trash copy check before APPEND.
 func (f *forwardFixture) wholeDraftReads() []string {
@@ -306,10 +278,22 @@ func TestEditDraftParts(t *testing.T) {
 	t.Run("Types", func(t *testing.T) {
 		pdf, png, octet := "application/pdf", "image/png", "application/octet-stream"
 		chart, payload, stored := exportPayload(800), exportPayload(900), exportPayload(600)
+		dotted, upper := exportPayload(500), exportPayload(400)
+		to, cc := []string{"a@example.test"}, []string{"c@example.test"}
 		f, _ := editDraftFixture(t, true)
 		f.useDraftSenders(t, aliasSender)
-		f.setAliasDraftParts(filePart("report.pdf", pdf, report), filePart("data.v2.bin", octet, payload), filePart("notes.txt", "text/plain", notes),
-			filePart("stored.pdf", octet, stored))
+		// serve serves parts as the files of a draft from the approved
+		// alternate, to one To and one Cc mailbox.
+		serve := func(parts ...draftPart) {
+			f.setDraftParts("Hello", parts...)
+			f.locked(func() {
+				from := "From: " + forwardLogin + "\r\n"
+				alias := "From: " + draftAlias + "\r\nTo: " + to[0] + "\r\nCc: " + cc[0] + "\r\n"
+				f.header, f.message = strings.Replace(f.header, from, alias, 1), strings.Replace(f.message, from, alias, 1)
+			})
+		}
+		serve(filePart("report.pdf", pdf, report), filePart("data.v2.bin", octet, payload), filePart("notes.txt", "text/plain", notes),
+			filePart("stored.pdf", octet, stored), filePart("plot.v2.png", png, dotted), filePart("plot.PNG", png, upper))
 		id := f.draftID(t, f.client)
 		kept := f.listedPartIDs(t, id)
 		sources := []sourceFile{
@@ -330,14 +314,26 @@ func TestEditDraftParts(t *testing.T) {
 		added := f.listedPartIDs(t, f.id)
 		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
+		typed := func(choice map[string]any, filename, contentType string) map[string]any {
+			typed := maps.Clone(choice)
+			typed["filename"], typed["contentType"] = filename, contentType
+			return typed
+		}
+		args := func(files ...any) map[string]any {
+			args := editPartsArgs(id, files...)
+			args["from"], args["to"], args["cc"] = draftAlias, to, cc
+			return args
+		}
 		reportPair, chartPair := typed(keep(kept[0]), "report.pdf", pdf), typed(add(f.id, added[0]), "chart.png", png)
 
-		// The kept PDF and the added PNG keep their approved pairs, beside a
-		// dotted name kept alone and a generated name, in selection order.
-		requireEdit(t, callTool(t, local, editDraftTool, aliasEditArgs(id, reportPair, chartPair, map[string]any{"keep": kept[1], "filename": "data.v2.bin"}, keep(kept[2]))),
+		// The kept PDF and PNGs and the added PNG keep their approved pairs,
+		// beside a dotted name kept alone and a generated name, in selection
+		// order.
+		requireEdit(t, callTool(t, local, editDraftTool, args(reportPair, chartPair, map[string]any{"keep": kept[1], "filename": "data.v2.bin"}, keep(kept[2]),
+			typed(keep(kept[5]), "plot.PNG", png), typed(keep(kept[4]), "plot.v2.png", png))),
 			"accepted", bridge.OutcomeApplied, "")
 		literal := f.requireEditParts(t, slices.Concat(filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0]))), f.wholeDraftReads()), f.editMoved()...)
-		requireCc(t, requireAlias(t, literal), aliasTo, aliasCc)
+		requireCc(t, requireAlias(t, literal), to, cc)
 		msg, err := mail.ReadMessage(strings.NewReader(literal))
 		requireForwardSetup(t, err)
 		_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
@@ -347,7 +343,8 @@ func TestEditDraftParts(t *testing.T) {
 		if body, err := io.ReadAll(text); err != nil || string(body) != "New text" {
 			t.Fatalf("the replacement's text = %q, want the edited text", body)
 		}
-		want := []sentFile{{"report.pdf", pdf, report}, {"chart.png", png, chart}, {"data.v2.bin", octet, payload}, {"attachment-4.bin", octet, notes}}
+		want := []sentFile{{"report.pdf", pdf, report}, {"chart.png", png, chart}, {"data.v2.bin", octet, payload}, {"attachment-4.bin", octet, notes},
+			{"plot.PNG", png, upper}, {"plot.v2.png", png, dotted}}
 		if saved := savedFiles(t, literal); !slices.EqualFunc(saved, want, func(got savedFile, want sentFile) bool {
 			return got.kind == want.contentType && got.name == want.filename && bytes.Equal(got.content, want.content)
 		}) {
@@ -371,20 +368,21 @@ func TestEditDraftParts(t *testing.T) {
 		// application/pdf: a keep is refused after the original's whole
 		// read, and an add, or a pair its declarations do not give whole
 		// and alike, after its BODYSTRUCTURE or MIME header.
-		requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, typed(keep(kept[3]), "stored.pdf", pdf))), errInvalidArgument)
+		requireToolError(t, callTool(t, local, editDraftTool, args(typed(keep(kept[3]), "stored.pdf", pdf))), errInvalidArgument)
 		f.requireEditRefused(t, f.wholeDraftReads())
 		for index, reads := range [][]string{filesRead(), filesRead(), filesRead(), filesRead(mimeRead("6"))} {
 			choice := typed(add(f.id, added[index+1]), "stored.pdf", pdf)
 			if index > 0 {
 				choice = typed(add(f.id, added[index+1]), "chart.png", png)
 			}
-			requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, choice)), errInvalidArgument)
+			requireToolError(t, callTool(t, local, editDraftTool, args(choice)), errInvalidArgument)
 			f.requireEditRefused(t, reads)
 		}
 
-		// Incomplete pairs, a dotted typed PDF keep or PNG add, mismatched
-		// typed names, a contentType inside add, and names alike in any case,
-		// generated ones included, are refused before any Bridge command.
+		// Incomplete pairs, a dotted typed PDF keep or PNG add, a kept PNG
+		// name with a path separator, mismatched typed names, a contentType
+		// inside add, and names alike in any case, generated ones included,
+		// are refused before any Bridge command.
 		for _, files := range [][]any{
 			{map[string]any{"keep": kept[0], "contentType": pdf}},
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0]}, "filename": "chart.png"}},
@@ -392,6 +390,7 @@ func TestEditDraftParts(t *testing.T) {
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0], "filename": "chart.png", "contentType": png}}},
 			{typed(keep(kept[0]), "re.port.pdf", pdf)},
 			{typed(add(f.id, added[0]), "chart.v2.png", png)},
+			{typed(keep(kept[5]), "dir/plot.PNG", png)},
 			{typed(keep(kept[0]), "report.pdf", png)},
 			{typed(keep(kept[0]), "report.PDF", pdf)},
 			{typed(keep(kept[0]), ".pdf", pdf)},
@@ -402,78 +401,30 @@ func TestEditDraftParts(t *testing.T) {
 			{reportPair, typed(add(f.id, added[0]), "REPORT.pdf", pdf)},
 			{reportPair, add(f.id, added[0]), map[string]any{"keep": kept[1], "filename": "Attachment-2.bin"}},
 		} {
-			requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, files...)), errInvalidArgument)
+			requireToolError(t, callTool(t, local, editDraftTool, args(files...)), errInvalidArgument)
 			f.requireEditRefused(t, nil)
 		}
 
 		// A kept pair whose filename BODYSTRUCTURE truncated is refused,
 		// though the same file is kept under a generated name; a kept name
 		// and filename that differ refuse the original itself.
-		f.setAliasDraftParts(draftPart{
+		serve(draftPart{
 			structure: fmt.Sprintf(`("application" "pdf" ("name" "report.pdf") NIL NIL "base64" %d NIL ("attachment" ("filename*0" "report.pdf" "filename*2" ".exe")) NIL NIL)`, len(wrappedBase64(report))),
 			mime:      "Content-Type: application/pdf; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n",
 			section:   wrappedBase64(report),
 		})
 		f.takeLog()
-		requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, reportPair)), errInvalidArgument)
+		requireToolError(t, callTool(t, local, editDraftTool, args(reportPair)), errInvalidArgument)
 		f.requireEditRefused(t, f.wholeDraftReads())
-		requireEdit(t, callTool(t, local, editDraftTool, aliasEditArgs(id, keep(kept[0]))), "accepted", bridge.OutcomeApplied, "")
+		requireEdit(t, callTool(t, local, editDraftTool, args(keep(kept[0]))), "accepted", bridge.OutcomeApplied, "")
 		f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
 		conflict := filePart("report.pdf", pdf, report)
 		conflict.structure = strings.Replace(conflict.structure, `("filename" "report.pdf")`, `("filename" "other.pdf")`, 1)
 		conflict.mime = strings.Replace(conflict.mime, `filename="report.pdf"`, `filename="other.pdf"`, 1)
-		f.setAliasDraftParts(conflict)
+		serve(conflict)
 		f.takeLog()
-		requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, reportPair)), errUnsupported)
+		requireToolError(t, callTool(t, local, editDraftTool, args(reportPair)), errUnsupported)
 		f.requireEditRefused(t, f.wholeDraftReads()[:4])
-	})
-
-	t.Run("KeepPNG", func(t *testing.T) {
-		png, octet := "image/png", "application/octet-stream"
-		dotted, upper := pngBytes(t, 3, 2), pngBytes(t, 5, 4)
-		f, _ := editDraftFixture(t, true)
-		f.useDraftSenders(t, aliasSender)
-		f.setAliasDraftParts(filePart("plot.v2.png", png, dotted), filePart("plot.PNG", png, upper))
-		id := f.draftID(t, f.client)
-		kept := f.listedPartIDs(t, id)
-		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
-		local := connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true, WriteGroups: &organize})
-
-		// Both listed spellings keep their names, type and bytes in the
-		// selected order, beside the new text and the same addresses.
-		upperPair := typed(keep(kept[1]), "plot.PNG", png)
-		requireEdit(t, callTool(t, local, editDraftTool, aliasEditArgs(id, upperPair, typed(keep(kept[0]), "plot.v2.png", png))), "accepted", bridge.OutcomeApplied, "")
-		literal := f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
-		requireCc(t, requireAlias(t, literal), aliasTo, aliasCc)
-		g := draftFixture(t)
-		g.useDraftSenders(t, aliasSender)
-		g.serveSavedDraft(t, literal)
-		reopened := g.draftID(t, g.client)
-		requireFingerprints(t, g.client, reopened, []string{"plot.PNG", "plot.v2.png"}, []string{png, png}, upper, dotted)
-		var shown getMessageResult
-		callJSON(t, g.client, "get_message", map[string]any{"messageId": reopened}, &shown)
-		if shown.Text != "New text" {
-			t.Fatalf("the replacement's text = %q, want the edited text", shown.Text)
-		}
-
-		// A path separator, or kept names alike but for case, are refused
-		// before any Bridge command.
-		for _, files := range [][]any{
-			{typed(keep(kept[1]), "dir/plot.PNG", png)},
-			{upperPair, typed(keep(kept[0]), "plot.png", png)},
-		} {
-			requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, files...)), errInvalidArgument)
-			f.requireEditRefused(t, nil)
-		}
-
-		// Another spelling than the stored one, or image/png for a stored
-		// generic file, is refused after the original's whole read.
-		requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, typed(keep(kept[1]), "plot.png", png))), errInvalidArgument)
-		f.requireEditRefused(t, f.wholeDraftReads())
-		f.setAliasDraftParts(filePart("plot.v2.png", png, dotted), filePart("plot.PNG", octet, upper))
-		f.takeLog()
-		requireToolError(t, callTool(t, local, editDraftTool, aliasEditArgs(id, upperPair)), errInvalidArgument)
-		f.requireEditRefused(t, f.wholeDraftReads())
 	})
 
 	t.Run("Guard", func(t *testing.T) {
