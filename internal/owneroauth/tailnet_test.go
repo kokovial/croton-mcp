@@ -6,8 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"html"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	"golang.org/x/net/html"
 )
 
 // The fake CLI records every call and answers from fixture files.
@@ -519,18 +521,54 @@ func TestTailnetOwnerPairing(t *testing.T) {
 func TestApprovalPageLink(t *testing.T) {
 	const back = "return to this tab and select Continue after approval"
 
+	// read parses the page as a browser does and returns each link's
+	// attributes and text, each code element's text and all visible text.
+	read := func(t *testing.T, page string) (links []map[string]string, codes []string, text string) {
+		t.Helper()
+		doc, err := html.Parse(strings.NewReader(page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible := func(n *html.Node) string {
+			var b strings.Builder
+			for child := range n.Descendants() {
+				if child.Type == html.TextNode && child.Parent.Data != "script" && child.Parent.Data != "style" {
+					b.WriteString(child.Data)
+				}
+			}
+			return strings.Join(strings.Fields(b.String()), " ")
+		}
+		for n := range doc.Descendants() {
+			if n.Type != html.ElementNode {
+				continue
+			}
+			switch n.Data {
+			case "a", "area":
+				link := map[string]string{"text": visible(n)}
+				for _, attr := range n.Attr {
+					link[attr.Key] = attr.Val
+				}
+				links = append(links, link)
+			case "code":
+				codes = append(codes, visible(n))
+			}
+		}
+		return links, codes, visible(doc)
+	}
+
 	t.Run("Offered", func(t *testing.T) {
 		check := func(t *testing.T, page, address string) {
 			t.Helper()
-			page = html.UnescapeString(page)
-			link := `<a class="button" href="` + address + `" target="_blank" rel="noopener noreferrer">Open approval page in new tab</a>`
-			for _, part := range []string{link, "<code>" + address + "</code>", back} {
-				if !strings.Contains(page, part) {
-					t.Errorf("missing %q", part)
-				}
+			links, codes, text := read(t, page)
+			want := map[string]string{"text": "Open approval page in new tab", "class": "button", "href": address, "target": "_blank", "rel": "noopener noreferrer"}
+			if len(links) != 1 || !maps.Equal(links[0], want) {
+				t.Errorf("links = %q, want only %q", links, want)
 			}
-			if strings.Count(page, "<a ") != 1 {
-				t.Error("the page does not have exactly one link")
+			if !slices.Contains(codes, address) {
+				t.Errorf("the page does not show %s as text", address)
+			}
+			if !strings.Contains(text, back) {
+				t.Error("the page does not send the owner back to this tab")
 			}
 		}
 		for name, window := range map[string]bool{"window": true, "unattended": false} {
@@ -560,9 +598,13 @@ func TestApprovalPageLink(t *testing.T) {
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				page := test.f.signIn(t, test.scope).approvePage
+				links, _, text := read(t, page)
+				if len(links) != 0 || strings.Contains(text, back) {
+					t.Errorf("offered the private page with links %q", links)
+				}
 				// The client's redirect is http, so any https address is the private one.
-				for _, part := range []string{"<a ", "https://", "/owner/approve", back} {
-					if strings.Contains(page, part) {
+				for _, part := range []string{"https://", "/owner/approve"} {
+					if strings.Contains(html.UnescapeString(page), part) {
 						t.Errorf("the page contains %q", part)
 					}
 				}
