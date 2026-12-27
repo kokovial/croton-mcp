@@ -269,8 +269,8 @@ on the published origin. Funnel still proxies the host root.
    without opening another pairing window.
 
 **Optionally approve from a browser on your tailnet.** Instead of steps 1
-and 3, you can approve a read-only request in a browser on another of your
-own devices in the tailnet. The public origin, its OAuth endpoints and the
+and 3, you can approve a read-only request, or a draft request if you opt in
+below, in a browser on another of your own devices in the tailnet. The public origin, its OAuth endpoints and the
 terminal `pair` and `approve` commands stay as they are. This assumes Linux
 with kernel-mode Tailscale on the serving node. Add these flags to `serve`:
 
@@ -323,7 +323,31 @@ approved in a terminal window is recorded at approval, as with
 `croton-mcp approve`.
 Opening the page approves nothing. A request for `mail.organize`,
 `mail.send` or `mail.draft` needs a terminal window and terminal approval even when remote writes are
-enabled.
+enabled, except as the next paragraph allows.
+
+**Optionally approve draft access from that page too.** To let one client
+[save drafts](#7-mail-writes) without a terminal, add
+`--tailnet-draft-callback` to the other tailnet flags, with the exact HTTPS
+redirect URL the client registers, e.g. `https://claude.ai/api/mcp/auth_callback`
+for Claude, and configure the client to request exactly `mail.read mail.draft`.
+This needs a build after `v0.1.0-beta.12`. It is off by default. While mail writes are on, the private page
+then also takes a request for exactly `mail.read` and `mail.draft`, in either
+order, from a client whose only registered redirect is that URL, byte for byte.
+With a terminal window open or not, the pages say that the client can read mail
+and create drafts and cannot send, move or delete mail, and the button reads
+**Approve read and draft access**. The grant also covers
+`list_sender_addresses` when `writes.exposeDraftSenders` is true. Each new
+connection needs its own approval. A request for `mail.draft` alone or with any
+other scope, or from a client with another or a second redirect, still needs
+the terminal, and so does every request for `mail.organize` or `mail.send`.
+`serve` takes one callback and refuses to start if the value is not one HTTPS
+redirect URL or another tailnet flag is missing.
+
+The callback decides only where the sign-in code is delivered. It does not
+prove who asked: anyone can start a sign-in that returns to it, and a client
+can serve many accounts or profiles behind the same callback. The client name
+is self-reported. Approve only a request you started yourself, with the
+comparison code from your own browser, and deny any other.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired
@@ -441,7 +465,8 @@ widened. A client paired before groups for reads only keeps reading.
 To let a client save drafts, including your selected files, without moving,
 deleting or sending mail, configure it to request exactly `mail.read
 mail.draft`, pair it and approve it with `croton-mcp approve`, which says what
-`mail.draft` allows. This needs a build after `v0.1.0-beta.12`. The client then lists the reads, `create_draft` and, when
+`mail.draft` allows, or from your tailnet if you
+[named its callback](#remote-connector-on-claudeai-read-only). This needs a build after `v0.1.0-beta.12`. The client then lists the reads, `create_draft` and, when
 `writes.exposeDraftSenders` is true, `list_sender_addresses`. It cannot edit
 or discard a draft, so do that in Proton Mail. Without `mail.read` it cannot
 reopen what it saved. Croton never advertises `mail.draft`, so a client that requests the

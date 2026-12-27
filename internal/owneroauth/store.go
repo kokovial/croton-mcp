@@ -30,7 +30,7 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits terminal grants of mail.organize and mail.draft
+	RemoteWrites       bool   // owner config permits grants of mail.organize and mail.draft
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also making archive_mail and trash_mail available to mail.organize
 	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.send
 	BasePath           string // validated serve prefix, empty at the host root

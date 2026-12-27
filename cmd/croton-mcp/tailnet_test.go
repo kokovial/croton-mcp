@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,4 +160,42 @@ func TestTailnetServeStartup(t *testing.T) {
 			t.Fatal("tailnet approval did not carry the validated settings")
 		}
 	})
+}
+
+func TestTailnetDraftCallback(t *testing.T) {
+	const (
+		callback = "https://client.test/callback"
+		alone    = "--tailnet-draft-callback needs every other --tailnet flag"
+		invalid  = "use --tailnet-draft-callback with one exact HTTPS redirect URL"
+	)
+	config := writeServerConfig(t, fixtureBridge(t))
+	dir := httpStateDir(t)
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	others := []string{
+		"--tailnet-bind=100.64.0.0:8443", "--tailnet-url=https://node.tail.test:8443", "--tailnet-id=Towner.test",
+		"--tailnet-owner=7", "--tailnet-tls-cert=" + missing, "--tailnet-tls-key=" + missing,
+	}
+	requireError := func(t *testing.T, want, value string, flags ...string) {
+		t.Helper()
+		args := append([]string{"serve", "--config", config, "--authorizer", "owner", "--state-dir", dir, "--tailnet-draft-callback", value}, flags...)
+		if err := run(t.Context(), args, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != want {
+			t.Fatalf("callback %q with %q: startup error = %v, want %s", value, flags, err, want)
+		}
+	}
+
+	requireError(t, alone, callback)
+	for i := range others {
+		requireError(t, alone, callback, slices.Delete(slices.Clone(others), i, i+1)...)
+	}
+	for _, value := range []string{
+		"", "client.test/callback", "http://client.test/callback", "http://127.0.0.1/callback", "app.test:/callback", "https://", "https:///callback",
+		callback + "#", callback + "#part", "https://owner@client.test/callback", "https://client.test:0/callback", callback + "?code=1",
+		callback + " https://other.test/callback", callback + "?source=test https://other.test/callback", " " + callback, "https://client.test/" + strings.Repeat("a", 2048),
+	} {
+		requireError(t, invalid, value, others...)
+	}
+	// An accepted callback leaves startup to the next check, the missing certificate.
+	for _, value := range []string{callback, callback + "/", callback + "?source=test", "https://client.test:8443/callback"} {
+		requireError(t, "tailnet TLS unavailable", value, others...)
+	}
 }

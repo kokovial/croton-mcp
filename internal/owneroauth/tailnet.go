@@ -8,22 +8,31 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
-
-	"authelia.com/provider/oauth2"
 )
 
-// Tailnet lets the owner approve a read-only request from a browser on their
-// tailnet, with or without a terminal pairing window. Only the dedicated
-// private listener serves its handler.
+// Tailnet lets the owner approve a read-only request, or a read and draft
+// request that returns to DraftCallback, from a browser on their tailnet, with
+// or without a terminal pairing window. Only the dedicated private listener
+// serves its handler.
 type Tailnet struct {
-	Origin    string // HTTPS origin of the private listener
-	CLI       string // Tailscale CLI on the serving node
-	TailnetID string // stable tailnet ID the local daemon must report
-	Owner     int64  // Tailscale user ID of the owner
+	Origin        string // HTTPS origin of the private listener
+	CLI           string // Tailscale CLI on the serving node
+	TailnetID     string // stable tailnet ID the local daemon must report
+	Owner         int64  // Tailscale user ID of the owner
+	DraftCallback string // the one redirect that may receive a draft grant approved here, empty for none
+}
+
+// ValidDraftCallback reports whether raw is one HTTPS redirect that a client
+// can register. A space, as between two URLs, is refused.
+func ValidDraftCallback(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && !strings.Contains(raw, " ") && validRedirect(raw)
 }
 
 const tailnetLookupTimeout = 2 * time.Second
@@ -162,7 +171,11 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 			return errDenied
 		}
 
-		renderPage(w, http.StatusOK, privateApprovePage, pageData{Reviews: reviews})
+		tmpl := privateApprovePage
+		if slices.ContainsFunc(reviews, func(r review) bool { return r.Draft }) {
+			tmpl = privateDraftApprovePage
+		}
+		renderPage(w, http.StatusOK, tmpl, pageData{Reviews: reviews})
 		return nil
 	}
 
@@ -172,10 +185,20 @@ func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch form.Get("decision") {
 	case "approve":
+		// The approval drops a terminal request, so note first what it grants.
+		reviews := a.tailnetReviews()
+		i := slices.IndexFunc(reviews, func(r review) bool { return matches(r.RequestID, form.Get("request")) })
+		if i < 0 {
+			return errDenied
+		}
 		if err := a.approve(r.Context(), form.Get("request"), form.Get("code"), nil, true); err != nil {
 			return err
 		}
-		renderPage(w, http.StatusOK, privateApprovedPage, pageData{})
+		tmpl := privateApprovedPage
+		if reviews[i].Draft {
+			tmpl = privateDraftApprovedPage
+		}
+		renderPage(w, http.StatusOK, tmpl, pageData{})
 	case "deny":
 		closed, err := a.deny(form.Get("request"))
 		if err != nil {
@@ -198,7 +221,7 @@ func (a *Authority) tailnetReviewable(id string) bool {
 	return r != nil && r.signed && a.admitting(r)
 }
 
-// tailnetReviews lists the read-only requests the owner may approve here.
+// tailnetReviews lists the requests the owner may approve here.
 func (a *Authority) tailnetReviews() []review {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -208,13 +231,13 @@ func (a *Authority) tailnetReviews() []review {
 	var reviews []review
 	a.pruneRequests()
 	for _, r := range a.requests {
-		if r.signed && a.admitting(r) && slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
+		if r.signed && a.admitting(r) && r.private {
 			reviews = append(reviews, r.details())
 		}
 	}
 	a.pruneUnattended()
 	for _, u := range a.unattended {
-		if u.request != nil && !u.approved {
+		if u.request != nil && !u.approved && u.request.private {
 			reviews = append(reviews, u.request.details())
 		}
 	}

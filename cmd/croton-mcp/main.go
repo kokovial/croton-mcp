@@ -80,6 +80,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	flags.SetOutput(io.Discard)
 	var configPath, bind, authorizer, cert, key, dir, publicOrigin, publicMode string
 	var tailnetBind, tailnetOwner, tailnetCert, tailnetKey string
+	var draftCallback bool // the flag was given, so an empty value is refused
 	var localUpload bool
 	flags.StringVar(&configPath, "config", "", "absolute path to the Croton configuration file")
 	if command == "serve" {
@@ -119,6 +120,11 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		flags.StringVar(&tailnetOwner, "tailnet-owner", "", "owner's Tailscale user ID")
 		flags.StringVar(&tailnetCert, "tailnet-tls-cert", "", "private approval HTTPS certificate")
 		flags.StringVar(&tailnetKey, "tailnet-tls-key", "", "private approval HTTPS private key")
+		// Checked once every flag is read, so its error can name the flag.
+		flags.Func("tailnet-draft-callback", "the one HTTPS redirect that private approval may grant mail.read and mail.draft", func(raw string) error {
+			settings.Tailnet.DraftCallback, draftCallback = raw, true
+			return nil
+		})
 		flags.BoolVar(&localUpload, "local-upload", false, "let every program of the serving user stage draft files on this Linux host")
 		flags.DurationVar(&settings.PairingWindow, "pairing-window", settings.PairingWindow, "registration and authorization window")
 		flags.IntVar(&settings.PendingLimit, "pending-limit", settings.PendingLimit, "maximum pending registrations")
@@ -170,6 +176,15 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		}
 		if localUpload && runtime.GOOS != "linux" {
 			return errLocalUploadOS
+		}
+
+		if draftCallback {
+			if tailnetBind == "" || tailnetOwner == "" || tailnetCert == "" || tailnetKey == "" || settings.Tailnet.Origin == "" || settings.Tailnet.TailnetID == "" {
+				return errors.New("--tailnet-draft-callback needs every other --tailnet flag")
+			}
+			if !owneroauth.ValidDraftCallback(settings.Tailnet.DraftCallback) {
+				return errors.New("use --tailnet-draft-callback with one exact HTTPS redirect URL")
+			}
 		}
 
 		var private *privateListener

@@ -117,7 +117,9 @@ scope (see [INSTALL.md](INSTALL.md)).
 
 No list or challenge names `mail.draft` either, but in builds after
 `v0.1.0-beta.12` a client may request it by name while writes are on, and only
-terminal approval grants it. It is a narrower choice than `mail.organize`: it
+terminal approval grants it, or private approval of `mail.read mail.draft` for
+the callback you name with `--tailnet-draft-callback` (see
+[INSTALL.md](INSTALL.md#remote-connector-on-claudeai-read-only)). It is a narrower choice than `mail.organize`: it
 grants `create_draft` and, when the config sets `writes.exposeDraftSenders`,
 `list_sender_addresses`, and nothing else. Its client cannot move, delete,
 edit, discard or send mail, manage mailboxes, forward or save attachments to
@@ -335,7 +337,7 @@ writes are off returns on the next refresh after they are back on. A bearer
 already issued stays narrower. If no approved scope is permitted, the refresh
 returns `invalid_grant`. Request a subset of the permitted approved scopes to
 narrow both replacement tokens and the grant. Later rotations keep the narrower
-grant. Regaining a removed scope requires a new terminal approval. A requested
+grant. Regaining a removed scope requires a new approval. A requested
 scope that is disabled or was never approved returns `invalid_scope`. Neither
 refusal consumes the presented refresh token. Send one request at a time and replace both tokens on
 success. Reusing a consumed refresh token revokes the family, including its
@@ -3792,7 +3794,7 @@ five authorization requests are already pending, `request` for
 a malformed or repeated parameter, a wrong PKCE method or challenge, response type or
 resource, `redirect` for a redirect URI the client did not register,
 `scope` for an unsupported scope and `tailnet_scope` for a write scope
-requested where only the tailnet can approve. A refused token request's
+that the tailnet page may not approve, requested without a terminal window. A refused token request's
 `reason` is the error code the endpoint answered: `invalid_request`,
 `invalid_client`, `invalid_grant`, `invalid_scope`, `server_error`, or
 `too_large` for a body over 64 KiB. Behind the public listener, a

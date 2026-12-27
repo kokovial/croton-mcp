@@ -65,6 +65,7 @@ type authorization struct {
 	window                                string    // ID of the window that admitted a terminal request
 	listing                               string    // names a terminal request in the owner's listing
 	signed                                bool      // its browser has signed in, so the tailnet page may show it
+	private                               bool      // the tailnet page may approve it, as privatelyApprovable decided
 }
 
 // Pending requests and unattended registrations have fixed bounds,
@@ -302,6 +303,18 @@ func (client registration) matchesRedirect(raw string) bool {
 	return false
 }
 
+// privatelyApprovable reports whether the owner may approve a request from the
+// tailnet: a read grant, or with writes on a grant of exactly read and draft
+// for a client whose only redirect is byte for byte the configured callback.
+func (a *Authority) privatelyApprovable(client registration, redirect string, scopes oauth2.Arguments) bool {
+	if scopes.ExactOne(ScopeRead) {
+		return true
+	}
+	callback := a.settings.Tailnet.DraftCallback
+	return callback != "" && a.settings.RemoteWrites && scopes.Matches(ScopeRead, ScopeDraft) &&
+		redirect == callback && slices.Equal(client.Redirects, []string{callback})
+}
+
 func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -363,8 +376,9 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	if len(scopes) == 0 {
 		return reject("scope", oauth2.ErrInvalidScope)
 	}
-	// Only a read grant can be approved from the tailnet.
-	if u != nil && !slices.Equal(scopes, oauth2.Arguments{ScopeRead}) {
+	// Without a terminal window, only the tailnet can approve the request.
+	private := a.privatelyApprovable(client, raw, scopes)
+	if u != nil && !private {
 		return reject("tailnet_scope", errDenied)
 	}
 	if ok && len(a.requests) >= requestLimit {
@@ -384,6 +398,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		owner:      secret(),
 		name:       client.Name,
 		account:    client.Account,
+		private:    private,
 	}
 	if u != nil {
 		u.request = request
@@ -441,6 +456,8 @@ type review struct {
 	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
 	Listing                                                              string `json:",omitempty"` // a terminal request's listing handle
 	Device, Account                                                      string `json:",omitempty"` // an upload client's verified device and its account
+	Private                                                              bool   `json:"-"`          // the tailnet page may approve the request
+	Draft                                                                bool   `json:"-"`          // it asks for exactly read and draft, for the pages' wording
 }
 
 // reviews lists the terminal requests awaiting approval, oldest first,
@@ -470,6 +487,7 @@ func (r *authorization) details() review {
 		RequestID: r.requestID, Name: r.name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
 		Listing: r.listing, Device: r.Node, Account: r.account,
+		Private: r.private, Draft: r.Scopes.Matches(ScopeRead, ScopeDraft),
 	}
 }
 
@@ -497,7 +515,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 	}
 	if r == nil {
 		u := a.unattendedRequest(id)
-		if !tailnet || u == nil || !matches(u.request.comparison, comparison) {
+		if !tailnet || u == nil || !u.request.private || !matches(u.request.comparison, comparison) {
 			return errDenied
 		}
 		// The approval stays in memory, so a restart drops it with its slot,
@@ -511,7 +529,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 		return nil
 	}
 
-	if tailnet && !slices.Equal(r.Scopes, oauth2.Arguments{ScopeRead}) {
+	if tailnet && !r.private {
 		return errDenied
 	}
 	d := delivery{grant: r.grant, State: r.state, BrowserHash: digest(r.browser)}
