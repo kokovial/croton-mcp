@@ -594,7 +594,8 @@ func TestApprovalPageLink(t *testing.T) {
 			f           *tailnetFixture
 		}{
 			{"no tailnet", ScopeRead, &tailnetFixture{a: openTest(t, privateDir(t), Defaults())}},
-			{"terminal approval", ScopeRead + " " + ScopeOrganize, newDraftFixture(t, draftCallback)},
+			{"organize", ScopeRead + " " + ScopeOrganize, newDraftFixture(t, draftCallback)},
+			{"draft without a callback", readDraft, newDraftFixture(t, "")},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				page := test.f.signIn(t, test.scope).approvePage
