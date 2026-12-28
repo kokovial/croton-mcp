@@ -322,7 +322,8 @@ Until then, or until either deadline passes, the request keeps its place in
 the queue, and restarting `serve` drops it with any approval. A request
 approved in a terminal window is recorded at approval, as with
 `croton-mcp approve`.
-Opening the page approves nothing. A request for `mail.organize`,
+Opening the page approves nothing. A request for `mail.organize`, one of its
+[narrower scopes](#limit-an-http-client-to-part-of-mailorganize),
 `mail.send` or `mail.draft` needs a terminal window and terminal approval even when remote writes are
 enabled, except as the next paragraph allows.
 
@@ -340,7 +341,8 @@ and create drafts and cannot send, move or delete mail, and the button reads
 `list_sender_addresses` when `writes.exposeDraftSenders` is true. Each new
 connection needs its own approval. A request for `mail.draft` alone or with any
 other scope, or from a client with another or a second redirect, still needs
-the terminal, and so does every request for `mail.organize` or `mail.send`.
+the terminal, and so does every request for `mail.organize`, one of its
+narrower scopes or `mail.send`.
 `serve` takes one callback and refuses to start if any value given is not one
 HTTPS redirect URL or another tailnet flag is missing.
 
@@ -482,7 +484,9 @@ Remote Archive and Trash stay off unless you opt in explicitly:
 ```
 
 Only then does an HTTP client paired with `mail.organize` also list
-`archive_mail` and `trash_mail`. Stdio is unaffected.
+`archive_mail` and `trash_mail`, one paired with `mail.organize.move`
+`archive_mail`, and one paired with `mail.organize.trash` `trash_mail`. Stdio
+is unaffected.
 
 To make both transports read-only, set:
 
@@ -494,6 +498,45 @@ The writers are then neither listed nor callable, and HTTP bearers keep their
 reads. A non-boolean `enabled`, including null, stops startup. Each process
 reads the setting only at startup, so restart every stdio session and the HTTP
 listener after changing it.
+
+### Limit an HTTP client to part of `mail.organize`
+
+`mail.organize` lets a client trash mail, delete folders and discard drafts as
+well as sort mail. To grant less, configure the client to request one or more
+of these scopes by name instead, usually with `mail.read`:
+
+| Group | Scope | The client can |
+| --- | --- | --- |
+| Organize | `mail.organize.labels` | mark, star and label mail, including marking and starring many messages at once |
+| Organize | `mail.organize.move` | move and archive mail, and take it out of Trash or Spam |
+| Organize | `mail.organize.folders` | create and rename folders and labels, but not delete them |
+| Organize | `mail.organize.attachments` | save attachments as files on the Croton host |
+| Organize | `mail.organize.forward_drafts` | save a forward, with its attachments, as a draft and list your sender addresses |
+| Destructive | `mail.organize.trash` | move any mail, drafts included, to Trash and report it as spam |
+| Destructive | `mail.organize.delete_folders` | delete empty folders, and delete labels, which removes them from every message |
+| Destructive | `mail.organize.replace_drafts` | replace or discard a draft, which moves the original to Trash |
+
+The groups only sort this table; they are not scopes. [MCP.md](MCP.md#narrower-organize-scopes)
+lists the tools of each scope. For example, a client that sorts mail but
+cannot trash it requests exactly
+`mail.read mail.organize.labels mail.organize.move`. Add `mail.draft` for new
+drafts. This needs a build after `v0.1.0-beta.12`.
+
+Pair the client in a terminal window and approve it with `croton-mcp approve`,
+which prints one sentence for each of these scopes it asked for. A request for
+`mail.organize` itself prints everything it covers and names the destructive
+actions. The
+private approval page never takes either. Croton grants what the client asked
+for or nothing, so if the sentences allow too much, do not approve: change
+what the client requests.
+
+Croton never advertises these scopes, so a client that requests the advertised
+ones asks for all of `mail.organize`. An existing grant never changes: to
+narrow a client, unpair it, then pair it again. The settings for Archive and
+Trash, exports and sender addresses still decide which tools exist. The scopes
+are for HTTP only; `writes.groups` does not take them. A build from
+before these scopes ignores them, so after a rollback such a client keeps only
+its other scopes.
 
 ### Limit local writes by group
 
@@ -676,15 +719,15 @@ To let a client show these choices before it stages files, opt in:
 "writes": {"exposeDraftSenders": true}
 ```
 
-Every client that may call `create_draft` then also lists
+Every client that may call `create_draft`, or over HTTP `create_forward_draft`, then also lists
 `list_sender_addresses`, which returns the authenticated login and the
 addresses paired with it here (see
 [MCP.md](MCP.md#list_sender_addresses)). This shares your identities with
 those clients, including every HTTP client already paired with
-`mail.organize` or `mail.draft`, without a new pairing. An HTTP client with
-neither and any client of a read-only configuration never see them. A `writes.groups`
+`mail.organize`, `mail.organize.forward_drafts` or `mail.draft`, without a new
+pairing. An HTTP client with none of these and any client of a read-only configuration never see them. A `writes.groups`
 list without `mail.organize` hides them from stdio clients only: HTTP ignores
-that list, so paired `mail.organize` and `mail.draft` clients still see them. Omitted or
+that list, so those paired clients still see them. Omitted or
 false, the tool is neither listed nor callable.
 The listing approves nothing: `create_draft`, `create_forward_draft` and
 `send_draft` still check each `from` when they run. Croton reads the
@@ -898,7 +941,7 @@ The path must be absolute and clean, and not `/`, or startup stops. Croton
 never creates, repairs or empties the directory, and never removes or
 changes a file it did not create. With writes on, stdio lists
 `save_attachment` when `writes.groups` allows `mail.organize`, and so does an
-HTTP client paired with `mail.organize`, without pairing again. Each save adds one mode
+HTTP client paired with `mail.organize` or `mail.organize.attachments`, without pairing again. Each save adds one mode
 `0600` file named `attachment-` and 32 hexadecimal digits; the sender's file
 name is not used. A save that fails with `cleanup_failed` leaves a hidden
 `.croton-` file; delete it. The directory holds at most 32 entries, so copy saved files

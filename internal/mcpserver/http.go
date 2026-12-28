@@ -62,10 +62,9 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
 // send_draft and unsubscribe and, with an export directory, save_attachment
 // can be registered over HTTP, and over a Bridge adapter apply_cleanup, which
-// also needs mail.read. A bearer's mail.draft grants create_draft and
-// list_sender_addresses alone. With uploads, the owner's upload slot, that
-// create_draft also takes an uploadId. A public listener queues reads as
-// bounds sets out.
+// also needs mail.read. Each of owneroauth.NarrowScopes in a bearer grants
+// only its own tools. With uploads, the owner's upload slot, create_draft also
+// takes an uploadId. A public listener queues reads as bounds sets out.
 func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -344,14 +343,16 @@ func auditLimited(audit *Auditor, base string, r *http.Request) {
 }
 
 // grantedScope returns the scope in access that grants a writer: the tool's
-// mail group, or else mail.draft for the two tools that scope covers. It is
-// empty when neither does.
+// mail group, or else one of the narrow scopes that cover it. It is empty when
+// none does.
 func grantedScope(access owneroauth.BearerAccess, name string) string {
 	if group := mailGroups[name]; access.Scopes.Has(group) {
 		return group
 	}
-	if (name == createDraftTool || name == listSenderAddressesTool) && access.Scopes.Has(owneroauth.ScopeDraft) {
-		return owneroauth.ScopeDraft
+	for _, narrow := range owneroauth.NarrowScopes {
+		if slices.Contains(narrow.Tools, name) && access.Scopes.Has(narrow.Scope) {
+			return narrow.Scope
+		}
 	}
 	return ""
 }

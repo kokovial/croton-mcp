@@ -129,7 +129,9 @@ mail.draft` for a client that must also reopen the draft it saved. As with
 IDs the client already holds. The terminal approval says that the scope covers
 creating drafts and listing sender addresses. A refresh keeps or narrows such a
 grant and never adds `mail.organize`; an existing grant gains `mail.draft` only
-by pairing again with that scope.
+by pairing again with that scope. The
+[narrower organize scopes](#narrower-organize-scopes) follow the same rules,
+but only terminal approval grants them.
 
 `mail.organize` grants `mark_read`, `mark_unread`, `star_mail`,
 `unstar_mail`, `apply_cleanup` together with `mail.read` (see
@@ -254,15 +256,50 @@ in flight. An IMAP write already issued may have applied even if its
 reply was lost. Croton reports that UID as unknown and never replays it.
 
 The switch changes availability, not authorization: a bearer still needs
-`mail.organize` or `mail.send` for the writer's group, or `mail.draft` for
-`create_draft` and `list_sender_addresses`, and no existing grant
-gains a scope. Restarting the listener with `"writes": {"enabled": false}`
+`mail.organize` or `mail.send` for the writer's group, `mail.draft` for
+`create_draft` and `list_sender_addresses`, or the
+[narrower organize scope](#narrower-organize-scopes) that names the writer,
+and no existing grant gains a scope. Restarting the listener with `"writes": {"enabled": false}`
 removes every HTTP writer, and restarting it with `writes.enabled` omitted
 removes `archive_mail` and `trash_mail`, including for previously issued
 tokens, which keep their scopes. Removing `forward.smtpPort` removes
 `mail.send` and its writers the same way, and removing
 `attachments.exportDir` removes `save_attachment`. The same setting controls
 stdio writes.
+
+### Narrower organize scopes
+
+In builds after `v0.1.0-beta.12`, a client may request part of `mail.organize`
+by name while writes are on, instead of all of it:
+
+| Group | Scope | Tools |
+| --- | --- | --- |
+| Organize | `mail.organize.labels` | `mark_read`, `mark_unread`, `star_mail`, `unstar_mail`, `apply_label`, `remove_label`, and with `mail.read` also `apply_cleanup` |
+| Organize | `mail.organize.move` | `move_mail`, `archive_mail`, `restore_from_trash`, `unmark_spam` |
+| Organize | `mail.organize.folders` | `create_mailbox`, `rename_mailbox` |
+| Organize | `mail.organize.attachments` | `save_attachment` |
+| Organize | `mail.organize.forward_drafts` | `create_forward_draft`, `list_sender_addresses` |
+| Destructive | `mail.organize.trash` | `trash_mail`, `mark_spam` |
+| Destructive | `mail.organize.delete_folders` | `delete_mailbox` |
+| Destructive | `mail.organize.replace_drafts` | `edit_draft`, `discard_draft` |
+
+The groups are headings, not scopes. Each scope grants its tools and nothing
+else: no reads, so request `mail.read` as well for a client that must find the
+mail it changes, and no `create_draft`, which stays with `mail.draft` and
+`mail.organize`. Scopes combine, as in
+`mail.read mail.organize.labels mail.organize.move`. The settings that add
+`archive_mail`, `trash_mail`, `save_attachment` and `list_sender_addresses` to
+`mail.organize` apply to these scopes too. Any other writer called by name
+returns `access_denied` before Bridge is contacted.
+
+No list or challenge names these scopes, and with writes off a request for one
+returns `invalid_scope`. Only terminal approval grants them, and it prints
+what each requested scope allows, as it does for `mail.organize` with every
+destructive action that includes. A refresh keeps or narrows the grant. No
+existing grant is converted: a `mail.organize` grant keeps every tool, and its
+refresh cannot ask for a narrower scope, so narrowing a client takes a new
+pairing (see
+[INSTALL.md](INSTALL.md#limit-an-http-client-to-part-of-mailorganize)).
 
 ### Remote `send_forward`
 
@@ -2208,7 +2245,8 @@ the user can review the quote and files there before a separate send
 decision. It never sends it; see [`send_draft`](#send_draft). It is listed,
 omitted and refused by name under the rules of
 [`create_draft`](#create_draft): it needs writes on and `mail.organize`
-granted by the stdio `writes.groups` list or the HTTP grant, and no SMTP
+granted by the stdio `writes.groups` list or the HTTP grant, or
+`mail.organize.forward_drafts` in the HTTP grant, and no SMTP
 settings. It never changes the source message.
 
 | Argument | Rule |
@@ -2283,10 +2321,10 @@ drafts.
 
 `list_sender_addresses` lists the From choices [`create_draft`](#create_draft)
 and [`edit_draft`](#edit_draft) accept for the login authenticated on the
-current Bridge session, so a client can offer them before it stages files. It is offered only where
-`create_draft` is, needing writes on and `mail.organize` granted by the stdio
-`writes.groups` list or the HTTP grant, or `mail.draft` in the HTTP grant,
-and only once the owner sets
+current Bridge session, so a client can offer them before it stages files. It
+needs writes on and `mail.organize` granted by the stdio
+`writes.groups` list or the HTTP grant, or `mail.draft` or
+`mail.organize.forward_drafts` in the HTTP grant, and is offered only once the owner sets
 `writes.exposeDraftSenders` to true (see
 [INSTALL.md](INSTALL.md#send-drafts-from-another-address)). It adds no grant.
 Otherwise the catalog omits it and a call by name is refused before Bridge:
@@ -2326,7 +2364,8 @@ returns `access_denied` and discloses nothing.
 HTTP: it saves a complete replacement to Drafts, then moves the selected
 original to Trash. It is not an in-place or atomic edit, and it
 never sends. It needs writes on and `mail.organize` granted by the stdio
-`writes.groups` list or the HTTP grant. It needs no SMTP settings.
+`writes.groups` list or the HTTP grant, or `mail.organize.replace_drafts` in
+the HTTP grant. It needs no SMTP settings.
 Otherwise the catalog omits `edit_draft` and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP returns
 `access_denied`.
@@ -2562,7 +2601,8 @@ other reads.
 HTTP by moving it to Trash with one native `UID MOVE`. Discarding is
 reversible: Croton never deletes mail permanently, and the draft can be
 moved back from Trash. It needs writes on and `mail.organize` granted by the
-stdio `writes.groups` list or the HTTP grant. It needs no SMTP settings.
+stdio `writes.groups` list or the HTTP grant, or
+`mail.organize.replace_drafts` in the HTTP grant. It needs no SMTP settings.
 Otherwise the catalog omits
 `discard_draft` and a call by name is refused before Bridge: stdio returns
 an unknown tool error and HTTP returns `access_denied`.
@@ -2714,8 +2754,9 @@ a path or a URL, and it never delivers the file to the client's device: the
 owner retrieves and clears exported files on the host. It needs writes on,
 `attachments.exportDir` in the private configuration (see
 [INSTALL.md](INSTALL.md#save-attachments-on-the-croton-host)) and
-`mail.organize` granted by the stdio `writes.groups` list or the HTTP grant.
-Naming the directory makes it available to an existing `mail.organize` grant
+`mail.organize` granted by the stdio `writes.groups` list or the HTTP grant, or
+`mail.organize.attachments` in the HTTP grant.
+Naming the directory makes it available to an existing grant of either
 without a new pairing. Otherwise the catalog omits `save_attachment` and a
 call by name is refused before Bridge: stdio returns an unknown tool error
 and HTTP returns `access_denied`.
@@ -3093,8 +3134,8 @@ error, never `not_seen`, and the check is not retried on a new login.
 `apply_cleanup` applies the caller's latest preview's plan once. Local stdio
 registers it unless writes are off, and only when `writes.groups` grants
 `mail.organize`. Over HTTP, with writes on, it is listed and runs only for a
-paired client whose grant holds both `mail.read` and `mail.organize`; a grant
-with either alone, a grant without a client, and every grant with writes off
+paired client whose grant holds both `mail.read` and either `mail.organize` or
+`mail.organize.labels`; a grant without `mail.read` or without either of those, a grant without a client, and every grant with writes off
 neither lists it nor runs it, and a call by name gets `access_denied` before
 any IMAP command. It has `readOnlyHint: false`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`.
@@ -3136,7 +3177,7 @@ order, each UID is reported as:
   UID as `not_attempted`.
 - `not_attempted` with code `access_denied`: over HTTP, the bearer checked
   just before this UID's `STORE` was revoked or no longer holds both
-  `mail.read` and `mail.organize`; nothing is sent for it or any later UID,
+  `mail.read` and either `mail.organize` or `mail.organize.labels`; nothing is sent for it or any later UID,
   which is `not_attempted`, and earlier outcomes are kept.
 
 `applied` reports the flag Croton observed before and after its `STORE`, not

@@ -30,8 +30,8 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits grants of mail.organize and mail.draft
-	ExplicitWrites     bool   // owner config explicitly enabled writes, also making archive_mail and trash_mail available to mail.organize
+	RemoteWrites       bool   // owner config permits grants of mail.organize and NarrowScopes
+	ExplicitWrites     bool   // owner config explicitly enabled writes, also making archive_mail and trash_mail available
 	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.send
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
@@ -160,11 +160,37 @@ const (
 )
 
 // ScopeDraft lets a client create drafts and list the owner's sender addresses
-// without the rest of mail.organize. A client must ask for it by name: no
-// metadata document or challenge advertises it, and it brings no read access.
+// without the rest of mail.organize.
 const ScopeDraft = "mail.draft"
 
-var writeScopes = []string{ScopeOrganize, ScopeSend, ScopeDraft}
+// NarrowScopes lists each scope that grants only part of mail.organize, the
+// tools it grants and what the terminal approval says its client can do. A
+// client must ask for one by name: no metadata document or challenge
+// advertises it, and it brings no read access, which apply_cleanup also needs.
+var NarrowScopes = []struct {
+	Scope  string
+	Tools  []string
+	Allows string
+}{
+	{ScopeDraft, []string{"create_draft", "list_sender_addresses"},
+		"create drafts and list your sender addresses"},
+	{"mail.organize.labels", []string{"mark_read", "mark_unread", "star_mail", "unstar_mail", "apply_label", "remove_label", "apply_cleanup"},
+		"mark, star and label mail, including marking and starring many messages at once"},
+	{"mail.organize.move", []string{"move_mail", "archive_mail", "restore_from_trash", "unmark_spam"},
+		"move and archive mail, and take it out of Trash or Spam"},
+	{"mail.organize.folders", []string{"create_mailbox", "rename_mailbox"},
+		"create and rename folders and labels, but not delete them"},
+	{"mail.organize.attachments", []string{"save_attachment"},
+		"save attachments as files on the Croton host"},
+	{"mail.organize.forward_drafts", []string{"create_forward_draft", "list_sender_addresses"},
+		"save a forward, with its attachments, as a draft and list your sender addresses"},
+	{"mail.organize.trash", []string{"trash_mail", "mark_spam"},
+		"move any mail, drafts included, to Trash and report it as spam"},
+	{"mail.organize.delete_folders", []string{"delete_mailbox"},
+		"delete empty folders, and delete labels, which removes them from every message"},
+	{"mail.organize.replace_drafts", []string{"edit_draft", "discard_draft"},
+		"replace or discard a draft, which moves the original to Trash"},
+}
 
 // ScopeUpload lets a native client paired from the private listener stage
 // files, and nothing else. No metadata document or challenge advertises it,
@@ -188,8 +214,8 @@ func (a *Authority) uploadAccess(now, until time.Time) time.Time {
 }
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits
-// mail.organize and mail.draft. Remote Archive and Trash are default-off: only an explicit
-// true makes them available to mail.organize.
+// mail.organize and NarrowScopes. Remote Archive and Trash are default-off:
+// only an explicit true makes them available.
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
 	s.ExplicitWrites = writes.Enabled != nil && *writes.Enabled
@@ -197,8 +223,7 @@ func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 
 // SetExport applies the owner's attachments section after SetWrites. With
 // writes on, it returns the named export directory, which makes HTTP
-// save_attachment available to mail.organize; otherwise it returns the empty
-// string.
+// save_attachment available; otherwise it returns the empty string.
 func (s *Settings) SetExport(attachments bridge.AttachmentsConfig) string {
 	if !s.RemoteWrites {
 		return ""
@@ -220,11 +245,13 @@ func (s Settings) Scopes() oauth2.Arguments {
 }
 
 // requestable lists every scope a mail client may ask for: the advertised ones
-// and, with writes on, mail.draft.
+// and, with writes on, NarrowScopes.
 func (s Settings) requestable() oauth2.Arguments {
 	scopes := s.Scopes()
 	if s.RemoteWrites {
-		scopes = append(scopes, ScopeDraft)
+		for _, narrow := range NarrowScopes {
+			scopes = append(scopes, narrow.Scope)
+		}
 	}
 	return scopes
 }
@@ -467,14 +494,14 @@ func (a *Authority) redeem(form url.Values, presented credentials) (tokenPair, e
 }
 
 // DispatchWrite holds off unpair and token rotation until send has issued one
-// STORE or MOVE, or sent one message's final dot, under a write scope. The
-// caller waits for the Bridge reply after this returns.
+// STORE or MOVE, or sent one message's final dot, under a granted scope other
+// than mail.read. The caller waits for the Bridge reply after this returns.
 func (a *Authority) DispatchWrite(scope, token string, send func()) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
 	access, ok := a.Access(token)
-	if !ok || access.Client == "" || !slices.Contains(writeScopes, scope) || !access.Scopes.Has(scope) {
+	if !ok || access.Client == "" || scope == ScopeRead || !access.Scopes.Has(scope) {
 		return false
 	}
 
