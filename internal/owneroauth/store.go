@@ -314,15 +314,13 @@ func selectedScopes(asked oauth2.Arguments, selected url.Values) (oauth2.Argumen
 	scopes := oauth2.Arguments{}
 	for _, scope := range asked {
 		parts := oauth2.Arguments{}
-		complete := true
-		for _, offer := range offered(oauth2.Arguments{scope}) {
-			if selected.Has(offer.Scope) {
-				parts = append(parts, offer.Scope)
-			} else {
-				complete = false
+		choices := offered(oauth2.Arguments{scope})
+		for _, choice := range choices {
+			if selected.Has(choice.Scope) {
+				parts = append(parts, choice.Scope)
 			}
 		}
-		if complete {
+		if len(parts) == len(choices) {
 			parts = oauth2.Arguments{scope}
 		}
 		for _, part := range parts {
