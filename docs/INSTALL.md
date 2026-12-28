@@ -255,9 +255,8 @@ on the published origin. Funnel still proxies the host root.
    browser you control.
    [Claude custom connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
 3. If the client asks for mail writes that need terminal approval, the sign-in
-   page first lists what it asked for: turn off what you do not want to allow,
-   then select
-   **Continue to the comparison code** (see
+   page first groups what it asked for: turn off what you do not want to allow,
+   then select **Continue**, or select **Deny** to drop the request (see
    [choosing permissions](#limit-an-http-client-to-part-of-mailorganize-or-mailsend)).
    When the sign-in page shows a comparison code, run
    `~/bin/croton-mcp approve --state-dir "$HOME/.local/state/croton-synthetic"`.
@@ -535,14 +534,18 @@ exist only while `mail.send` does, with `forward.smtpPort` set. This needs a
 build after `v0.1.0-beta.12`.
 
 Pair the client in a terminal window. Before the comparison code, the sign-in
-page shows the client, its redirect URI and one checkbox for each permission it
-asked for. `mail.organize` is listed as its scopes above and `mail.draft`, and
-`mail.send` as its two. The destructive ones start off and the others on;
-`mail.read`, when the client asked for it, always stays. The page never offers
-what the client did not ask for. Select **Continue to the comparison code**
-once the choice is right. The client then gets only the scopes you left on: it
-gets `mail.organize` or `mail.send` itself only if you turn on everything
-listed for it.
+page shows the client, its full redirect URI, the scopes it asked for and one
+switch for each permission in them, under Read, Organize, Send and Destructive.
+Select a group to open it; each one shows how many of its permissions are
+selected, or without JavaScript only how many it has. `mail.organize` is listed
+as its scopes above and `mail.draft`, and `mail.send` as its two. The
+destructive ones start off and the others on; `mail.read`, when the client asked
+for it, is marked Required and always stays. The page never offers what the
+client did not ask for. Select **Continue** once the choice is right, or
+**Deny** to drop this request and leave any other pending; the client can ask
+again while the window is open. After **Continue** and your approval, the client
+gets only the scopes you left on: it gets `mail.organize` or `mail.send` itself
+only if you turn on everything listed for it.
 
 The choice grants nothing until you approve it with `croton-mcp approve`. That
 lists the request only once you have chosen, and prints one sentence for each

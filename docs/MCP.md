@@ -63,8 +63,8 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    must arrive while the window is open. If the client asks for mail writes
    that need terminal approval, the sign-in page first lets you
    [choose its permissions](INSTALL.md#limit-an-http-client-to-part-of-mailorganize-or-mailsend);
-   `approve` lists that request only after you select
-   **Continue to the comparison code**. The sign-in page then shows the
+   `approve` lists that request only after you select **Continue**, and
+   **Deny** drops it. After **Continue**, the sign-in page shows the
    self-reported client name, full redirect URI and comparison code. Select
    **Copy code**. If clipboard access is unavailable, copy the selected code
    manually.
@@ -408,7 +408,7 @@ closes; tailnet approval acts on it only while its window is open. At most five
 terminal requests are pending at once; a further terminal sign-in returns
 `503 temporarily_unavailable`. Sign-ins made without a terminal window while
 tailnet approval is on have a separate limit of eight. A registration has one pending request at a
-time: a retry is refused until that request is approved or expires, so the
+time: a retry is refused until that request is approved, denied or expires, so the
 code its browser shows stays valid. An approved code awaiting collection does not
 block `pair`.
 The optional `serve` flags `--pairing-window`, `--code-lifetime` and
@@ -3837,7 +3837,7 @@ comparison code, `state` or message content.
 | `oauth_pairing_window` | `croton-mcp pair` opens a pairing window | none |
 | `oauth_authorize` | an authorization request is accepted for sign-in (`accepted`) or refused before review (`rejected`) | `reason` once rejected, and `client_id`, `client_name` and the requested `redirect_uri` when the query names the client once and it holds a pending registration or is paired; a malformed query names the redirect only when it appears once, and its refusal never waits for a mail write |
 | `oauth_approve` | the owner approves a request in the terminal or from the tailnet | `client_id`, `client_name`, `redirect_uri` |
-| `oauth_deny` | the owner denies a request from the tailnet | `client_id`, `client_name`, `redirect_uri` |
+| `oauth_deny` | the owner denies a request from the tailnet or on the page that chooses its permissions | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_exchange` | an authorization code is exchanged for tokens | `client_id`, `client_name`, `redirect_uri` |
 | `oauth_refresh` | a refresh token is exchanged | `client_id`, `client_name` |
 | `oauth_token_refused` | the token endpoint refuses a request | `reason`; `client_id` and `client_name` of the client a refused refresh authenticated, a public client counting as authenticated only when it sent a refresh token of its own pairing, with `client_name` left out for a client paired before client listing; otherwise `client_id` and `client_name` when the form's single `client_id` and the Basic header name exactly one pending or paired client between them, even when the request is malformed or has another content type or a query string, and from the fields read in full when its body is over 64 KiB, and neither when they name two; and the grant's `redirect_uri` when a code, its client and its verifier matched, whatever redirect or resource the request sent and whether or not the client is named |
