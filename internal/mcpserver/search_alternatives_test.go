@@ -54,13 +54,13 @@ func TestSearchAlternatives(t *testing.T) {
 	}
 	inbox.Messages[0].UID = 101
 
-	// Receipts spreads 30 messages over UIDs 10-1083, so a search spans more
+	// Receipts spreads 30 messages over UIDs 10-20310, so a search spans more
 	// than one window. Sender 4 matches no alternative and sender 5 matches two.
 	senders := []string{"orders@shopa.test", "orders@shopb.test", "orders@shopc.test", "Shop D <orders@shopd.test>", "orders@shope.test", "orders@shopa.test, orders@shopd.test"}
 	receipts := testkit.MailboxSeed{Name: "Folders/Receipts", UIDValidity: 7402}
 	var intersection []uint32
 	for index := range 30 {
-		uid := uint32(10 + index*37)
+		uid := uint32(10 + index*700)
 		message := testkit.MessageSeed{UID: uid, Body: fmt.Sprintf("From: %s\r\nSubject: Receipt %d\r\n\r\nSynthetic body.\r\n", senders[index%len(senders)], uid)}
 		seen := index%4 == 0
 		if seen {

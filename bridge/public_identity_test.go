@@ -280,10 +280,10 @@ func TestPublicReadIdentityAdapter(t *testing.T) {
 
 	t.Run("retry_isolation", func(t *testing.T) {
 		first := &replaySearchSession{
-			snapshot:      mailboxSnapshot{UIDNext: 1201, UIDValidity: 7001},
-			searchResults: [][]uint32{{1150}, {1}},
+			snapshot:      mailboxSnapshot{UIDNext: 20001, UIDValidity: 7001},
+			searchResults: [][]uint32{{19950}, {1}},
 			metadataResults: []replaySearchResponse{
-				{metadata: []MessageMetadata{{Subject: "first attempt", uid: 1150}}},
+				{metadata: []MessageMetadata{{Subject: "first attempt", uid: 19950}}},
 				{err: errorCode(CodeBridgeUnreachable)},
 			},
 		}

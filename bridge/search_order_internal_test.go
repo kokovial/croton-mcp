@@ -7,17 +7,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // orderedSearchSession answers each UID window from a fixed membership in
 // ascending or shuffled wire order and replies to metadata FETCH in reverse
-// request order, recording every searched window and fetched UID.
+// request order, recording every searched window, its reply budget and every
+// fetched UID.
 type orderedSearchSession struct {
 	boundedSearchSession
 	members   []uint32
 	ascending bool
 
 	windows []uidWindow
+	budgets []int
 	fetched [][]uint32
 }
 
@@ -30,8 +34,9 @@ func newOrderedSearchAdapter(snapshot mailboxSnapshot, members []uint32, budget 
 	return adapter, session
 }
 
-func (session *orderedSearchSession) UIDSearchWindow(_ context.Context, _ SearchQuery, window uidWindow, _ int) ([]uint32, error) {
+func (session *orderedSearchSession) UIDSearchWindow(_ context.Context, query SearchQuery, window uidWindow, _ int) ([]uint32, error) {
 	session.windows = append(session.windows, window)
+	session.budgets = append(session.budgets, query.replyBudget)
 
 	uids := make([]uint32, 0)
 	for _, uid := range session.members {
@@ -121,8 +126,8 @@ func TestSearchOrderAdapter(t *testing.T) {
 			{name: "shuffled", ascending: false},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				members := []uint32{3, 7, 40, 588, 589, 610, 1150, 1199, 1200}
-				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 1201, UIDValidity: 7007}, members, 20)
+				members := []uint32{3, 7, 40, 9249, 9250, 9251, 19950, 19999, 20000}
+				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 20001, UIDValidity: 7007}, members, 20)
 				session.ascending = test.ascending
 
 				page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})
@@ -130,7 +135,7 @@ func TestSearchOrderAdapter(t *testing.T) {
 					t.Fatalf("SearchMailPage: %v", err)
 				}
 
-				requireDescendingUIDs(t, adapter, page, 7007, []uint32{1200, 1199, 1150, 610, 589, 588, 40, 7, 3})
+				requireDescendingUIDs(t, adapter, page, 7007, []uint32{20000, 19999, 19950, 9251, 9250, 9249, 40, 7, 3})
 				if page.Truncated {
 					t.Fatal("complete two-window traversal reported truncated=true")
 				}
@@ -142,10 +147,11 @@ func TestSearchOrderAdapter(t *testing.T) {
 	})
 
 	t.Run("bounds_and_completion", func(t *testing.T) {
-		// One match at the top of each of ten four-digit windows.
-		width := searchWidth(9999)
+		// One match at the top of each of ten six-digit windows, above an
+		// unmatched range that keeps every one of them six digits.
+		width := searchWidth(999999, maxWideSearchResponseBytes)
 		sparse := make([]uint32, 0, 10)
-		for uid := 10 * width; uid > 0; uid -= width {
+		for uid := 100000 + 10*width; uid > 100000; uid -= width {
 			sparse = append([]uint32{uid}, sparse...)
 		}
 
@@ -161,8 +167,8 @@ func TestSearchOrderAdapter(t *testing.T) {
 			{name: "empty_membership", uidNext: 101, budget: 50, wantCount: 0, wantTruncated: false, wantSearches: 1},
 			{name: "exactly_complete_bottom_window", uidNext: 101, members: uidRange(51, 100), budget: 50, wantCount: 50, wantTruncated: false, wantSearches: 1},
 			{name: "omitted_within_bottom_window", uidNext: 101, members: uidRange(50, 100), budget: 50, wantCount: 50, wantTruncated: true, wantSearches: 1},
-			{name: "budget_met_with_one_unsearched_uid", uidNext: searchWidth(999) + 2, members: []uint32{2}, budget: 1, wantCount: 1, wantTruncated: true, wantSearches: 1},
-			{name: "unsearched_older_range", uidNext: 10*width + 1, members: sparse, budget: 250, wantCount: 8, wantTruncated: true, wantSearches: maxSearchWindows},
+			{name: "budget_met_with_one_unsearched_uid", uidNext: searchWidth(99999, maxWideSearchResponseBytes) + 2, members: []uint32{2}, budget: 1, wantCount: 1, wantTruncated: true, wantSearches: 1},
+			{name: "unsearched_older_range", uidNext: 100000 + 10*width + 1, members: sparse, budget: 250, wantCount: 8, wantTruncated: true, wantSearches: maxSearchWindows},
 			{name: "dense_hard_budget", uidNext: 1001, members: uidRange(1, 1000), budget: hardMaxSearchResults, wantCount: hardMaxSearchResults, wantTruncated: true, wantSearches: 3},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -197,17 +203,19 @@ func TestSearchOrderAdapter(t *testing.T) {
 			})
 		}
 
+		// The first window below UIDNEXT 20001 spans UIDs 9251 to 20000.
 		for _, test := range []struct {
 			name    string
 			members []uint32
 			want    string
 		}{
-			{name: "out_of_window_uid", members: []uint32{100, 101}, want: CodeBoundsExceeded},
-			{name: "duplicate_uid", members: []uint32{100, 100}, want: CodeIMAPProtocol},
-			{name: "zero_uid", members: []uint32{0, 100}, want: CodeIMAPProtocol},
+			{name: "uid_above_window", members: []uint32{20000, 20001}, want: CodeBoundsExceeded},
+			{name: "uid_below_window", members: []uint32{9250, 20000}, want: CodeBoundsExceeded},
+			{name: "duplicate_uid", members: []uint32{9251, 20000, 9251}, want: CodeIMAPProtocol},
+			{name: "zero_uid", members: []uint32{0, 20000}, want: CodeIMAPProtocol},
 		} {
 			t.Run(test.name, func(t *testing.T) {
-				session := &boundedSearchSession{snapshot: mailboxSnapshot{UIDNext: 101, UIDValidity: 9001}, uids: test.members}
+				session := &boundedSearchSession{snapshot: mailboxSnapshot{UIDNext: 20001, UIDValidity: 9001}, uids: test.members}
 				adapter := newBoundedSearchAdapter(session, defaultMaxOutputBytes)
 
 				page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"})
@@ -223,27 +231,48 @@ func TestSearchOrderAdapter(t *testing.T) {
 }
 
 func TestSearchWindows(t *testing.T) {
-	t.Run("Sparse", func(t *testing.T) {
+	// walk follows cursors from query to exhaustion over a few matches spread
+	// below UIDNEXT 7542 and requires each once, newest first.
+	walk := func(t *testing.T, query SearchQuery) (*orderedSearchSession, int) {
+		t.Helper()
 		members := []uint32{1, 19, 20, 787, 2630, 2645, 2646, 5000, 7541}
 		adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 7542, UIDValidity: 9001}, members, 50)
 
-		query := SearchQuery{Mailbox: "INBOX"}
-		var walk SearchPage
+		var all SearchPage
 		pages := 0
 		for ; pages == 0 || query.Cursor != ""; pages++ {
 			page, err := adapter.SearchMailPage(context.Background(), query)
 			if err != nil {
 				t.Fatalf("SearchMailPage page %d: %v", pages, err)
 			}
-			walk.Messages = append(walk.Messages, page.Messages...)
+			all.Messages = append(all.Messages, page.Messages...)
 			query.Cursor = page.NextCursor
 		}
 
 		want := slices.Clone(members)
 		slices.Reverse(want)
-		requireDescendingUIDs(t, adapter, walk, 9001, want)
-		if pages != 2 || len(session.windows) > 13 {
-			t.Fatalf("walk sent %d SEARCH commands over %d pages, want at most 13 over 2", len(session.windows), pages)
+		requireDescendingUIDs(t, adapter, all, 9001, want)
+		return session, pages
+	}
+
+	t.Run("Sparse", func(t *testing.T) {
+		session, pages := walk(t, SearchQuery{Mailbox: "INBOX"})
+		if pages != 1 || !slices.Equal(session.windows, []uidWindow{{Start: 1, End: 7541}}) {
+			t.Fatalf("walk searched %+v over %d pages, want UIDs 1 to 7541 once on one page", session.windows, pages)
+		}
+	})
+
+	t.Run("BodyText", func(t *testing.T) {
+		session, pages := walk(t, SearchQuery{Mailbox: "INBOX", Text: "invoice"})
+		want := []uidWindow{
+			{6930, 7541}, {6318, 6929}, {5706, 6317}, {5094, 5705}, {4482, 5093}, {3870, 4481}, {3258, 3869},
+			{2646, 3257}, {2034, 2645}, {1422, 2033}, {810, 1421}, {45, 809}, {1, 44},
+		}
+		if pages != 2 || !slices.Equal(session.windows, want) {
+			t.Fatalf("walk searched %+v over %d pages, want %+v over 2", session.windows, pages, want)
+		}
+		if slices.ContainsFunc(session.budgets, func(budget int) bool { return budget != 4096 }) {
+			t.Fatalf("reply budgets = %v, want 4096 bytes each", session.budgets)
 		}
 	})
 
@@ -255,32 +284,151 @@ func TestSearchWindows(t *testing.T) {
 				break
 			}
 		}
-		for _, end := range ends {
-			lowest := uint32(1)
-			if end > 2000 {
-				lowest = end - 2000
-			}
-			adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: end + 1, UIDValidity: 9001}, uidRange(lowest, end), 1)
-			if _, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"}); err != nil {
-				t.Fatalf("SearchMailPage below UIDNEXT %d: %v", end+1, err)
-			}
+		for _, test := range []struct {
+			name   string
+			query  SearchQuery
+			budget int
+			// A window ending at wideEnd spans more than wide UIDs.
+			wideEnd uint32
+			wide    int
+		}{
+			{name: "headers", query: SearchQuery{Mailbox: "INBOX"}, budget: 65536, wideEnd: 99999, wide: 10000},
+			{name: "text", query: SearchQuery{Mailbox: "INBOX", Text: "invoice"}, budget: 4096, wideEnd: 9999, wide: 600},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				for _, end := range ends {
+					lowest := uint32(1)
+					if end > 40000 {
+						lowest = end - 40000
+					}
+					adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: end + 1, UIDValidity: 9001}, uidRange(lowest, end), 1)
+					session.ascending = true
+					if _, err := adapter.SearchMailPage(context.Background(), test.query); err != nil {
+						t.Fatalf("SearchMailPage below UIDNEXT %d: %v", end+1, err)
+					}
 
-			window := session.windows[0]
-			if window.End != end {
-				t.Fatalf("first window = %+v, want End %d", window, end)
-			}
-			var line strings.Builder
-			line.WriteString("* SEARCH")
-			for _, uid := range uidRange(window.Start, window.End) {
-				fmt.Fprintf(&line, " %d", uid)
-			}
-			line.WriteString("\r\n")
-			if free := 4096 - line.Len(); free < 1024 {
-				t.Fatalf("a full reply for %+v leaves %d of 4096 bytes free, want at least 1024", window, free)
-			}
-			if end >= 1000 && end <= 9999 && window.width() <= 600 {
-				t.Fatalf("window %+v spans %d UIDs, want more than 600", window, window.width())
-			}
+					window := session.windows[0]
+					if window.End != end || session.budgets[0] != test.budget {
+						t.Fatalf("first window = %+v with a %d-byte budget, want End %d with %d", window, session.budgets[0], end, test.budget)
+					}
+					var line strings.Builder
+					line.WriteString("* SEARCH")
+					listed := 0
+					for _, uid := range session.members {
+						if uid >= window.Start && uid <= window.End {
+							fmt.Fprintf(&line, " %d", uid)
+							listed++
+						}
+					}
+					line.WriteString("\r\n")
+					if listed != window.width() {
+						t.Fatalf("window %+v lists %d of its %d UIDs", window, listed, window.width())
+					}
+					if free := test.budget - line.Len(); free < 1024 {
+						t.Fatalf("a full reply for %+v leaves %d of %d bytes free, want at least 1024", window, free, test.budget)
+					}
+					if end == test.wideEnd && window.width() <= test.wide {
+						t.Fatalf("window %+v spans %d UIDs, want more than %d", window, window.width(), test.wide)
+					}
+
+					// A lone UID 1 leaves the rest of the folder one gap.
+					adapter, session = newOrderedSearchAdapter(mailboxSnapshot{UIDNext: end + 1, UIDValidity: 9001}, []uint32{1}, 1)
+					if _, err := adapter.SearchMailPage(context.Background(), test.query); err != nil {
+						t.Fatalf("SearchMailPage over a gap below UIDNEXT %d: %v", end+1, err)
+					}
+					for _, window := range session.windows {
+						if window.width() > 33000 {
+							t.Fatalf("window %+v spans %d UIDs, want at most 33000", window, window.width())
+						}
+					}
+				}
+			})
 		}
 	})
+}
+
+// sentListedSession lists one \Sent mailbox, which the scripted fake server
+// cannot.
+type sentListedSession struct{ bridgeSession }
+
+func (sentListedSession) ListMailboxes(context.Context, int) ([]listedMailbox, error) {
+	return []listedMailbox{{Name: "Sent", Delimiter: '/', Attributes: []string{`\Sent`}}}, nil
+}
+
+// TestAdapterRejectsOversizedSearchResponseBudget answers every SEARCH with
+// one reply above 4096 bytes. A search page without body text accepts it; one
+// with it, arrivals, the sent check, thread links and an exact-size search
+// refuse it.
+func TestAdapterRejectsOversizedSearchResponseBudget(t *testing.T) {
+	ctx := context.Background()
+	server, err := testkit.Start(testkit.Options{
+		Mode:     testkit.ImplicitTLS,
+		Scenario: testkit.Scenario{SearchResponse: "* OK " + strings.Repeat("X", 4<<10) + "\r\n* SEARCH 101"},
+	})
+	if err != nil {
+		t.Fatalf("start fake server: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	adapter, err := NewAdapter(readPoolConfig(t, server, BoundsPatch{}))
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	t.Cleanup(func() { _ = adapter.Close() })
+	adapter.factory = func(ctx context.Context, worker *bridgeWorker) (bridgeSession, error) {
+		session, err := adapter.openSession(ctx, worker)
+		if err != nil {
+			return nil, err
+		}
+		return sentListedSession{session}, nil
+	}
+
+	page, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX"})
+	if err != nil || len(page.Messages) != 1 {
+		t.Fatalf("SearchMailPage = %#v, %v, want one result", page, err)
+	}
+
+	for _, test := range []struct {
+		name string
+		run  func() error
+	}{
+		{name: "body text", run: func() error {
+			_, err := adapter.SearchMailPage(ctx, SearchQuery{Mailbox: "INBOX", Text: "synthetic"})
+			return err
+		}},
+		{name: "arrivals", run: func() error {
+			cursor, err := adapter.sealPayload([]byte(inboxArrivalsDomain), messageIDPayload{Mailbox: "INBOX", UIDValidity: 9001, UID: 101})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = adapter.InboxArrivals(ctx, cursor, 10)
+			return err
+		}},
+		{name: "sent check", run: func() error {
+			_, err := adapter.CheckSentMessage(ctx, weeklyCheck)
+			return err
+		}},
+		{name: "thread links", run: func() error {
+			_, err := adapter.SearchThreadLinks(ctx, ThreadLinkQuery{Mailbox: "INBOX", Seeds: []string{"<root@croton.test>"}, SameLoginAs: page.Messages[0].ID, Limit: 10})
+			return err
+		}},
+		{name: "exact size", run: func() error {
+			return adapter.execute(ctx, "exact_size", func(ctx context.Context, worker *bridgeWorker) error {
+				if _, err := worker.session.Examine(ctx, "INBOX"); err != nil {
+					return err
+				}
+				_, _, err := worker.session.UIDSearchSize(ctx, 100, 10)
+				return err
+			})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mark := len(server.Commands())
+			if err := test.run(); CodeOf(err) != CodeBoundsExceeded {
+				t.Fatalf("error = %v, want %q", err, CodeBoundsExceeded)
+			}
+			if searches := verbsSince(server, mark)["UID SEARCH"]; searches != 1 {
+				t.Fatalf("sent %d UID SEARCH commands, want 1", searches)
+			}
+		})
+	}
 }

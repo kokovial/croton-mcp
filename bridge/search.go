@@ -152,6 +152,9 @@ type SearchQuery struct {
 	// In-Reply-To or References header contains any of them. Only
 	// SearchThreadLinks sets it.
 	linkSeeds []string
+	// replyBudget caps a session search's reply in octets, or
+	// maxSearchResponseBytes when zero. Only SearchMailPage sets it.
+	replyBudget int
 }
 
 // searchCursorDomain separates cursor MACs from message-ID MACs under the
@@ -262,6 +265,12 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	}
 	structure := query.Attachments || query.HasAttachments != nil || query.AttachmentName != ""
 	name := strings.ToLower(query.AttachmentName)
+	// Bridge scans every body in a window for Text, so those windows stay
+	// narrow.
+	query.replyBudget = maxWideSearchResponseBytes
+	if query.Text != "" {
+		query.replyBudget = maxSearchResponseBytes
+	}
 
 	var root messageIDPayload
 	if query.SameLoginAs != "" {
@@ -366,7 +375,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 			began := time.Now()
 			start := uint32(1)
-			if width := searchWidth(remaining - 1); remaining > width {
+			if width := searchWidth(remaining-1, query.replyBudget); remaining > width {
 				start = remaining - width
 			}
 			window := uidWindow{Start: start, End: remaining - 1}
@@ -583,11 +592,11 @@ func (adapter *Adapter) checkSearch(query SearchQuery) ([]byte, messageIDPayload
 }
 
 // searchWidth is the most UIDs a search window ending at end can span while
-// one SEARCH line listing them all leaves searchReplyReserve of the reply
-// budget free. No UID in the window has more digits than end.
-func searchWidth(end uint32) uint32 {
+// one SEARCH line listing them all leaves searchReplyReserve of budget, the
+// reply's cap in octets, free. No UID in the window has more digits than end.
+func searchWidth(end uint32, budget int) uint32 {
 	digits := len(strconv.FormatUint(uint64(end), 10))
-	return uint32((maxSearchResponseBytes - searchReplyReserve - len("* SEARCH\r\n")) / (digits + 1))
+	return uint32((budget - searchReplyReserve - len("* SEARCH\r\n")) / (digits + 1))
 }
 
 // selectHighestUIDs validates one decoded window and returns at most budget of
