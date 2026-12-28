@@ -370,7 +370,6 @@ func TestSearchWindows(t *testing.T) {
 				searches++
 			}
 		}
-		// The walk sent this many when every reply was held to 4096 bytes.
 		if searches > 56 {
 			t.Fatalf("walk sent %d SEARCH commands, want at most 56", searches)
 		}
