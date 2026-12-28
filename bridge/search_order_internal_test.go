@@ -248,8 +248,19 @@ func TestSearchWindows(t *testing.T) {
 	})
 
 	t.Run("ReplyFits", func(t *testing.T) {
-		for _, end := range []uint32{999, 4294967294} {
-			adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: end + 1, UIDValidity: 9001}, nil, 1)
+		ends := []uint32{4294967294}
+		for power := uint32(10); ; power *= 10 {
+			ends = append(ends, power-1, power)
+			if power == 1000000000 {
+				break
+			}
+		}
+		for _, end := range ends {
+			lowest := uint32(1)
+			if end > 2000 {
+				lowest = end - 2000
+			}
+			adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: end + 1, UIDValidity: 9001}, uidRange(lowest, end), 1)
 			if _, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"}); err != nil {
 				t.Fatalf("SearchMailPage below UIDNEXT %d: %v", end+1, err)
 			}
@@ -258,9 +269,17 @@ func TestSearchWindows(t *testing.T) {
 			if window.End != end {
 				t.Fatalf("first window = %+v, want End %d", window, end)
 			}
-			line := "* SEARCH " + strings.Trim(fmt.Sprint(uidRange(window.Start, window.End)), "[]") + "\r\n"
-			if free := 4096 - len(line); free < 1024 {
+			var line strings.Builder
+			line.WriteString("* SEARCH")
+			for _, uid := range uidRange(window.Start, window.End) {
+				fmt.Fprintf(&line, " %d", uid)
+			}
+			line.WriteString("\r\n")
+			if free := 4096 - line.Len(); free < 1024 {
 				t.Fatalf("a full reply for %+v leaves %d of 4096 bytes free, want at least 1024", window, free)
+			}
+			if end >= 1000 && end <= 9999 && window.width() <= 600 {
+				t.Fatalf("window %+v spans %d UIDs, want more than 600", window, window.width())
 			}
 		}
 	})
