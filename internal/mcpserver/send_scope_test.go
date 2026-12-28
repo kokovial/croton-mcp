@@ -207,8 +207,7 @@ func TestSortAndSendGrant(t *testing.T) {
 	client, token, refresh := pairOwner(t, a, dir, origin, scope)
 	requireGrant("Paired", a, token)
 
-	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {refresh}, "resource": {origin + "/mcp"}}
-	w := postToken(a, origin, form)
+	w := postToken(a, origin, url.Values{"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {refresh}, "resource": {origin + "/mcp"}})
 	var pair struct {
 		Access string `json:"access_token"`
 	}

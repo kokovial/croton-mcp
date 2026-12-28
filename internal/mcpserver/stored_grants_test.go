@@ -146,8 +146,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 	exportDir, dir := newExportDir(t), stored.open(t)
 
 	var a *owneroauth.Authority
-	narrower := slices.Collect(maps.Keys(narrowTools))
-	narrower = slices.AppendSeq(narrower, maps.Keys(narrowSendTools))
+	narrower := slices.AppendSeq(slices.Collect(maps.Keys(narrowTools)), maps.Keys(narrowSendTools))
 	var server *httptest.Server
 	start := func() {
 		t.Helper()

@@ -41,12 +41,11 @@ func TestSendScopePair(t *testing.T) {
 	// mail.send and its narrower scopes, and the right things of mail.organize.
 	requireSend := func(t *testing.T, display, requested, want string) {
 		t.Helper()
-		said := ""
-		for line := range strings.Lines(display) {
-			if !strings.HasPrefix(line, "Requested scopes: ") {
-				said += line
-			}
+		before, after, named := strings.Cut(display, "Requested scopes: "+requested+"\n")
+		if !named {
+			t.Fatal("the approval does not name the requested scopes")
 		}
+		said := before + after
 		if strings.Count(said, want) != 1 || strings.Contains(strings.Replace(said, want, "", 1), "mail.send") {
 			t.Fatalf("the approval of %q says %q, want once and alone %q", requested, said, want)
 		}
@@ -79,9 +78,6 @@ func TestSendScopePair(t *testing.T) {
 
 			f = newDraftFixture(t, draftCallback)
 			pair, _, display := terminalPair(t, f.a, filepath.Dir(f.a.db.Path()), requested)
-			if !strings.Contains(display, "Requested scopes: "+requested+"\n") {
-				t.Fatal("the approval does not name the requested scopes")
-			}
 			requireSend(t, display, requested, want)
 			requireScope(t, f.a, pair, requested)
 			requireDispatch(t, f.a, pair.Access, scope)
