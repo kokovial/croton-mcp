@@ -145,6 +145,10 @@ type SearchQuery struct {
 	// EXAMINE reports no messages, since Bridge refuses a UID SEARCH in an
 	// empty mailbox. Only search_mail sets it.
 	SkipEmptyMailbox bool
+	// NarrowWindows holds the page to the reply budget and window width Text
+	// has. Only get_thread's sibling search and select_digest_candidates set
+	// it.
+	NarrowWindows bool
 	// messageID narrows a session search to a Message-ID header that
 	// contains it. Only EditDraft sets it.
 	messageID string
@@ -268,7 +272,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 	// Bridge scans every body in a window for Text, so those windows stay
 	// narrow.
 	query.replyBudget = maxWideSearchResponseBytes
-	if query.Text != "" {
+	if query.Text != "" || query.NarrowWindows {
 		query.replyBudget = maxSearchResponseBytes
 	}
 

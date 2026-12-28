@@ -2,6 +2,7 @@ package bridge_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -208,6 +209,11 @@ func TestAdapterMapsLoginRejectionToAuthentication(t *testing.T) {
 // TestAdapterRejectsRepeatedSearchUID lists UIDs on the wire, since go-imap
 // merges repeats before the adapter sees them.
 func TestAdapterRejectsRepeatedSearchUID(t *testing.T) {
+	messages := structureBatchMessages(1500, nil)
+	var long strings.Builder
+	for index := range messages {
+		fmt.Fprintf(&long, " %d", 101+index)
+	}
 	for _, test := range []struct {
 		name     string
 		response string
@@ -217,9 +223,10 @@ func TestAdapterRejectsRepeatedSearchUID(t *testing.T) {
 		{name: "adjacent", response: "* SEARCH 101 101", wantCode: bridge.CodeIMAPProtocol},
 		{name: "apart", response: "* SEARCH 102 101 102", wantCode: bridge.CodeIMAPProtocol},
 		{name: "across lines", response: "* SEARCH 101\r\n* search 101", wantCode: bridge.CodeIMAPProtocol},
+		{name: "past 4096 bytes", response: "* SEARCH" + long.String() + " 101", wantCode: bridge.CodeIMAPProtocol},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, adapter := startStructureBatchAdapter(t, testkit.Options{Messages: structureBatchMessages(2, nil), Scenario: testkit.Scenario{SearchResponse: test.response}}, bridge.BoundsPatch{})
+			_, adapter := startStructureBatchAdapter(t, testkit.Options{Messages: messages, Scenario: testkit.Scenario{SearchResponse: test.response}}, bridge.BoundsPatch{})
 
 			page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX"})
 			if test.wantCode == "" {

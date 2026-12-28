@@ -799,6 +799,41 @@ func TestSearchMailCursorPages(t *testing.T) {
 	}
 }
 
+// TestAdapterRejectsWideSearchReply answers every window SEARCH with one
+// reply above 4096 bytes, which only search_mail and search_folders accept
+// without body text.
+func TestAdapterRejectsWideSearchReply(t *testing.T) {
+	t.Parallel()
+
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Scenario: testkit.Scenario{
+		SearchResponse:         "* OK " + strings.Repeat("X", 4<<10) + "\r\n* SEARCH 101",
+		ExactUIDSearchResponse: "* SEARCH 101",
+	}})
+	session := connectTestClient(t, Options{Mail: adapter})
+
+	var search wireSearch
+	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &search)
+	if len(search.Results) != 1 {
+		t.Fatalf("search_mail returned %d results, want 1", len(search.Results))
+	}
+	if folders := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX"}}); folderStatuses(folders) != "searched" {
+		t.Fatalf("search_folders statuses = %s, want searched", folderStatuses(folders))
+	}
+
+	for tool, arguments := range map[string]map[string]any{
+		"get_thread":               {"messageId": search.Results[0].ID},
+		"select_digest_candidates": {"mailbox": "INBOX"},
+	} {
+		mark := len(server.Commands())
+		requireToolError(t, callTool(t, session, tool, arguments), errBoundsExceeded)
+		if !slices.ContainsFunc(server.Commands()[mark:], func(command testkit.Command) bool {
+			return strings.Contains(command.Raw, "UID SEARCH") && strings.Contains(command.Raw, "1:102")
+		}) {
+			t.Fatalf("%s was refused before its window SEARCH", tool)
+		}
+	}
+}
+
 func TestReadToolsUnavailableOverTheWire(t *testing.T) {
 	t.Parallel()
 
