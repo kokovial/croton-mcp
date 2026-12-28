@@ -372,12 +372,18 @@ When the app connects, the public page shows **Review permissions** beside the
 comparison steps. If that browser is on another of your own tailnet devices,
 select it to open that one request on the private page in the same tab. The
 tab first goes to the private page, back to the public one and to the private
-page again by itself, to check that one browser holds both sides. Check
+page again by itself, to check for a cookie on each side. Check
 the app, the redirect and the scopes, then select **Approve** or **Deny**.
 After you approve, the browser returns to the app by itself, within the same
-deadlines as **Continue after approval**. Only the browser that started the
-sign-in can review and finish it, and each step works once. Denying drops only
-that request. The browser needs JavaScript and cookies for these pages.
+deadlines as **Continue after approval**. Each step works once. Denying drops
+only that request. The browser needs JavaScript and cookies for these pages.
+
+Only the browser that opened the private page can review the request, and only
+the browser that started the sign-in can finish it. Normally they are the same
+browser, but these checks do not prove it: someone who copies the links between
+these pages from one browser to another can connect two browsers. Do not share
+the **Review permissions** link or the address of any page after it, and do not
+open one that someone sends you.
 
 The button appears only for a sign-in made without a terminal window that the
 private page may approve, from a client whose only registered redirect is that
