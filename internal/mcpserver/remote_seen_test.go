@@ -38,7 +38,8 @@ func timedEndpoint(t *testing.T, mail Mail, enabled bool, forward *bridge.Forwar
 }
 
 // httpEndpoint serves HTTP under settings as the listener does: the write
-// dispatch exists only while writes are on and admits a client's granted scope.
+// dispatch exists only while writes are on and, as Authority.DispatchWrite does,
+// admits a client's granted scope other than mail.read.
 func httpEndpoint(t *testing.T, mail Mail, settings owneroauth.Settings, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, access func(string) (owneroauth.BearerAccess, bool), timeout time.Duration) *httptest.Server {
 	t.Helper()
 	s := httptest.NewUnstartedServer(nil)
@@ -46,7 +47,7 @@ func httpEndpoint(t *testing.T, mail Mail, settings owneroauth.Settings, forward
 	if settings.RemoteWrites {
 		dispatchWrite = func(scope, token string, send func()) bool {
 			grant, ok := access(token)
-			if !ok || grant.Client == "" || !grant.Scopes.Has(scope) {
+			if !ok || grant.Client == "" || scope == owneroauth.ScopeRead || !grant.Scopes.Has(scope) {
 				return false
 			}
 

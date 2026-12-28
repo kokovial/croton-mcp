@@ -3,7 +3,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"maps"
 	"net/http/httptest"
 	"slices"
@@ -31,8 +30,14 @@ var narrowTools = map[string][]string{
 	"mail.organize.replace_drafts": {"edit_draft", "discard_draft"},
 }
 
-// organizeGroup is every tool mail.organize grants.
-var organizeGroup = slices.Concat(organizeTools, []string{saveAttachmentTool, listSenderAddressesTool, applyCleanupTool})
+// organizeGroup is every tool mail.organize grants, written out rather than
+// built from other lists.
+var organizeGroup = []string{
+	"mark_read", "mark_unread", "star_mail", "unstar_mail", "apply_label", "remove_label", "apply_cleanup",
+	"move_mail", "archive_mail", "restore_from_trash", "unmark_spam", "trash_mail", "mark_spam",
+	"create_mailbox", "rename_mailbox", "delete_mailbox", "save_attachment",
+	"create_draft", "create_forward_draft", "edit_draft", "discard_draft", "list_sender_addresses",
+}
 
 // grantAccess admits a bearer whose token is its comma-separated scopes,
 // narrowed as the authority narrows a stored grant under settings.
@@ -109,81 +114,25 @@ func TestOrganizeScopes(t *testing.T) {
 		}
 
 		// A valid call to each tool passes the write dispatch, which admits only a
-		// scope the bearer holds.
+		// write scope the bearer holds. Only Archive and Trash need explicit writes.
 		t.Run("Dispatch", func(t *testing.T) {
-			stateful := func(t *testing.T, seeds *testkit.StatefulOptions, scope string) (*bridge.Adapter, *mcp.ClientSession) {
-				t.Helper()
-				_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-				return adapter, seenClient(t, seenEndpoint(t, adapter, true, nil, full), "mail.read,"+scope, "2026-07-28")
-			}
-			// Only Archive and Trash need explicit writes.
-			var omitted owneroauth.Settings
-			omitted.SetWrites(bridge.WritesConfig{})
-			drafts := func(t *testing.T, mail Mail, exportDir, scope string) *mcp.ClientSession {
-				t.Helper()
-				return seenClient(t, httpEndpoint(t, mail, omitted, nil, exportDir, nil, nil, grantAccess(omitted), 10*time.Second), "mail.read,"+scope, "2026-07-28")
-			}
-			one := []uint32{101}
-			junk := testkit.MailboxSeed{Name: junkWire, UIDValidity: 7200, Attributes: []string{`\Junk`}, Messages: spamMessages()}
-
-			t.Run("mail.organize.labels", func(t *testing.T) {
-				adapter, session := stateful(t, unlabelSeeds(), "mail.organize.labels")
-				unlabeled, labeled := labelIDs(t, adapter, "INBOX")[103], labelIDs(t, adapter, "Labels/Clash")[102]
-				for _, name := range []string{"mark_unread", "mark_read", "unstar_mail", "star_mail", "unstar_mail"} {
-					requireOutcomes(t, callTool(t, session, name, triageArgs(one, "")), one, "applied")
+			for scope, tools := range narrowTools {
+				for _, name := range tools {
+					t.Run(scope+"/"+name, func(t *testing.T) {
+						t.Parallel()
+						settings := owneroauth.Settings{RemoteForward: true}
+						settings.SetWrites(bridge.WritesConfig{})
+						if name == "archive_mail" || name == "trash_mail" {
+							settings.SetWrites(bridge.WritesConfig{Enabled: new(true)})
+						}
+						writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
+							t.Helper()
+							server := httpEndpoint(t, adapter, settings, &smtp, exportDir, nil, nil, grantAccess(settings), 10*time.Second)
+							return seenClient(t, server, "mail.read,"+scope, "2026-07-28")
+						})
+					})
 				}
-				plan := previewPlan(t, session, one, starMailTool)
-				requireOutcomes(t, callTool(t, session, "apply_cleanup", applyArgs(plan, one, starMailTool)), one, "applied")
-				requireLabelOutcome(t, callTool(t, session, "apply_label", labelArgs(unlabeled, "Labels/Work")), "applied")
-				requireLabelOutcome(t, callTool(t, session, "remove_label", unlabelArgs(labeled)), "applied")
-			})
-			t.Run("mail.organize.move", func(t *testing.T) {
-				seeds := restoreSeeds()
-				seeds.Mailboxes = append(seeds.Mailboxes, junk)
-				_, session := stateful(t, seeds, "mail.organize.move")
-				requireOutcomes(t, callTool(t, session, "move_mail", triageArgs(one, "Folders/Existing")), one, "applied")
-				requireOutcomes(t, callTool(t, session, "archive_mail", triageArgs([]uint32{102}, "")), []uint32{102}, "applied")
-				requireOutcomes(t, callTool(t, session, "restore_from_trash", restoreArgs([]uint32{301}, "INBOX")), []uint32{301}, "applied")
-				requireOutcomes(t, callTool(t, session, "unmark_spam", junkArgs(401)), []uint32{401}, "applied")
-			})
-			t.Run("mail.organize.trash", func(t *testing.T) {
-				_, session := stateful(t, spamSeeds(), "mail.organize.trash")
-				requireOutcomes(t, callTool(t, session, "trash_mail", triageArgs(one, "")), one, "applied")
-				requireOutcomes(t, callTool(t, session, "mark_spam", triageArgs([]uint32{102}, "")), []uint32{102}, "applied")
-			})
-			t.Run("mail.organize.folders", func(t *testing.T) {
-				_, session := stateful(t, mailboxSeeds(), "mail.organize.folders")
-				requireMailboxOutcome(t, callTool(t, session, "create_mailbox", map[string]any{"name": "Folders/New"}), "applied")
-				requireMailboxOutcome(t, callTool(t, session, "rename_mailbox", map[string]any{"name": "Folders/New", "newName": "Folders/Newer"}), "applied")
-			})
-			t.Run("mail.organize.delete_folders", func(t *testing.T) {
-				_, session := stateful(t, mailboxSeeds(), "mail.organize.delete_folders")
-				requireMailboxOutcome(t, callTool(t, session, "delete_mailbox", map[string]any{"name": "Folders/Work"}), "applied")
-			})
-			t.Run("mail.organize.attachments", func(t *testing.T) {
-				f, dir, payload := draftFixture(t), newExportDir(t), exportPayload(600)
-				body := wrappedBase64(payload)
-				f.setAttachment(leafStructure("base64", "attachment", len(body)), body)
-				session := drafts(t, f.store.adapter, dir, "mail.organize.attachments")
-				name := requireSaved(t, callTool(t, session, "save_attachment", saveArgs(listPart(t, session, f.id))), dir, len(payload))
-				if files := takeExports(t, dir); len(files) != 1 || !bytes.Equal(files[name], payload) {
-					t.Fatal("the save did not publish the attachment")
-				}
-			})
-			t.Run("mail.organize.forward_drafts", func(t *testing.T) {
-				f := draftFixture(t)
-				session := drafts(t, f.store.adapter, "", "mail.organize.forward_drafts")
-				requireForwardOutcome(t, callTool(t, session, "create_forward_draft", map[string]any{"messageId": f.id}), "accepted", 0, 0)
-				f.requirePartsAppend(t, plainSourceRead)
-				session = drafts(t, listingAdapter(t, f, true, aliasSender), "", "mail.organize.forward_drafts")
-				requireSenders(t, f, session, forwardLogin, draftAlias)
-			})
-			t.Run("mail.organize.replace_drafts", func(t *testing.T) {
-				f, id := editDraftFixture(t, true)
-				session := drafts(t, f.store.adapter, "", "mail.organize.replace_drafts")
-				requireEdit(t, callTool(t, session, "edit_draft", editDraftArgs(id, draftSubject, draftText)), "accepted", bridge.OutcomeApplied, "")
-				requireDiscard(t, callTool(t, session, "discard_draft", discardArgs(id)), bridge.OutcomeApplied)
-			})
+			}
 		})
 	})
 

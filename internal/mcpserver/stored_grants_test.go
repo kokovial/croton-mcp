@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	bolt "go.etcd.io/bbolt"
@@ -99,28 +100,33 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 	settings.SetWrites(bridge.WritesConfig{Enabled: new(true)})
 	settings.RemoteForward = true
 	settings.Now = func() time.Time { return stored.Now }
-	smtp, exportDir := newSMTPPeer(t, "", "").config, newExportDir(t)
-	dir := stored.open(t)
+	exportDir, dir := newExportDir(t), stored.open(t)
 
 	var a *owneroauth.Authority
-	var server *httptest.Server
-	start := func() {
+	serve := func(t *testing.T, adapter *bridge.Adapter, exportDir string) *httptest.Server {
 		t.Helper()
-		if a, err = owneroauth.Open(dir, origin, settings); err != nil {
-			t.Fatal(err)
-		}
+		smtp := newSMTPPeer(t, "", "").config
 		handler, err := NewHTTP(origin, settings, false, adapter, a.DispatchWrite, &smtp, exportDir, nil, nil, 10*time.Second, bridge.Bounds{}, a.Access, a)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// The stored records name origin, so its host reaches this listener.
-		server = httptest.NewServer(handler)
+		server := httptest.NewServer(handler)
 		t.Cleanup(server.Close)
 		address := server.Listener.Addr().String()
 		server.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, address)
 		}
 		server.URL = "http://" + strings.TrimPrefix(origin, "https://")
+		return server
+	}
+	var server *httptest.Server
+	start := func() {
+		t.Helper()
+		if a, err = owneroauth.Open(dir, origin, settings); err != nil {
+			t.Fatal(err)
+		}
+		server = serve(t, adapter, exportDir)
 	}
 	start()
 	t.Cleanup(func() { _ = a.Close() })
@@ -199,6 +205,22 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 	start()
 	for _, c := range stored.Clients {
 		requireGrant(c.Access, c.Scope)
+		// A valid call to each granted writer passes the authority's dispatch
+		// with the bearer refreshed before the restart.
+		t.Run(c.Scope, func(t *testing.T) {
+			for _, name := range tools[c.Scope] {
+				if slices.Contains(readTools, name) {
+					continue
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
+						t.Helper()
+						return seenClient(t, serve(t, adapter, exportDir), c.Access, "2026-07-28")
+					})
+				})
+			}
+		})
 		access, _ := refresh(c.Client, c.Refresh, c.Scope)
 		requireGrant(access, c.Scope)
 
