@@ -822,11 +822,13 @@ command. So does an empty `cursors` list, or an entry that is not exactly
 mailbox, or holds a cursor that is forged or was issued for another mailbox
 or other filters.
 
-It searches the mailboxes one after another, never concurrently, each
-exactly as one `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows
-and the metadata and structure `UID FETCH`es. It never reads a body or sets
-`\Seen`, never examines a mailbox it was not given, and holds at most one
-Bridge session, and over a public listener one active read, at a time.
+It searches the mailboxes one after another, never concurrently, each as one
+`search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows and the metadata
+and structure `UID FETCH`es. With or without `text`, its SEARCH response cap
+and window widths are those `search_mail` has with `text`. It never reads a
+body or sets `\Seen`, never examines a mailbox it was not given, and holds at
+most one Bridge session, and over a public listener one active read, at a
+time.
 
 The result is `{"folders": [...], "incomplete"}`; `incomplete` is always
 present and is true when any row is not `searched`. `folders` holds one row

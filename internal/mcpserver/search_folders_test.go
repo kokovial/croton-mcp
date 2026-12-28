@@ -301,13 +301,13 @@ func TestSearchFolders(t *testing.T) {
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
 			{Name: "INBOX", UIDValidity: 8601, Messages: []testkit.MessageSeed{small(1)}},
 			{Name: "Folders", Attributes: []string{`\Noselect`}},
-			{Name: long, UIDValidity: 8602, Messages: []testkit.MessageSeed{small(1000), small(100000)}},
+			{Name: long, UIDValidity: 8602, Messages: []testkit.MessageSeed{small(1000), small(90000)}},
 			{Name: "Archive", UIDValidity: 8603, Messages: []testkit.MessageSeed{small(1)}},
 		}}, bridge.BoundsPatch{MaxOutputBytes: bridge.Int(1024)}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		// With UID 100000 gone, the first page walks only empty windows and
+		// With UID 90000 gone, the first page walks only empty windows and
 		// returns a cursor above UID 1000.
-		if err := f.server.RemoveMessage(long, 100000); err != nil {
+		if err := f.server.RemoveMessage(long, 90000); err != nil {
 			t.Fatal(err)
 		}
 		empty := searchPage(t, session, map[string]any{"mailbox": long})

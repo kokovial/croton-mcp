@@ -146,8 +146,8 @@ type SearchQuery struct {
 	// empty mailbox. Only search_mail sets it.
 	SkipEmptyMailbox bool
 	// NarrowWindows holds the page to the reply budget and window width Text
-	// has. Only get_thread's sibling search and select_digest_candidates set
-	// it.
+	// has. Only search_folders, get_thread's sibling search and
+	// select_digest_candidates set it.
 	NarrowWindows bool
 	// messageID narrows a session search to a Message-ID header that
 	// contains it. Only EditDraft sets it.

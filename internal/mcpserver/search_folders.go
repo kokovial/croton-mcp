@@ -98,6 +98,7 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 		return nil, errUnavailable
 	}
 	queries := make([]bridge.SearchQuery, 0, len(input.Mailboxes))
+	query.NarrowWindows = true
 	for _, mailbox := range input.Mailboxes {
 		folder := query
 		folder.Mailbox, folder.Cursor, folder.Limit, folder.SkipEmptyMailbox, folder.EndBeforeOverflow = mailbox, cursors[mailbox], limit, true, true

@@ -800,8 +800,8 @@ func TestSearchMailCursorPages(t *testing.T) {
 }
 
 // TestAdapterRejectsWideSearchReply answers every window SEARCH with one
-// reply above 4096 bytes, which only search_mail and search_folders accept
-// without body text.
+// reply above 4096 bytes, which only search_mail accepts, and only without
+// body text.
 func TestAdapterRejectsWideSearchReply(t *testing.T) {
 	t.Parallel()
 
@@ -816,8 +816,8 @@ func TestAdapterRejectsWideSearchReply(t *testing.T) {
 	if len(search.Results) != 1 {
 		t.Fatalf("search_mail returned %d results, want 1", len(search.Results))
 	}
-	if folders := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX"}}); folderStatuses(folders) != "searched" {
-		t.Fatalf("search_folders statuses = %s, want searched", folderStatuses(folders))
+	if folders := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX"}}); folderStatuses(folders) != errBoundsExceeded {
+		t.Fatalf("search_folders statuses = %s, want bounds_exceeded", folderStatuses(folders))
 	}
 
 	for tool, arguments := range map[string]map[string]any{
