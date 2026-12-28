@@ -338,6 +338,10 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 		origin = publicOrigin
 		settings.BehindHTTPSProxy = true
 	}
+	// The private listener recognizes the browser by the public page's cookie.
+	if settings.Tailnet.SameTabCallback != "" && !sameHostName(origin, settings.Tailnet.Origin) {
+		return errors.New("--tailnet-same-tab-callback needs the public origin and --tailnet-url on the same host name")
+	}
 
 	validated, err := bridge.ValidateConfig(cfg)
 	if err != nil {

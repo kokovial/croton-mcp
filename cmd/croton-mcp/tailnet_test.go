@@ -276,4 +276,49 @@ func TestSameTabStartup(t *testing.T) {
 		requireError(t, "tailnet TLS unavailable", with(value, others...)...)
 		requireError(t, "tailnet TLS unavailable", with(value, append([]string{"--tailnet-draft-callback=https://other.test/callback"}, others...)...)...)
 	}
+
+	// With a certificate, startup compares the host names of both origins and
+	// then fails to bind an address that no node has.
+	const (
+		otherHost = "--tailnet-same-tab-callback needs the public origin and --tailnet-url on the same host name"
+		accepted  = "tailnet listener unavailable"
+	)
+	tlsDir := t.TempDir()
+	testTLS(t, tlsDir)
+	cert, key := filepath.Join(tlsDir, "cert.pem"), filepath.Join(tlsDir, "key.pem")
+	private := func(origin string) []string {
+		return []string{
+			"--tailnet-bind=100.64.0.0:8443", "--tailnet-url=" + origin, "--tailnet-id=Towner.test",
+			"--tailnet-owner=7", "--tailnet-tls-cert=" + cert, "--tailnet-tls-key=" + key,
+		}
+	}
+	funnel := newFunnelFixture(t, writeServerConfig(t, fixtureBridge(t)))
+	bind := "--bind=" + strings.TrimPrefix(funnel.target, "http://")
+	for _, test := range []struct {
+		private, want string
+		public        []string
+	}{
+		{"https://node.tail.test:8443", accepted, []string{"--public-url=https://node.tail.test"}},
+		{"https://node.tail.test:8443", accepted, []string{"--public-url=https://NODE.tail.test:443/"}},
+		{"https://127.0.0.1:8443", accepted, []string{"--tls-cert=" + cert, "--tls-key=" + key}},
+		{"https://node.tail.test:8443", otherHost, []string{"--public-url=https://mail.test"}},
+		{"https://node.tail.test:8443", otherHost, []string{"--public-url=https://tail.test"}},
+		{"https://node.tail.test:8443", otherHost, []string{"--public-url=https://node.tail.test."}},
+		{"https://node.tail.test:8443", otherHost, []string{"--tls-cert=" + cert, "--tls-key=" + key}},
+		{"https://node.tail.test:8443", otherHost, nil},
+	} {
+		flags := append(append(private(test.private), test.public...), bind)
+		requireError(t, test.want, with(callback, flags...)...)
+		// Approval with the comparison code works across host names.
+		requireError(t, accepted, flags...)
+	}
+	for origin, want := range map[string]string{"https://croton.tail.test:8443": accepted, "https://node.tail.test:8443": otherHost} {
+		args := append(slices.Clone(funnel.args), with(callback, private(origin)...)...)
+		if err := runCLI(t.Context(), args, io.Discard, owneroauth.Defaults(), acceptFunnel); err == nil || err.Error() != want {
+			t.Errorf("Funnel with %s: startup error = %v, want %s", origin, err, want)
+		}
+	}
+	if slices.ContainsFunc(funnel.calls(t), func(call string) bool { return strings.HasPrefix(call, publishCallPrefix) }) {
+		t.Error("startup published a Funnel route it then refused")
+	}
 }

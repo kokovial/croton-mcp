@@ -361,40 +361,45 @@ comparison code from your own browser, and deny any other.
 code between two tabs is awkward. To skip it for one app, add
 `--tailnet-same-tab-callback` to the other tailnet flags, with the exact HTTPS
 redirect URL that app registers. Its host must be a valid name in ASCII
-(Punycode for an international name), not an IP address.
-This needs a build after `v0.1.0-beta.12`. It is off by default and grants no
+(Punycode for an international name) without a trailing dot, not an IP address.
+This needs a build after `v0.1.0-beta.23`. It is off by default and grants no
 draft access by itself: a request for `mail.read mail.draft` still needs
 `--tailnet-draft-callback` with the same URL. `serve` takes one callback and
 refuses to start if any value given is not one such URL or a flag from the
 table above is missing.
 
+The public origin and `--tailnet-url` must also have the same host name, or
+`serve` refuses to start. Their ports may differ, as with
+`https://croton.tail.test` through Funnel and `https://croton.tail.test:8443`
+for `--tailnet-url`. The sign-in page gives your browser a cookie for that
+host name, and browsers send it to every port there but to no other name. The
+private page uses that cookie to recognize the browser that started the
+sign-in. With two host names, leave this flag out: approval with the
+comparison code works there.
+
 When the app connects, the public page shows **Review permissions** beside the
 comparison steps. If that browser is on another of your own tailnet devices,
-select it to open that one request on the private page in the same tab. The
-tab first goes to the private page, back to the public one and to the private
-page again by itself, to check that one browser holds both sides. Check
+select it to open that one request on the private page in the same tab. Check
 the app, the redirect and the scopes, then select **Approve** or **Deny**.
 After you approve, the browser returns to the app by itself, within the same
 deadlines as **Continue after approval**. Each step works once. Denying drops
 only that request.
 
-Only the browser that started the sign-in can review and finish it. Each of
-these pages opens only from the link on the page before it, so a link copied
-to another browser, or opened from a message, is refused. The browser needs
-JavaScript and cookies for these pages, and must tell each page which site
-linked to it (the `Referer` header, here only the site's address). If yours
-hides that, use the comparison code. The check trusts the browser to report
-this truthfully: it does not hold against someone who alters requests in both
-browsers.
+Only the browser that started the sign-in can review, approve, deny and finish
+it: each step needs that browser's cookie, so a link copied to another browser
+is refused. The browser needs JavaScript and cookies for these pages. If it
+does not send the cookie to the private page, the review is refused and the
+comparison code still works.
 
 The button appears only for a sign-in made without a terminal window that the
 private page may approve, from a client whose only registered redirect is that
 URL, byte for byte. Any other sign-in keeps the steps above.
 
 If the private page does not open, check that Tailscale is connected on the
-phone, or go back to the sign-in page and use its comparison code instead. If
-a page says that sign-in was refused, or the return to the app does not
-finish, start sign-in again from the app: a used or expired step cannot be
+phone, or go back to the sign-in page and use its comparison code instead. You
+can do the same if the private page refuses to open the review. If a later
+page says that sign-in was refused, or the return to the app does not finish,
+start sign-in again from the app: a used or expired step cannot be
 repeated, and **Continue after approval** cannot finish a request approved
 this way. If the app's callback redirects to another site, some browsers
 block that last step. Remove the flag to go back to comparison codes for that

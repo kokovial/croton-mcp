@@ -256,7 +256,7 @@ var approvePage = page("Approve Croton client", `
 </dl>
 {{if .Draft}}`+draftAccess+`
 {{end}}{{with .Next}}<p>If this device is on your tailnet, you can review the request in this tab without a code. If that page does not open, come back here and use the comparison code.</p>
-<p><a class="button" referrerpolicy="origin" {{href .}}>Review permissions</a></p>
+<p><a class="button" {{href .}}>Review permissions</a></p>
 {{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
 {{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
 {{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
@@ -346,23 +346,6 @@ var handoffPage = page("Opening the request", `
 	<input type="hidden" name="handoff">
 </form>`+postFragment)
 
-// followLink opens the page's one link, whose fragment carries the next proof.
-const followLink = `
-<script nonce="{{.Nonce}}">
-location.replace(document.querySelector("a").href);
-</script>`
-
-// passPage takes the browser from one origin to the other before the review.
-var passPage = page("Checking this browser", `
-<p>Croton checks that this browser started the sign-in. If this page stays, select <strong>Continue</strong>.</p>
-<p><a class="button" {{href .Next}}>Continue</a></p>`+followLink)
-
-var checkPage = page("Checking this browser", `
-<p>Croton checks that this browser started the sign-in. If this page stays, go back to the sign-in page and use its comparison code, or start sign-in again from your MCP client.</p>
-<form method="post" action="signin">
-	<input type="hidden" name="check">
-</form>`+postFragment)
-
 // reviewPage sends one decision: a second tap would replace the first answer,
 // which alone carries the receipt.
 var reviewPage = page("Review permissions", `
@@ -389,9 +372,13 @@ document.forms[0].addEventListener("submit", event => {
 addEventListener("pageshow", () => { sent = false; });
 </script>`)
 
+// sameTabApprovedPage opens its one link, whose fragment carries the receipt.
 var sameTabApprovedPage = page("Request approved", `
 <p>Croton is returning you to the app. If this page stays, select <strong>Return to the app</strong>.</p>
-<p><a class="button" {{href .Next}}>Return to the app</a></p>`+followLink)
+<p><a class="button" {{href .Next}}>Return to the app</a></p>
+<script nonce="{{.Nonce}}">
+location.replace(document.querySelector("a").href);
+</script>`)
 
 var returnPage = page("Finishing sign-in", `
 <p>Croton is returning you to the app. If this page stays, start sign-in again from your MCP client.</p>
@@ -514,11 +501,6 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	// So does the finishing page's form, to the one configured callback.
 	if tmpl == returnPage {
 		policy += " " + data.Callback
-	}
-	// The next page checks which origin's link led there. It learns no more
-	// than the origin, and never the fragment.
-	if tmpl == passPage || tmpl == sameTabApprovedPage {
-		w.Header().Set("Referrer-Policy", "origin")
 	}
 
 	w.Header().Set("Content-Security-Policy", policy)

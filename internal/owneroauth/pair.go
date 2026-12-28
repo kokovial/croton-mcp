@@ -67,9 +67,7 @@ type authorization struct {
 	asked                                 oauth2.Arguments // what the client asked for, when its owner must choose permissions first
 	signed                                bool             // its browser has signed in, so the tailnet page may show it
 	private                               bool             // the tailnet page may approve it, as privatelyApprovable decided
-	handoff, check, entry                 string           // one-use proofs that open the same-tab review, each empty until its step and once spent
-	reviewer                              string           // cookie of the browser that brought the handoff to the private origin
-	decision, receipt                     string           // one-use proofs that decide and finish it; a receipt marks approval there
+	handoff, decision, receipt            string           // one-use proofs that open, decide and finish the same-tab review; a receipt marks approval there
 }
 
 // Pending requests and unattended registrations have fixed bounds,

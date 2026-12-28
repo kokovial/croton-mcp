@@ -97,6 +97,14 @@ func validSameTabCallback(raw string) bool {
 	return err == nil && originHostName(host)
 }
 
+// sameHostName compares two origins without their ports, as browsers do when
+// they decide where a cookie goes.
+func sameHostName(a, b string) bool {
+	x, errX := url.Parse(a)
+	y, errY := url.Parse(b)
+	return errX == nil && errY == nil && x.Hostname() == y.Hostname()
+}
+
 // tailnetApproval validates the opt-in for private owner approval. The
 // operator supplies the certificate; Croton changes no route or certificate.
 func tailnetApproval(bind, owner, cert, key string, tailnet *owneroauth.Tailnet) (*privateListener, error) {

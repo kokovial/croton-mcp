@@ -26,7 +26,7 @@ type Tailnet struct {
 	TailnetID       string // stable tailnet ID the local daemon must report
 	Owner           int64  // Tailscale user ID of the owner
 	DraftCallback   string // the one redirect that may receive a draft grant approved here, empty for none
-	SameTabCallback string // the one redirect whose sign-in may be approved in its own tab, empty for none
+	SameTabCallback string // the one redirect whose sign-in may be approved in its own tab, empty for none; needs Origin on the public origin's host name
 }
 
 // ValidCallback reports whether raw is one HTTPS redirect that a client
