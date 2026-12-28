@@ -179,6 +179,7 @@ func publicRequest(a *Authority, method, path string, form url.Values, cookies [
 
 type tailnetPending struct {
 	cookies            []*http.Cookie
+	reviewer           []*http.Cookie // the same browser's, on the private origin
 	owner, comparison  string
 	request            string // rendered in the finish form
 	approvePage        string

@@ -18,7 +18,10 @@ import (
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
-const requestCookiePrefix = "croton-request-"
+const (
+	requestCookiePrefix = "croton-request-"
+	reviewCookiePrefix  = "croton-review-"
+)
 
 func AuthorizationMetadataPath(basePath string) string {
 	return "/.well-known/oauth-authorization-server" + basePath
@@ -115,7 +118,14 @@ func requestCookie(id string) string {
 	return requestCookiePrefix + base64.RawURLEncoding.EncodeToString(digest(id))
 }
 
-func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) {
+// reviewCookie names the private origin's cookie for a same-tab review. It
+// differs from the request's, as both origins may share a host.
+func reviewCookie(id string) string {
+	return reviewCookiePrefix + base64.RawURLEncoding.EncodeToString(digest(id))
+}
+
+// setOwnerCookie binds a request to this browser on the origin that answers.
+func (a *Authority) setOwnerCookie(w http.ResponseWriter, name, value string) {
 	// Both durations are positive. Their sum fits in uint64 even when it
 	// exceeds time.Duration, and Max-Age must round up to a whole second.
 	lifetime := uint64(requestLifetime) + uint64(a.settings.CodeLifetime)
@@ -123,12 +133,12 @@ func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) 
 
 	path := a.settings.BasePath + "/owner/"
 	if strings.Contains(path, ";") {
-		// Cookie Path forbids semicolons, so let the browser default to the authorization endpoint's directory.
+		// Cookie Path forbids semicolons, so let the browser default to the directory of the page that sets it.
 		path = ""
 	}
 
 	http.SetCookie(w, &http.Cookie{
-		Name: requestCookie(req.requestID), Value: req.browser, Path: path,
+		Name: name, Value: value, Path: path,
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(seconds),
 	})
@@ -362,7 +372,7 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 
-		a.setRequestCookie(w, req)
+		a.setOwnerCookie(w, requestCookie(req.requestID), req.browser)
 		renderPage(w, http.StatusOK, signinPage, pageData{review: review{RequestID: req.requestID}})
 	case "POST " + signinPath, "POST " + finishPath:
 		if r.Header.Get("Origin") != a.origin {
@@ -374,6 +384,14 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		}
 		switch path {
 		case signinPath:
+			if form.Has("check") {
+				entry, err := a.confirmReview(r, form.Get("check"))
+				if err != nil {
+					return err
+				}
+				renderPage(w, http.StatusOK, passPage, pageData{Next: a.settings.Tailnet.Origin + base + "/owner/review#" + entry})
+				return nil
+			}
 			id := form.Get("request")
 			browser := cookie(r, requestCookie(id))
 			if form.Get("decision") == "deny" {
@@ -421,9 +439,13 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			w.Header().Set("Location", location)
 			w.WriteHeader(http.StatusSeeOther)
 		}
-	case "GET " + finishPath:
+	case "GET " + signinPath, "GET " + finishPath:
 		if a.settings.Tailnet.SameTabCallback == "" {
 			w.WriteHeader(http.StatusNotFound)
+			return nil
+		}
+		if path == signinPath {
+			renderPage(w, http.StatusOK, checkPage, pageData{})
 			return nil
 		}
 		renderPage(w, http.StatusOK, returnPage, pageData{Callback: a.callbackOrigin()})

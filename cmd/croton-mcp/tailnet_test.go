@@ -259,7 +259,7 @@ func TestSameTabStartup(t *testing.T) {
 	requireError(t, unread, append([]string{"--tailnet-bind"}, with(callback, others[1:]...)...)...)
 	for _, value := range []string{
 		"", "http://client.test/callback", callback + "#part", callback + "," + callback, "https://192.0.2.1/callback", "https://[2001:db8::1]/callback",
-		"https://*.client.test/callback", "https://client.test;/callback",
+		"https://*.client.test/callback", "https://client.test;/callback", "https://xn--a.test/callback", "https://\u212alient.test/callback",
 	} {
 		requireError(t, invalid, with(value, others...)...)
 		requireError(t, invalid, with(value, with(callback, others...)...)...)
@@ -267,7 +267,7 @@ func TestSameTabStartup(t *testing.T) {
 	requireError(t, invalid, append(slices.Clone(others), "--tailnet-same-tab-callback")...)
 	// An accepted callback leaves startup to the next check, the missing
 	// certificate, with or without a draft callback.
-	for _, value := range []string{callback, callback + "?source=test", "https://Client.test:8443/callback"} {
+	for _, value := range []string{callback, callback + "?source=test", "https://Client.test:8443/callback", "https://xn--bcher-kva.test/callback", "https://r3---sn.test/callback"} {
 		requireError(t, "tailnet TLS unavailable", with(value, others...)...)
 		requireError(t, "tailnet TLS unavailable", with(value, append([]string{"--tailnet-draft-callback=https://other.test/callback"}, others...)...)...)
 	}

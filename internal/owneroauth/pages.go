@@ -346,6 +346,23 @@ var handoffPage = page("Opening the request", `
 	<input type="hidden" name="handoff">
 </form>`+postFragment)
 
+// followLink opens the page's one link, whose fragment carries the next proof.
+const followLink = `
+<script nonce="{{.Nonce}}">
+location.replace(document.querySelector("a").href);
+</script>`
+
+// passPage takes the browser from one origin to the other before the review.
+var passPage = page("Checking this browser", `
+<p>Croton checks that this browser started the sign-in. If this page stays, select <strong>Continue</strong>.</p>
+<p><a class="button" {{href .Next}}>Continue</a></p>`+followLink)
+
+var checkPage = page("Checking this browser", `
+<p>Croton checks that this browser started the sign-in. If this page stays, go back to the sign-in page and use its comparison code, or start sign-in again from your MCP client.</p>
+<form method="post" action="signin">
+	<input type="hidden" name="check">
+</form>`+postFragment)
+
 // reviewPage sends one decision: a second tap would replace the first answer,
 // which alone carries the receipt.
 var reviewPage = page("Review permissions", `
@@ -374,10 +391,7 @@ addEventListener("pageshow", () => { sent = false; });
 
 var sameTabApprovedPage = page("Request approved", `
 <p>Croton is returning you to the app. If this page stays, select <strong>Return to the app</strong>.</p>
-<p><a class="button" {{href .Next}}>Return to the app</a></p>
-<script nonce="{{.Nonce}}">
-location.replace(document.querySelector("a").href);
-</script>`)
+<p><a class="button" {{href .Next}}>Return to the app</a></p>`+followLink)
 
 var returnPage = page("Finishing sign-in", `
 <p>Croton is returning you to the app. If this page stays, start sign-in again from your MCP client.</p>

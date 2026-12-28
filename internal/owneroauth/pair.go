@@ -67,7 +67,9 @@ type authorization struct {
 	asked                                 oauth2.Arguments // what the client asked for, when its owner must choose permissions first
 	signed                                bool             // its browser has signed in, so the tailnet page may show it
 	private                               bool             // the tailnet page may approve it, as privatelyApprovable decided
-	handoff, decision, receipt            string           // one-use proofs of the same-tab path, each empty until its step and once spent; a receipt marks approval there
+	handoff, check, entry                 string           // one-use proofs that open the same-tab review, each empty until its step and once spent
+	reviewer                              string           // cookie of the browser that brought the handoff to the private origin
+	decision, receipt                     string           // one-use proofs that decide and finish it; a receipt marks approval there
 }
 
 // Pending requests and unattended registrations have fixed bounds,
@@ -525,7 +527,7 @@ type review struct {
 	Private                                                              bool          `json:"-"`          // the tailnet page may approve the request
 	Draft                                                                bool          `json:"-"`          // its scopes are exactly read and draft, for the pages' wording
 	Offers                                                               []NarrowScope `json:"-"`          // the permissions its owner must choose from first
-	Handoff                                                              string        `json:"-"`          // opens the same-tab review once, only for the browser that started the request
+	Handoff                                                              string        `json:"-"`          // starts the same-tab review once, only for the browser that started the request
 	Reads                                                                bool          `json:",omitempty"` // its owner chooses its permissions, and mail.read stays with any choice
 }
 

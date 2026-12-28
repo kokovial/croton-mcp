@@ -360,7 +360,8 @@ comparison code from your own browser, and deny any other.
 **Optionally approve one app without leaving the tab.** On a phone, copying a
 code between two tabs is awkward. To skip it for one app, add
 `--tailnet-same-tab-callback` to the other tailnet flags, with the exact HTTPS
-redirect URL that app registers. Its host must be a name, not an IP address.
+redirect URL that app registers. Its host must be a valid name in ASCII
+(Punycode for an international name), not an IP address.
 This needs a build after `v0.1.0-beta.12`. It is off by default and grants no
 draft access by itself: a request for `mail.read mail.draft` still needs
 `--tailnet-draft-callback` with the same URL. `serve` takes one callback and
@@ -369,12 +370,14 @@ table above is missing.
 
 When the app connects, the public page shows **Review permissions** beside the
 comparison steps. If that browser is on another of your own tailnet devices,
-select it to open that one request on the private page in the same tab. Check
+select it to open that one request on the private page in the same tab. The
+tab first goes to the private page, back to the public one and to the private
+page again by itself, to check that one browser holds both sides. Check
 the app, the redirect and the scopes, then select **Approve** or **Deny**.
 After you approve, the browser returns to the app by itself, within the same
 deadlines as **Continue after approval**. Only the browser that started the
-sign-in can finish it, and each step works once. Denying drops only that
-request. The browser needs JavaScript for these pages.
+sign-in can review and finish it, and each step works once. Denying drops only
+that request. The browser needs JavaScript and cookies for these pages.
 
 The button appears only for a sign-in made without a terminal window that the
 private page may approve, from a client whose only registered redirect is that

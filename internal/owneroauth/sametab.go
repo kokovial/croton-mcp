@@ -13,8 +13,8 @@ func (a *Authority) callbackOrigin() string {
 }
 
 // routeReview serves the private side of the same-tab path to a peer that
-// routePrivate verified. GET changes nothing. The handoff opens its request
-// once, and only the proof on that page can decide it.
+// routePrivate verified. GET changes nothing. The handoff and later the entry
+// arrive through the same page, and only the entry opens the review.
 func (a *Authority) routeReview(w http.ResponseWriter, r *http.Request) error {
 	if r.Method == http.MethodGet {
 		renderPage(w, http.StatusOK, handoffPage, pageData{})
@@ -26,7 +26,11 @@ func (a *Authority) routeReview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if form.Has("handoff") {
-		details, decision, err := a.openHandoff(form.Get("handoff"))
+		if check, err := a.startReview(w, form.Get("handoff")); err == nil {
+			renderPage(w, http.StatusOK, passPage, pageData{Next: a.issuer + "/owner/signin#" + check})
+			return nil
+		}
+		details, decision, err := a.openReview(r, form.Get("handoff"))
 		if err != nil {
 			return err
 		}
@@ -35,13 +39,13 @@ func (a *Authority) routeReview(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch form.Get("decision") {
 	case "approve":
-		receipt, err := a.approveSameTab(form.Get("review"))
+		receipt, err := a.approveSameTab(r, form.Get("review"))
 		if err != nil {
 			return err
 		}
 		renderPage(w, http.StatusOK, sameTabApprovedPage, pageData{Next: a.issuer + "/owner/finish#" + receipt})
 	case "deny":
-		if err := a.denySameTab(form.Get("review")); err != nil {
+		if err := a.denySameTab(r, form.Get("review")); err != nil {
 			return err
 		}
 		renderPage(w, http.StatusOK, privateDeniedPage, pageData{TailnetOnly: true})
@@ -51,32 +55,76 @@ func (a *Authority) routeReview(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// openHandoff spends the handoff for the review of its one request, without
-// the comparison code, and for the proof that decides it.
-func (a *Authority) openHandoff(handoff string) (review, string, error) {
+// startReview spends the handoff. The request's cookie may not reach this
+// origin, so the browser gets one of its own and a check to take to the public
+// origin, and learns nothing of the request yet.
+func (a *Authority) startReview(w http.ResponseWriter, handoff string) (string, error) {
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
 	u := a.sameTabRequest(func(r *authorization) string { return r.handoff }, handoff)
 	if u == nil || u.approved {
+		return "", errDenied
+	}
+	u.request.handoff, u.request.reviewer, u.request.check = "", secret(), secret()
+	a.setOwnerCookie(w, reviewCookie(u.request.requestID), u.request.reviewer)
+	return u.request.check, nil
+}
+
+// confirmReview spends the check, whichever browser presents it, and returns
+// the entry only to the browser that started the request.
+func (a *Authority) confirmReview(r *http.Request, check string) (string, error) {
+	a.lane.Lock()
+	defer a.lane.Unlock()
+
+	u := a.sameTabRequest(func(r *authorization) string { return r.check }, check)
+	if u == nil || u.approved {
+		return "", errDenied
+	}
+	u.request.check = ""
+	if !matches(u.request.browser, cookie(r, requestCookie(u.request.requestID))) {
+		return "", errDenied
+	}
+	u.request.entry = secret()
+	return u.request.entry, nil
+}
+
+// openReview spends the entry, whichever browser presents it. The browser that
+// brought the handoff gets the review of its one request, without the
+// comparison code, and the proof that decides it.
+func (a *Authority) openReview(r *http.Request, entry string) (review, string, error) {
+	a.lane.Lock()
+	defer a.lane.Unlock()
+
+	u := a.sameTabRequest(func(r *authorization) string { return r.entry }, entry)
+	if u == nil || u.approved {
 		return review{}, "", errDenied
 	}
-	u.request.handoff, u.request.decision = "", secret()
+	u.request.entry = ""
+	if !u.request.reviewedBy(r) {
+		return review{}, "", errDenied
+	}
+	u.request.decision = secret()
 	details := u.request.details()
 	details.Code = ""
 	return details, u.request.decision, nil
 }
 
+// reviewedBy reports whether the browser holds the cookie startReview set.
+func (r *authorization) reviewedBy(req *http.Request) bool {
+	return matches(r.reviewer, cookie(req, reviewCookie(r.requestID)))
+}
+
 // approveSameTab returns the receipt that, with the request's cookie, is the
 // only way to finish the request.
-func (a *Authority) approveSameTab(decision string) (string, error) {
+func (a *Authority) approveSameTab(r *http.Request, decision string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
 	u := a.sameTabRequest(func(r *authorization) string { return r.decision }, decision)
-	if u == nil || u.approved {
+	if u == nil || u.approved || !u.request.reviewedBy(r) {
 		return "", errDenied
 	}
 	u.request.decision, u.request.receipt = "", secret()
@@ -84,12 +132,12 @@ func (a *Authority) approveSameTab(decision string) (string, error) {
 	return u.request.receipt, nil
 }
 
-func (a *Authority) denySameTab(decision string) error {
+func (a *Authority) denySameTab(r *http.Request, decision string) error {
 	a.lane.Lock()
 	defer a.lane.Unlock()
 
 	u := a.sameTabRequest(func(r *authorization) string { return r.decision }, decision)
-	if u == nil || u.approved {
+	if u == nil || u.approved || !u.request.reviewedBy(r) {
 		return errDenied
 	}
 	a.denyUnattended(u)

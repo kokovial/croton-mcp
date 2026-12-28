@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"golang.org/x/net/idna"
 )
 
 // Tailscale assigns node addresses from these ranges.
@@ -73,12 +75,22 @@ func originHostName(host string) bool {
 	return true
 }
 
+// browserHost checks each Punycode label, as browsers refuse a malformed one.
+var browserHost = idna.New(idna.ValidateLabels(true), idna.CheckHyphens(false), idna.BidiRule())
+
 // validSameTabCallback reports whether raw is one HTTPS redirect on a host
 // name, not two joined by a comma. The finishing page names its origin in a
-// form-action policy, which cannot name an IP address.
+// form-action policy, which takes only ASCII and cannot name an IP address.
+// Some other letters have an ASCII lowercase, so those are refused first.
 func validSameTabCallback(raw string) bool {
 	u, err := url.Parse(raw)
-	return err == nil && owneroauth.ValidCallback(raw) && !strings.Contains(raw, ",https://") && originHostName(strings.ToLower(u.Hostname()))
+	if err != nil || !owneroauth.ValidCallback(raw) || strings.Contains(raw, ",https://") ||
+		strings.ContainsFunc(u.Hostname(), func(r rune) bool { return r > unicode.MaxASCII }) {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	_, err = browserHost.ToASCII(host)
+	return err == nil && originHostName(host)
 }
 
 // tailnetApproval validates the opt-in for private owner approval. The
