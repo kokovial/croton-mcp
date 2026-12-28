@@ -61,7 +61,11 @@ func (f *tailnetFixture) collect(t *testing.T, p *tailnetPending) tokenPair {
 	t.Helper()
 	w := publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil)
 	location, err := url.Parse(w.Header().Get("Location"))
-	if w.Code != http.StatusSeeOther || err != nil || !strings.HasPrefix(location.String(), p.redirect+"?") {
+	separator := "?"
+	if strings.Contains(p.redirect, "?") {
+		separator = "&"
+	}
+	if w.Code != http.StatusSeeOther || err != nil || !strings.HasPrefix(location.String(), p.redirect+separator) {
 		t.Fatalf("finish returned %d", w.Code)
 	}
 	req := &authorization{grant: grant{Client: p.clientID, Redirect: p.redirect, Resource: issuer + "/mcp"}}

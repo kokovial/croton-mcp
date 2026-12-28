@@ -163,38 +163,42 @@ const (
 // without the rest of mail.organize.
 const ScopeDraft = "mail.draft"
 
+// NarrowScope is one scope that grants only part of a mail group.
+type NarrowScope struct {
+	Group       string
+	Scope       string
+	Tools       []string
+	Allows      string
+	Destructive bool // the sign-in page leaves it off until the owner turns it on
+}
+
 // NarrowScopes lists each scope that grants only part of a mail group, that
 // group, the tools it grants and what the terminal approval says its client can
 // do. A client must ask for one by name: no metadata document or challenge
 // advertises it, and it brings no read access, which apply_cleanup also needs.
-var NarrowScopes = []struct {
-	Group  string
-	Scope  string
-	Tools  []string
-	Allows string
-}{
+var NarrowScopes = []NarrowScope{
 	{ScopeOrganize, ScopeDraft, []string{"create_draft", "list_sender_addresses"},
-		"create drafts and list your sender addresses"},
+		"create drafts and list your sender addresses", false},
 	{ScopeOrganize, "mail.organize.labels", []string{"mark_read", "mark_unread", "star_mail", "unstar_mail", "apply_label", "remove_label", "apply_cleanup"},
-		"mark, star and label mail, including marking and starring many messages at once"},
+		"mark, star and label mail, including marking and starring many messages at once", false},
 	{ScopeOrganize, "mail.organize.move", []string{"move_mail", "archive_mail", "restore_from_trash", "unmark_spam"},
-		"move and archive mail, and take it out of Trash or Spam"},
+		"move and archive mail, and take it out of Trash or Spam", false},
 	{ScopeOrganize, "mail.organize.folders", []string{"create_mailbox", "rename_mailbox"},
-		"create and rename folders and labels, but not delete them"},
+		"create and rename folders and labels, but not delete them", false},
 	{ScopeOrganize, "mail.organize.attachments", []string{"save_attachment"},
-		"save attachments as files on the Croton host"},
+		"save attachments as files on the Croton host", false},
 	{ScopeOrganize, "mail.organize.forward_drafts", []string{"create_forward_draft", "list_sender_addresses"},
-		"save a forward, with its attachments, as a draft and list your sender addresses"},
+		"save a forward, with its attachments, as a draft and list your sender addresses", false},
 	{ScopeOrganize, "mail.organize.trash", []string{"trash_mail", "mark_spam"},
-		"move any mail, drafts included, to Trash and report it as spam"},
+		"move any mail, drafts included, to Trash and report it as spam", true},
 	{ScopeOrganize, "mail.organize.delete_folders", []string{"delete_mailbox"},
-		"delete empty folders, and delete labels, which removes them from every message"},
+		"delete empty folders, and delete labels, which removes them from every message", true},
 	{ScopeOrganize, "mail.organize.replace_drafts", []string{"edit_draft", "discard_draft"},
-		"replace or discard a draft, which moves the original to Trash"},
+		"replace or discard a draft, which moves the original to Trash", true},
 	{ScopeSend, "mail.send.messages", []string{"send_mail", "send_mail_with_attachments", "reply_mail", "reply_mail_with_attachments", "reply_all_mail", "send_forward", "forward_with_attachments", "send_draft"},
-		"send, reply and forward as you, including attachments and saved drafts"},
+		"send, reply and forward as you, including attachments and saved drafts", false},
 	{ScopeSend, "mail.send.unsubscribe", []string{"unsubscribe"},
-		"leave mailing lists for you, by a web request or an email, which Croton cannot undo"},
+		"leave mailing lists for you, by a web request or an email, which Croton cannot undo", true},
 }
 
 // ScopeUpload lets a native client paired from the private listener stage
@@ -283,6 +287,52 @@ func (s Settings) EffectiveScopes(stored oauth2.Arguments, grouped bool) oauth2.
 	return slices.DeleteFunc(s.requestable(), func(scope string) bool {
 		return !stored.Has(scope)
 	})
+}
+
+// offered lists each NarrowScopes entry that the asked scopes name or contain.
+func offered(asked oauth2.Arguments) []NarrowScope {
+	var offers []NarrowScope
+	for _, narrow := range NarrowScopes {
+		if asked.Has(narrow.Scope) || asked.Has(narrow.Group) {
+			offers = append(offers, narrow)
+		}
+	}
+	return offers
+}
+
+// selectedScopes narrows the asked scopes to the permissions selected by name.
+// A mail group missing one gives way to its selected NarrowScopes, a deselected
+// scope is dropped, and mail.read, which is never offered, stays.
+func selectedScopes(asked oauth2.Arguments, selected url.Values) (oauth2.Arguments, error) {
+	offers := offered(asked)
+	for name, values := range selected {
+		if !slices.ContainsFunc(offers, func(o NarrowScope) bool { return o.Scope == name }) || !slices.Equal(values, []string{"on"}) {
+			return nil, oauth2.ErrInvalidScope
+		}
+	}
+
+	scopes := oauth2.Arguments{}
+	for _, scope := range asked {
+		parts := oauth2.Arguments{}
+		choices := offered(oauth2.Arguments{scope})
+		for _, choice := range choices {
+			if selected.Has(choice.Scope) {
+				parts = append(parts, choice.Scope)
+			}
+		}
+		if len(parts) == len(choices) {
+			parts = oauth2.Arguments{scope}
+		}
+		for _, part := range parts {
+			if !scopes.Has(part) {
+				scopes = append(scopes, part)
+			}
+		}
+	}
+	if len(scopes) == 0 {
+		return nil, oauth2.ErrInvalidScope
+	}
+	return scopes, nil
 }
 
 // OAuth scope tokens are case-sensitive and separated by ASCII spaces.

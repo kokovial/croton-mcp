@@ -60,10 +60,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, owner, err := a.signin(req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	details, owner := signInComplete(t, a, req)
 	stop, err := a.ListenOwner(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -269,24 +266,27 @@ func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, str
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, owner, err := a.signin(req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	details, owner := signInComplete(t, a, req)
+	display := terminalApprove(t, a, dir, details.Code)
+	return IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req))), id, display
+}
+
+// terminalApprove enters code in the terminal and returns what that displayed.
+func terminalApprove(t *testing.T, a *Authority, dir, code string) string {
+	t.Helper()
 	stop, err := a.ListenOwner(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer stop()
 	display := new(bytes.Buffer)
-	err = Terminal(t.Context(), dir, "approve", struct {
+	if err := Terminal(t.Context(), dir, "approve", struct {
 		io.Reader
 		io.Writer
-	}{strings.NewReader(details.Code + "\n"), display})
-	stop()
-	if err != nil {
+	}{strings.NewReader(code + "\n"), display}); err != nil {
 		t.Fatal(err)
 	}
-	return IssuedPair(t, PostToken(a, codeForm(collectGrant(t, a, owner, req), req))), id, display.String()
+	return display.String()
 }
 
 func testUnpairDuringDispatch(t *testing.T) {

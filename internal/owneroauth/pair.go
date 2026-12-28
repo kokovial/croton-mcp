@@ -58,14 +58,15 @@ func (c registration) grantTypes() oauth2.Arguments {
 type authorization struct {
 	grant
 	state, requestID, browser, comparison string
-	owner                                 string    // finish proof, given only to the browser that started the request
-	name                                  string    // the client's self-reported name
-	account                               string    // an upload client's tailnet account
-	expires                               time.Time // a terminal request's deadline for approval
-	window                                string    // ID of the window that admitted a terminal request
-	listing                               string    // names a terminal request in the owner's listing
-	signed                                bool      // its browser has signed in, so the tailnet page may show it
-	private                               bool      // the tailnet page may approve it, as privatelyApprovable decided
+	owner                                 string           // finish proof, given only to the browser that started the request
+	name                                  string           // the client's self-reported name
+	account                               string           // an upload client's tailnet account
+	expires                               time.Time        // a terminal request's deadline for approval
+	window                                string           // ID of the window that admitted a terminal request
+	listing                               string           // names a terminal request in the owner's listing, empty until its permissions are chosen
+	asked                                 oauth2.Arguments // what the client asked for, when its owner must choose permissions first
+	signed                                bool             // its browser has signed in, so the tailnet page may show it
+	private                               bool             // the tailnet page may approve it, as privatelyApprovable decided
 }
 
 // Pending requests and unattended registrations have fixed bounds,
@@ -405,7 +406,11 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	} else {
 		request.expires = a.settings.Now().Add(requestLifetime)
 		request.window = a.window.id
-		request.listing = secret()[:16]
+		if !private && len(offered(scopes)) != 0 {
+			request.asked = scopes
+		} else {
+			request.listing = secret()[:16]
+		}
 		a.requests[request.requestID] = request
 		// The request can outlive its window, and its client stays named as long.
 		a.notePending(clientID, pendingClient{name: client.Name, expires: later(a.window.expires, request.expires), terminal: true})
@@ -415,7 +420,8 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 }
 
 // signin shows the comparison code only to the browser that started the
-// request, and returns the proof its finish form carries.
+// request, and returns the proof its finish form carries. A request whose
+// permissions the owner must choose first shows only those on offer.
 func (a *Authority) signin(browser, id string) (review, string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -423,9 +429,35 @@ func (a *Authority) signin(browser, id string) (review, string, error) {
 	a.pruneRequests()
 	if r := a.requests[id]; r != nil && matches(r.browser, browser) {
 		r.signed = true
+		if r.asked != nil {
+			return review{RequestID: r.requestID, Name: r.name, Redirect: r.Redirect, Offers: offered(r.asked), Reads: r.asked.Has(ScopeRead)}, "", nil
+		}
 		return r.details(), r.owner, nil
 	}
 	return review{}, "", errDenied
+}
+
+// choose stores the owner's selection on a request from the browser that
+// started it, then shows the comparison code as signin does. Every selection is
+// worked out from what the client asked for, never from an earlier one, and a
+// changed one takes a new listing handle, so the terminal must display it again.
+func (a *Authority) choose(browser, id string, selected url.Values) (review, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.pruneRequests()
+	r := a.requests[id]
+	if r == nil || r.asked == nil || !matches(r.browser, browser) {
+		return review{}, "", errDenied
+	}
+	scopes, err := selectedScopes(r.asked, selected)
+	if err != nil {
+		return review{}, "", err
+	}
+	if r.listing == "" || !slices.Equal(r.Scopes, scopes) {
+		r.Scopes, r.listing = scopes, secret()[:16]
+	}
+	return r.details(), r.owner, nil
 }
 
 // signinUnattended shows the comparison code only to the browser that started
@@ -454,14 +486,17 @@ func (a *Authority) unattendedRequest(id string) *unattended {
 
 type review struct {
 	RequestID, Name, Client, Redirect, Resource, Challenge, Code, Scopes string
-	Listing                                                              string `json:",omitempty"` // a terminal request's listing handle
-	Device, Account                                                      string `json:",omitempty"` // an upload client's verified device and its account
-	Private                                                              bool   `json:"-"`          // the tailnet page may approve the request
-	Draft                                                                bool   `json:"-"`          // it asks for exactly read and draft, for the pages' wording
+	Listing                                                              string        `json:",omitempty"` // a terminal request's listing handle
+	Device, Account                                                      string        `json:",omitempty"` // an upload client's verified device and its account
+	Private                                                              bool          `json:"-"`          // the tailnet page may approve the request
+	Draft                                                                bool          `json:"-"`          // its scopes are exactly read and draft, for the pages' wording
+	Offers                                                               []NarrowScope `json:"-"`          // the permissions its owner must choose from first
+	Reads                                                                bool          `json:",omitempty"` // its owner chooses its permissions, and mail.read stays with any choice
 }
 
 // reviews lists the terminal requests awaiting approval, oldest first,
-// without the comparison codes the owner must read from the browser. It
+// without the comparison codes the owner must read from the browser. A request
+// whose permissions are not chosen yet is left out. It
 // reports false if mu stays held, as by a write submission, for wait.
 func (a *Authority) reviews(wait time.Duration) ([]review, bool) {
 	for deadline := time.Now().Add(wait); !a.mu.TryLock(); time.Sleep(10 * time.Millisecond) {
@@ -475,6 +510,9 @@ func (a *Authority) reviews(wait time.Duration) ([]review, bool) {
 	requests := slices.SortedFunc(maps.Values(a.requests), func(x, y *authorization) int { return x.expires.Compare(y.expires) })
 	reviews := make([]review, 0, len(requests))
 	for _, r := range requests {
+		if r.listing == "" {
+			continue
+		}
 		details := r.details()
 		details.RequestID, details.Code = "", ""
 		reviews = append(reviews, details)
@@ -487,7 +525,7 @@ func (r *authorization) details() review {
 		RequestID: r.requestID, Name: r.name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
 		Listing: r.listing, Device: r.Node, Account: r.account,
-		Private: r.private, Draft: r.Scopes.Matches(ScopeRead, ScopeDraft),
+		Private: r.private, Draft: r.Scopes.Matches(ScopeRead, ScopeDraft), Reads: r.asked.Has(ScopeRead),
 	}
 }
 
@@ -508,7 +546,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 	a.pruneRequests()
 	var r *authorization
 	for _, req := range a.requests {
-		listed := tailnet && matches(req.requestID, id) && req.signed && a.admitting(req) || !tailnet && slices.Contains(shown, req.listing)
+		listed := tailnet && matches(req.requestID, id) && req.signed && a.admitting(req) || !tailnet && req.listing != "" && slices.Contains(shown, req.listing)
 		if matches(req.comparison, comparison) && listed {
 			r = req
 		}

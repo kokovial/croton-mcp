@@ -254,7 +254,12 @@ on the published origin. Funnel still proxies the host root.
    JavaScript. With tailnet approval and no window open, start it in any
    browser you control.
    [Claude custom connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)
-3. When the sign-in page shows a comparison code, run
+3. If the client asks for mail writes that need terminal approval, the sign-in
+   page first lists what it asked for: turn off what you do not want to allow,
+   then select
+   **Continue to the comparison code** (see
+   [choosing permissions](#limit-an-http-client-to-part-of-mailorganize-or-mailsend)).
+   When the sign-in page shows a comparison code, run
    `~/bin/croton-mcp approve --state-dir "$HOME/.local/state/croton-synthetic"`.
    It lists each pending request and waits for one if none is pending. Each
    request stays pending for three minutes, even after the window closes.
@@ -473,7 +478,8 @@ mail.draft`, pair it and approve it with `croton-mcp approve`, which says what
 `writes.exposeDraftSenders` is true, `list_sender_addresses`. It cannot edit
 or discard a draft, so do that in Proton Mail. Without `mail.read` it cannot
 reopen what it saved. Croton never advertises `mail.draft`, so a client that requests the
-advertised scopes asks for `mail.organize` instead. An existing grant is never
+advertised scopes asks for `mail.organize` instead; when you pair that client,
+leave only `mail.draft` on. An existing grant is never
 converted: unpair the client, then pair it again with the narrower scopes.
 The scope is for HTTP only; `writes.groups` does not take it.
 
@@ -503,8 +509,9 @@ listener after changing it.
 
 `mail.organize` lets a client trash mail, delete folders and discard drafts as
 well as sort mail, and `mail.send` lets it leave mailing lists as well as send
-mail. To grant less, configure the client to request one or more of these
-scopes by name instead, usually with `mail.read`:
+mail. To grant less, turn permissions off when you pair the client, or
+configure it to request one or more of these scopes by name instead, usually
+with `mail.read`:
 
 | Group | Scope | The client can |
 | --- | --- | --- |
@@ -527,16 +534,30 @@ drafts, and `mail.send.messages` to send as well. The two `mail.send` scopes
 exist only while `mail.send` does, with `forward.smtpPort` set. This needs a
 build after `v0.1.0-beta.12`.
 
-Pair the client in a terminal window and approve it with `croton-mcp approve`,
-which prints one sentence for each of these scopes it asked for. A request for
-`mail.organize` or `mail.send` itself prints everything it covers and names the
-destructive actions. The private approval page never takes any of them.
-Croton grants what the client asked for or nothing, so if the sentences allow
-too much, do not approve: change what the client requests.
+Pair the client in a terminal window. Before the comparison code, the sign-in
+page shows the client, its redirect URI and one checkbox for each permission it
+asked for. `mail.organize` is listed as its scopes above and `mail.draft`, and
+`mail.send` as its two. The destructive ones start off and the others on;
+`mail.read`, when the client asked for it, always stays. The page never offers
+what the client did not ask for. Select **Continue to the comparison code**
+once the choice is right. The client then gets only the scopes you left on: it
+gets `mail.organize` or `mail.send` itself only if you turn on everything
+listed for it.
+
+The choice grants nothing until you approve it with `croton-mcp approve`. That
+lists the request only once you have chosen, and prints one sentence for each
+scope in your choice, `mail.read` included. For `mail.organize` or `mail.send` itself it
+prints everything that covers and names the destructive actions. Check them: the
+terminal approves exactly what it shows. To change the choice before you
+approve, go back in that browser, submit the page again and rerun
+`croton-mcp approve`, which refuses a choice it has not shown. Choosing does not
+extend the three minutes a request stays pending. The private approval page
+never takes any of these scopes, nor a request reduced to reads and drafts.
 
 Croton never advertises these scopes. While writes are on, a client that
 requests the advertised ones therefore asks for all of `mail.organize` and,
-with `forward.smtpPort` also set, all of `mail.send`. An existing grant never
+with `forward.smtpPort` also set, all of `mail.send`, and you choose from their
+parts when you pair it. An existing grant never
 changes: to narrow a client, unpair it, then pair it again. The settings for
 Archive and Trash, exports and sender addresses still decide which tools exist.
 The scopes are for HTTP only; `writes.groups` does not take them. A build from

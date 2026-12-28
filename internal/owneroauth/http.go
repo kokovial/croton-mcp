@@ -377,8 +377,11 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			id := form.Get("request")
 			browser := cookie(r, requestCookie(id))
 			var data pageData
-			data.review, data.FormOwner, err = a.signin(browser, id)
-			if err != nil {
+			if form.Has("choice") {
+				form.Del("request")
+				form.Del("choice")
+				data.review, data.FormOwner, err = a.choose(browser, id, form)
+			} else if data.review, data.FormOwner, err = a.signin(browser, id); err != nil {
 				data.review, data.FormOwner, err = a.signinUnattended(browser, id)
 				data.TailnetOnly = true
 			}
@@ -386,10 +389,14 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 
+			tmpl := approvePage
+			if data.Offers != nil {
+				tmpl = choicePage
+			}
 			if origin := a.settings.Tailnet.Origin; origin != "" && data.Private && (data.TailnetOnly || a.tailnetReviewable(id)) {
 				data.TailnetApprove = origin + base + "/owner/approve"
 			}
-			renderPage(w, http.StatusOK, approvePage, data)
+			renderPage(w, http.StatusOK, tmpl, data)
 		case finishPath:
 			location, err := a.finish(form.Get("owner"), cookie(r, requestCookie(form.Get("request"))))
 			if err != nil {

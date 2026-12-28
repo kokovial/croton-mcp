@@ -376,7 +376,9 @@ func ownerStateDir(t *testing.T) string {
 // pairOwner pairs one client for scope through a's endpoints and terminal
 // owner approval, as the owner and an MCP client would, and returns its ID,
 // access token and refresh token. Only an https origin issues a refresh token.
-func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string) (client, access, refresh string) {
+// Where the sign-in page offers a choice of permissions, the owner submits it
+// as rendered when defaults is set, and otherwise with every one selected.
+func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string, defaults bool) (client, access, refresh string) {
 	t.Helper()
 	const redirect, verifier = "http://127.0.0.1/callback", "synthetic.test-verifier-0123456789abcdef0123456789abcdef"
 	stop, err := a.ListenOwner(t.Context())
@@ -427,6 +429,17 @@ func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string)
 	cookies := authorized.Result().Cookies()
 	request := url.Values{"request": {field(authorized, `name="request" value="([^"]+)"`)}}
 	signin := serve("POST", "/owner/signin", form, request.Encode(), cookies, http.StatusOK)
+	selected := `<input type="checkbox" name="([^"]+)"`
+	if defaults {
+		selected += ` checked>`
+	}
+	if offered := regexp.MustCompile(selected).FindAllStringSubmatch(signin.Body.String(), -1); offered != nil {
+		choice := url.Values{"request": request["request"], "choice": {"on"}}
+		for _, scope := range offered {
+			choice.Set(scope[1], "on")
+		}
+		signin = serve("POST", "/owner/signin", form, choice.Encode(), cookies, http.StatusOK)
+	}
 	code := field(signin, `<strong>([^<]+)</strong>`)
 	request.Set("owner", field(signin, `name="owner" value="([^"]+)"`))
 	if err := owneroauth.Terminal(t.Context(), dir, "approve", struct {
@@ -624,7 +637,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 		}
 
 		a := listen("")
-		_, token, _ := pairOwner(t, a, state, origin, "mail.read mail.organize")
+		_, token, _ := pairOwner(t, a, state, origin, "mail.read mail.organize", false)
 		requireRefused(t, seenClient(t, s, token, "2026-07-28"), saveAttachmentTool)
 		if err := a.Close(); err != nil {
 			t.Fatal(err)

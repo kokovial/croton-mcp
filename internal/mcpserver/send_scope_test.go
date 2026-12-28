@@ -152,13 +152,26 @@ func TestSendScopes(t *testing.T) {
 	})
 }
 
-// One grant of reads, drafts, sends and every non-destructive organize scope
-// offers all of their tools and no destructive one, also once the authority
-// has refreshed it and restarted.
+// sortAndSendScope is reads, drafts, sends and every non-destructive organize
+// scope.
+const sortAndSendScope = "mail.read mail.draft mail.organize.labels mail.organize.move mail.organize.folders " +
+	"mail.organize.attachments mail.organize.forward_drafts mail.send.messages"
+
 func TestSortAndSendGrant(t *testing.T) {
+	testSortAndSend(t, sortAndSendScope)
+}
+
+// A client that can ask only for the broad scopes gets the same grant.
+func TestBroadRequestReduced(t *testing.T) {
+	testSortAndSend(t, "mail.read mail.organize mail.send")
+}
+
+// testSortAndSend pairs a client that asks for requested, its owner submitting
+// the sign-in page's choice as it is. The grant must be sortAndSendScope and
+// offer all of those tools and no destructive one, also once the authority has
+// refreshed it and restarted.
+func testSortAndSend(t *testing.T, requested string) {
 	const origin = "https://127.0.0.1:8787"
-	const scope = "mail.read mail.draft mail.organize.labels mail.organize.move mail.organize.folders " +
-		"mail.organize.attachments mail.organize.forward_drafts mail.send.messages"
 	granted := []string{
 		"create_draft", "list_sender_addresses",
 		"send_mail", "send_mail_with_attachments", "reply_mail", "reply_mail_with_attachments",
@@ -190,8 +203,8 @@ func TestSortAndSendGrant(t *testing.T) {
 
 	requireGrant := func(label string, a *owneroauth.Authority, token string) {
 		t.Helper()
-		if access, ok := a.Access(token); !ok || strings.Join(access.Scopes, " ") != scope {
-			t.Fatalf("%s: bearer has %v, want %q", label, access.Scopes, scope)
+		if access, ok := a.Access(token); !ok || strings.Join(access.Scopes, " ") != sortAndSendScope {
+			t.Fatalf("%s: bearer has %v, want %q", label, access.Scopes, sortAndSendScope)
 		}
 		session := seenClient(t, authorityEndpoint(t, a, origin, settings, adapter, p.config, exportDir), token, "2026-07-28")
 		requireCatalog(t, session, slices.Concat(readTools, granted)...)
@@ -209,7 +222,7 @@ func TestSortAndSendGrant(t *testing.T) {
 	}
 
 	a := open()
-	client, token, refresh := pairOwner(t, a, dir, origin, scope)
+	client, token, refresh := pairOwner(t, a, dir, origin, requested, true)
 	requireGrant("Paired", a, token)
 
 	w := postToken(a, origin, url.Values{"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {refresh}, "resource": {origin + "/mcp"}})

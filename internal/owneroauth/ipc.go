@@ -336,6 +336,9 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 		}
 		requested := strings.Fields(r.Scopes)
 		var allows strings.Builder
+		if r.Reads {
+			fmt.Fprintf(&allows, "%s lets this client read your mail.\n", ScopeRead)
+		}
 		for _, group := range []struct{ scope, allows string }{
 			{ScopeOrganize, "do all of the above, including the destructive actions: trash, report spam, delete folders and labels, replace and discard drafts"},
 			{ScopeSend, "do both, including the destructive action: unsubscribe"},

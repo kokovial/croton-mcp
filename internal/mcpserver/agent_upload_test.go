@@ -72,7 +72,7 @@ func TestAgentIntake(t *testing.T) {
 	t.Run("Denied", func(t *testing.T) {
 		x, a, dir := storyAgentServer(t)
 		token := storyAgentGrant(t, x, a, dir)
-		_, mail, _ := pairOwner(t, a, dir, "https://issuer.test", "mail.organize")
+		_, mail, _ := pairOwner(t, a, dir, "https://issuer.test", "mail.organize", false)
 		refuse := func(label string, want int, client *http.Client, token string, header http.Header) {
 			t.Helper()
 			if status, id := x.agentPost(t, client, token, header, contentType, bytes.NewReader(body)); status != want || id != "" {

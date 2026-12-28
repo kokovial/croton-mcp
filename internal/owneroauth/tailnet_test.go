@@ -241,13 +241,23 @@ func (f *tailnetFixture) authorize(t *testing.T, clientID, scope string) *tailne
 
 var renderedRequest = regexp.MustCompile(`name="request" value="([A-Za-z0-9_-]+)"`)
 var renderedOwner = regexp.MustCompile(`name="owner" value="([A-Za-z0-9_-]+)"`)
+var renderedComparison = regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`)
+var offeredScope = regexp.MustCompile(`name="(mail\.[a-z_.]+)"`)
 
-// signInRequest posts the request from the browser that started it.
+// signInRequest posts the request from the browser that started it and keeps
+// every permission the owner may choose from.
 func (f *tailnetFixture) signInRequest(t *testing.T, p *tailnetPending) {
 	t.Helper()
 	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
+	if offered := offeredScope.FindAllStringSubmatch(signin.Body.String(), -1); offered != nil {
+		form := p.selection()
+		for _, scope := range offered {
+			form.Set(scope[1], "on")
+		}
+		signin = publicRequest(f.a, "POST", "/owner/signin", form, p.cookies, nil)
+	}
 	body := signin.Body.String()
-	comparison := regexp.MustCompile(`<strong>([A-Z0-9_-]+)</strong>`).FindStringSubmatch(body)
+	comparison := renderedComparison.FindStringSubmatch(body)
 	proof := renderedOwner.FindStringSubmatch(body)
 	request := renderedRequest.FindStringSubmatch(body)
 	if signin.Code != http.StatusOK || comparison == nil || proof == nil || request == nil {
