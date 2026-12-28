@@ -83,7 +83,7 @@ func serverStatus(ctx context.Context, listed func(string) bool, uploads *DraftU
 		return errorResult(errAccessDenied)
 	}
 	result.CreateDraft = listed(createDraftTool)
-	if result.CreateDraft && uploads != nil && len(uploads.routes) > 0 {
+	if result.CreateDraft && uploads != nil {
 		result.DraftUploadRoutes = uploads.routes
 		result.DraftUploadLimits = &draftUploadLimits{MaxFiles: owneroauth.MaxUploadFiles, MaxTotalBytes: owneroauth.MaxUploadBytes}
 	}
