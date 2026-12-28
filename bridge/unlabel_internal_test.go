@@ -95,6 +95,10 @@ func TestExpungeAfterConnectionEnded(t *testing.T) {
 		t.Fatal("the client did not see the connection end")
 	}
 
+	// Partial alone would also cover a refused EXPUNGE.
+	if err := session.ExpungeUID(ctx, 7); !errors.Is(err, errNotSent) {
+		t.Fatalf("ExpungeUID = %v, want errNotSent", err)
+	}
 	// The code is left out: a closed net.Pipe fails unlike a closed socket.
 	adapter := &Adapter{config: ValidatedConfig{IMAP: IMAPConfig{CommandTimeoutMs: 3000}}}
 	if result := adapter.expungeLabel(ctx, session, messageIDPayload{UID: 7}); result.UID != 7 || result.Outcome != OutcomePartial {
