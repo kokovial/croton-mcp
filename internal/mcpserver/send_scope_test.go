@@ -197,7 +197,6 @@ func TestSortAndSendGrant(t *testing.T) {
 			t.Fatalf("%s: a refused tool connected to Bridge or SMTP", label)
 		}
 
-		// A valid call to each writer passes the authority's dispatch.
 		t.Run(label, func(t *testing.T) {
 			requireWriteCalls(t, a, origin, settings, token, granted)
 		})
