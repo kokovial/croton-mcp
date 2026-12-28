@@ -83,9 +83,8 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	organize := slices.Concat(organizeTools, []string{saveAttachmentTool, listSenderAddressesTool, applyCleanupTool})
 	tools := map[string][]string{
-		"mail.read mail.organize": slices.Concat(readTools, organize),
+		"mail.read mail.organize": slices.Concat(readTools, organizeGroup),
 		"mail.read mail.send":     slices.Concat(readTools, sendTools),
 		"mail.read mail.draft":    slices.Concat(readTools, []string{createDraftTool, listSenderAddressesTool}),
 		"mail.read":               readTools,
@@ -133,7 +132,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		}
 		session := seenClient(t, server, token, "2026-07-28")
 		requireCatalog(t, session, tools[scope]...)
-		for _, name := range slices.Concat(readTools, organize, sendTools) {
+		for _, name := range slices.Concat(readTools, organizeGroup, sendTools) {
 			// A granted tool's handler refuses this argument.
 			want := errAccessDenied
 			if slices.Contains(tools[scope], name) {

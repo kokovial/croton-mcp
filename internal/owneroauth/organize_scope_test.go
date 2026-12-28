@@ -3,8 +3,6 @@
 package owneroauth
 
 import (
-	"bytes"
-	"io"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -101,24 +99,11 @@ func TestOrganizeScopePair(t *testing.T) {
 			}
 
 			f = newDraftFixture(t, draftCallback)
-			p := f.connectDraft(t, true, requested)
-			stop, err := f.a.ListenOwner(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer stop()
-			display := new(bytes.Buffer)
-			if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", struct {
-				io.Reader
-				io.Writer
-			}{strings.NewReader(p.comparison + "\n"), display}); err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(display.String(), "Requested scopes: "+requested+"\n") {
+			pair, _, display := terminalPair(t, f.a, filepath.Dir(f.a.db.Path()), requested)
+			if !strings.Contains(display, "Requested scopes: "+requested+"\n") {
 				t.Fatal("the approval does not name the requested scopes")
 			}
-			requireSentences(t, display.String(), requested)
-			pair := f.collect(t, p)
+			requireSentences(t, display, requested)
 			requireScope(t, f.a, pair, requested)
 			requireDispatch(t, f.a, pair.Access, scope)
 		})

@@ -30,12 +30,7 @@ var narrowTools = map[string][]string{
 }
 
 // organizeGroup is every tool mail.organize grants.
-var organizeGroup = []string{
-	"mark_read", "mark_unread", "star_mail", "unstar_mail", "apply_label", "remove_label", "apply_cleanup",
-	"move_mail", "archive_mail", "restore_from_trash", "unmark_spam", "trash_mail", "mark_spam",
-	"create_mailbox", "rename_mailbox", "delete_mailbox", "save_attachment",
-	"create_draft", "create_forward_draft", "edit_draft", "discard_draft", "list_sender_addresses",
-}
+var organizeGroup = slices.Concat(organizeTools, []string{saveAttachmentTool, listSenderAddressesTool, applyCleanupTool})
 
 // grantAccess admits a bearer whose token is its comma-separated scopes,
 // narrowed as the authority narrows a stored grant under settings.
