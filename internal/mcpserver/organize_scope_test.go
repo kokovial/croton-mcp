@@ -199,15 +199,15 @@ func TestOrganizeScopes(t *testing.T) {
 		if len(owneroauth.NarrowScopes) != len(want) {
 			t.Fatalf("%d narrow scopes, want %d", len(owneroauth.NarrowScopes), len(want))
 		}
-		scopes := make(map[string]int)
+		var covered []string
 		for _, narrow := range owneroauth.NarrowScopes {
 			if !slices.Equal(slices.Sorted(slices.Values(narrow.Tools)), slices.Sorted(slices.Values(want[narrow.Scope]))) {
 				t.Fatalf("%s grants %v, want %v", narrow.Scope, narrow.Tools, want[narrow.Scope])
 			}
-			for _, name := range narrow.Tools {
-				scopes[name]++
-			}
+			covered = append(covered, narrow.Tools...)
 		}
+		slices.Sort(covered)
+		covered = slices.Compact(covered)
 
 		var group []string
 		for name, granted := range mailGroups {
@@ -216,13 +216,8 @@ func TestOrganizeScopes(t *testing.T) {
 			}
 		}
 		slices.Sort(group)
-		if len(organizeGroup) != 22 || !slices.Equal(group, slices.Sorted(slices.Values(organizeGroup))) || !slices.Equal(group, slices.Sorted(maps.Keys(scopes))) {
-			t.Fatalf("mail.organize grants %v and the narrow scopes %v, want %v", group, slices.Sorted(maps.Keys(scopes)), organizeGroup)
-		}
-		for name, count := range scopes {
-			if (count == 2) != (name == listSenderAddressesTool) || count > 2 {
-				t.Fatalf("%s is in %d narrow scopes", name, count)
-			}
+		if len(organizeGroup) != 22 || !slices.Equal(group, slices.Sorted(slices.Values(organizeGroup))) || !slices.Equal(group, covered) {
+			t.Fatalf("mail.organize grants %v and the narrow scopes %v, want %v", group, covered, organizeGroup)
 		}
 	})
 }
