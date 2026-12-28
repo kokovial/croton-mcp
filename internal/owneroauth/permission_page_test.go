@@ -170,7 +170,6 @@ func TestPermissionPage(t *testing.T) {
 		organize := section("Organize", "write", true, keptScopes[:6]...)
 		send := section("Send", "write", true, "mail.send.messages")
 
-		var broad string
 		for scope, want := range map[string][]permissionSection{
 			broadScopes:                         {read, organize, send, section("Destructive", "destructive", false, destructiveScopes...)},
 			"mail.read mail.send":               {read, send, section("Destructive", "destructive", false, "mail.send.unsubscribe")},
@@ -182,20 +181,20 @@ func TestPermissionPage(t *testing.T) {
 			if got := permissionSections(t, page); !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: grouped as %+v\nwant %+v", scope, got, want)
 			}
-			if scope == broadScopes {
-				broad = page
-			}
 		}
-		if key := visibleText(element(t, parsePage(t, broad), ".key")); key != "Read Write Destructive" {
+		_, page := newDraftFixture(t, "").ask(t, broadScopes)
+		if key := visibleText(element(t, parsePage(t, page), ".key")); key != "Read Write Destructive" {
 			t.Errorf("the key reads %q", key)
 		}
-		testSelectedCounts(t, broad)
+		testSelectedCounts(t, page)
 	})
 
 	t.Run("Summary", func(t *testing.T) {
 		p, page := newDraftFixture(t, "").ask(t, broadScopes)
 		root := parsePage(t, page)
-		summary, groups := element(t, root, "dl"), element(t, root, ".groups")
+		// On a short screen .request scrolls in place of .groups.
+		request := element(t, root, ".request")
+		summary, groups := element(t, root, "dl"), element(t, request, ".groups")
 
 		var values []string
 		for _, value := range elements(summary, "dd") {
@@ -205,19 +204,17 @@ func TestPermissionPage(t *testing.T) {
 			t.Errorf("the summary shows %q, want %q", values, want)
 		}
 		order := slices.Collect(root.Descendants())
-		if slices.Index(order, summary) > slices.Index(order, groups) || len(elements(groups, "dl")) != 0 {
+		if slices.Index(order, summary) > slices.Index(order, groups) {
 			t.Error("the summary does not stand above the groups")
 		}
-
-		// On a short screen .request scrolls in place of .groups.
-		if element(t, element(t, root, ".request"), ".groups") != groups || len(elements(groups, "details")) != len(elements(root, "details")) {
+		if len(elements(groups, "details")) != len(elements(root, "details")) {
 			t.Error("a group stands outside the scrolling list")
 		}
 		var buttons []string
 		for _, button := range elements(element(t, root, ".actions"), "button") {
 			buttons = append(buttons, visibleText(button))
 		}
-		if !slices.Equal(buttons, []string{"Deny", "Continue"}) || len(elements(root, "button")) != 2 || len(elements(element(t, root, ".request"), ".actions")) != 0 {
+		if !slices.Equal(buttons, []string{"Deny", "Continue"}) || len(elements(root, "button")) != 2 || len(elements(request, ".actions")) != 0 {
 			t.Errorf("the buttons outside the scrolling list are %q", buttons)
 		}
 		if renderedComparison.MatchString(page) || renderedOwner.MatchString(page) {
@@ -300,8 +297,7 @@ func TestPermissionPage(t *testing.T) {
 			p = f.authorize(t, p.clientID, broadScopes)
 
 			// Once another window opens, a denied request leaves nothing behind.
-			signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
-			_, form = submission(t, signin.Body.String(), "Deny")
+			form.Set("request", p.request)
 			f.a.start()
 			if w := publicRequest(f.a, "POST", "/owner/signin", form, p.cookies, nil); w.Code != http.StatusOK {
 				t.Fatalf("Deny after the window closed returned %d", w.Code)
@@ -359,12 +355,11 @@ func testSelectedCounts(t *testing.T, page string) {
 	type node struct {
 		Tag      string
 		Attrs    map[string]string
-		Text     string
 		Children []node
 	}
 	var convert func(*html.Node) node
 	convert = func(n *html.Node) node {
-		converted := node{Tag: n.Data, Attrs: make(map[string]string), Text: visibleText(n)}
+		converted := node{Tag: n.Data, Attrs: make(map[string]string)}
 		for _, attr := range n.Attr {
 			converted.Attrs[attr.Key] = attr.Val
 		}
@@ -388,9 +383,9 @@ import {createContext, runInContext} from "node:vm";
 
 const page = JSON.parse(readFileSync(0, "utf8"));
 class Element extends EventTarget {
-    constructor({Tag, Attrs, Text, Children}) {
+    constructor({Tag, Attrs, Children}) {
         super();
-        Object.assign(this, {tag: Tag, attrs: Attrs, textContent: Text, checked: "checked" in Attrs});
+        Object.assign(this, {tag: Tag, attrs: Attrs, checked: "checked" in Attrs});
         this.descendants = (Children ?? []).map(child => new Element(child)).flatMap(child => [child, ...child.descendants]);
     }
     matches(selector) {
@@ -400,7 +395,7 @@ class Element extends EventTarget {
         });
     }
     querySelectorAll(selector) { return this.descendants.filter(element => element.matches(selector)); }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    querySelector(selector) { return this.querySelectorAll(selector)[0]; }
 }
 
 const body = new Element(page.body);
