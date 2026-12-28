@@ -78,13 +78,17 @@ func originHostName(host string) bool {
 // browserHost checks each Punycode label, as browsers refuse a malformed one.
 var browserHost = idna.New(idna.ValidateLabels(true), idna.CheckHyphens(false), idna.BidiRule())
 
+// joinedRedirect finds a second redirect pasted after a comma, whatever its
+// scheme. It stops at the query, where a comma and a URL are the callback's data.
+var joinedRedirect = regexp.MustCompile(`(?i)^[^?]*,[a-z][a-z0-9+.-]*:/`)
+
 // validSameTabCallback reports whether raw is one HTTPS redirect on a host
 // name, not two joined by a comma. The finishing page names its origin in a
 // form-action policy, which takes only ASCII and cannot name an IP address.
 // Some other letters have an ASCII lowercase, so those are refused first.
 func validSameTabCallback(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || !owneroauth.ValidCallback(raw) || strings.Contains(raw, ",https://") ||
+	if err != nil || !owneroauth.ValidCallback(raw) || joinedRedirect.MatchString(raw) ||
 		strings.ContainsFunc(u.Hostname(), func(r rune) bool { return r > unicode.MaxASCII }) {
 		return false
 	}
