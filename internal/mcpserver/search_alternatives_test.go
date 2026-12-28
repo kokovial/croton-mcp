@@ -54,8 +54,8 @@ func TestSearchAlternatives(t *testing.T) {
 	}
 	inbox.Messages[0].UID = 101
 
-	// Receipts spreads 30 messages over UIDs 10-1083, so a search spans many
-	// windows. Sender 4 matches no alternative and sender 5 matches two.
+	// Receipts spreads 30 messages over UIDs 10-1083, so a search spans more
+	// than one window. Sender 4 matches no alternative and sender 5 matches two.
 	senders := []string{"orders@shopa.test", "orders@shopb.test", "orders@shopc.test", "Shop D <orders@shopd.test>", "orders@shope.test", "orders@shopa.test, orders@shopd.test"}
 	receipts := testkit.MailboxSeed{Name: "Folders/Receipts", UIDValidity: 7402}
 	var intersection []uint32
@@ -84,8 +84,8 @@ func TestSearchAlternatives(t *testing.T) {
 	if got := resultUIDs(page); !slices.Equal(got, []uint32{105, 103, 101}) || page.Truncated {
 		t.Fatalf("alternatives = UIDs %v (truncated %v), want [105 103 101]", got, page.Truncated)
 	}
-	if windows := requireAlternativeSearches(t, server.Commands()[before:], 2, true); windows != 2 {
-		t.Fatalf("alternatives sent %d UID SEARCH commands, want 2", windows)
+	if windows := requireAlternativeSearches(t, server.Commands()[before:], 2, true); windows != 1 {
+		t.Fatalf("alternatives sent %d UID SEARCH commands, want 1", windows)
 	}
 
 	// Four alternatives and unreadOnly with limit one page through exactly

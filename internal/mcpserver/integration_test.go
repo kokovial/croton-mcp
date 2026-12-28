@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -781,15 +782,15 @@ func TestSearchMailCursorPages(t *testing.T) {
 
 	// A lone match fills a page of limit 1, which leaves the older window
 	// unexamined; its cursor ends the search with an empty page.
-	seenFlags := make([]bool, 100)
-	for index := range 99 {
+	seenFlags := make([]bool, 700)
+	for index := range 699 {
 		seenFlags[index] = true
 	}
-	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: messages[:100], Seen: seenFlags})
+	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slices.Repeat(messages[:100], 7), Seen: seenFlags})
 	session = connectTestClient(t, Options{Mail: adapter})
 	var lone, after wireSearch
 	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "unreadOnly": true, "limit": 1}, &lone)
-	if len(lone.Results) != 1 || lone.Results[0].UID != 200 || !lone.Truncated || lone.NextCursor == "" {
+	if len(lone.Results) != 1 || lone.Results[0].UID != 800 || !lone.Truncated || lone.NextCursor == "" {
 		t.Fatalf("lone match = %d results, truncated %v, cursor %q", len(lone.Results), lone.Truncated, lone.NextCursor)
 	}
 	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "unreadOnly": true, "limit": 1, "cursor": lone.NextCursor}, &after)

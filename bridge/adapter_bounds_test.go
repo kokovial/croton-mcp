@@ -53,7 +53,7 @@ func TestAdapterRejectsOversizedBodyLiteralsDespitePartialFetch(t *testing.T) {
 				t.Fatalf("GetMessage error = %v, want %q", err, bridge.CodeBoundsExceeded)
 			}
 
-			assertTranscriptContains(t, server.Commands(), "EXAMINE INBOX", "UID SEARCH UID 3:102", "UID FETCH 101", "BODY.PEEK[HEADER]", "BODY.PEEK[1]<0.32>")
+			assertTranscriptContains(t, server.Commands(), "EXAMINE INBOX", "UID SEARCH UID 1:102", "UID FETCH 101", "BODY.PEEK[HEADER]", "BODY.PEEK[1]<0.32>")
 			if err := server.AssertReadOnlyCommands(); err != nil {
 				t.Fatalf("read-only transcript: %v", err)
 			}

@@ -664,12 +664,14 @@ whole size strictly between them fails with `invalid_argument` before any
 Bridge command.
 
 Results are in strictly descending UID order, not date order. A search walks
-at most 8 windows of 100 UIDs, newest first. A mailbox that `EXAMINE` reports
-as holding no messages is not searched: the result is empty, with no
-`nextCursor`. A raw SEARCH response is capped at 4096 bytes; an oversize
-response or a zero, out-of-window or repeated UID fails the whole call.
-`truncated` is set when matches were dropped or an older UID range was not
-examined.
+at most 8 windows, newest first, and keeps at most 100 matches from each.
+Each window is as wide as keeps 1024 bytes of the SEARCH response cap free
+even when every UID in it matches: 765 UIDs when its highest UID has three
+digits, 612 at four, 278 at ten. A mailbox that `EXAMINE` reports as holding
+no messages is not searched: the result is empty, with no `nextCursor`. A raw
+SEARCH response is capped at 4096 bytes; an oversize response or a zero,
+out-of-window or repeated UID fails the whole call. `truncated` is set when
+matches were dropped or an older UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the

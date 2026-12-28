@@ -747,7 +747,7 @@ func (server *Server) handle(rawConnection net.Conn, connectionID int) {
 			case "SEARCH":
 				exactUIDSearch := searchWindowIsExact(raw)
 				searchResponse := "* SEARCH"
-				if strings.Contains(raw, "UID 3:102") {
+				if start, end, ok := searchUIDRange(raw); ok && start <= 101 && end >= 101 {
 					searchResponse = "* SEARCH 101"
 				} else if exactUIDSearch {
 					searchResponse = fmt.Sprintf("* SEARCH %d", searchWindowEnd(raw))

@@ -21,8 +21,8 @@ func TestAdapterReplaysIdleConnectionClose(t *testing.T) {
 		adapterMode     string
 		disconnectAfter int
 	}{
-		{name: "implicit TLS", fakeMode: testkit.ImplicitTLS, adapterMode: bridge.TLSModeImplicit, disconnectAfter: 9},
-		{name: "STARTTLS", fakeMode: testkit.StartTLS, adapterMode: bridge.TLSModeStartTLS, disconnectAfter: 11},
+		{name: "implicit TLS", fakeMode: testkit.ImplicitTLS, adapterMode: bridge.TLSModeImplicit, disconnectAfter: 8},
+		{name: "STARTTLS", fakeMode: testkit.StartTLS, adapterMode: bridge.TLSModeStartTLS, disconnectAfter: 10},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

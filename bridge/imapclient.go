@@ -856,7 +856,16 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 		return nil, err
 	}
 
-	return boundedSearchUIDs(data, window, limit)
+	uids, err := boundedSearchUIDs(data, window, limit)
+	if err != nil {
+		return nil, err
+	}
+	// go-imap merges a repeated UID into its set, so only the wire count
+	// shows one.
+	if session.budget.matches() > len(uids) {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	return uids, nil
 }
 
 // anyThreadLink matches a message whose Message-ID, In-Reply-To or
@@ -2019,7 +2028,7 @@ func (connection *readBudgetConn) begin(limit, response int) {
 	connection.remaining = limit
 	connection.response = response
 	connection.exceeded = false
-	connection.scanner.structures = 0
+	connection.scanner.structures, connection.scanner.matches = 0, 0
 }
 
 // structures is how many structure items of FETCH responses were read since
@@ -2028,6 +2037,14 @@ func (connection *readBudgetConn) structures() int {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
 	return connection.scanner.structures
+}
+
+// matches is how many numbers SEARCH responses listed since begin, repeats
+// included.
+func (connection *readBudgetConn) matches() int {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	return connection.scanner.matches
 }
 
 func (connection *readBudgetConn) end() bool {
@@ -2171,15 +2188,17 @@ func (connection *readBudgetConn) Read(buffer []byte) (int, error) {
 // keeps the tag of the last tagged line read to its line feed, counts the
 // octets of the current response, from its first octet through the line feed
 // that ends it, literals included, and counts the BODYSTRUCTURE and BODY
-// structure items of FETCH responses.
+// structure items of FETCH responses and the numbers of SEARCH responses.
 type sectionScanner struct {
 	state      scanState
 	length     int64
 	response   int64
 	structures int
-	// fetch reports that the current line is a FETCH response, and nesting
-	// is its parenthesis depth outside strings.
+	matches    int
+	// fetch and search report that the current line is a FETCH or SEARCH
+	// response, and nesting is its parenthesis depth outside strings.
 	fetch    bool
+	search   bool
 	nesting  int
 	word     []byte
 	numbered bool
@@ -2312,7 +2331,7 @@ func (scanner *sectionScanner) content(octets []byte) int {
 		switch scanner.state {
 		case scanLineStart:
 			scanner.word, scanner.numbered, scanner.phase, scanner.depth = scanner.word[:0], false, phaseNone, 0
-			scanner.fetch, scanner.nesting = false, 0
+			scanner.fetch, scanner.search, scanner.nesting = false, false, 0
 			scanner.tag, scanner.tagged = append(scanner.tag[:0], octet), false
 			switch octet {
 			case '+':
@@ -2367,6 +2386,7 @@ func (scanner *sectionScanner) content(octets []byte) int {
 				continue
 			}
 			scanner.fetch = scanner.state == scanType && scanner.numbered && word == "FETCH"
+			scanner.search = scanner.state == scanType && word == "SEARCH"
 			scanner.word = scanner.word[:0]
 		case scanStatusSP:
 			switch octet {
@@ -2481,6 +2501,10 @@ func (scanner *sectionScanner) frame(octet byte) {
 	switch scanner.phase {
 	case phaseNone:
 		if octet != '[' && atomOctet(octet) {
+			// A MODSEQ after the numbers is nested.
+			if scanner.search && scanner.nesting == 0 && len(scanner.word) == 0 {
+				scanner.matches++
+			}
 			scanner.addWord(octet)
 			return
 		}

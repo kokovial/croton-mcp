@@ -47,10 +47,10 @@ func (session *replaySearchSession) Abort() error {
 
 func TestSearchMailDiscardsPartialResultsBeforeTransportReplay(t *testing.T) {
 	first := &replaySearchSession{
-		snapshot:      mailboxSnapshot{UIDNext: 201, UIDValidity: 9001},
-		searchResults: [][]uint32{{101}, {1}},
+		snapshot:      mailboxSnapshot{UIDNext: 1201, UIDValidity: 9001},
+		searchResults: [][]uint32{{1101}, {1}},
 		metadataResults: []replaySearchResponse{
-			{metadata: []MessageMetadata{{uid: 101}}},
+			{metadata: []MessageMetadata{{uid: 1101}}},
 			{err: errorCode(CodeBridgeUnreachable)},
 		},
 	}

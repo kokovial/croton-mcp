@@ -226,6 +226,36 @@ func TestAdapterRejectsOversizedSearchResponseBudget(t *testing.T) {
 	}
 }
 
+// TestAdapterRejectsRepeatedSearchUID lists UIDs on the wire, since go-imap
+// merges repeats before the adapter sees them.
+func TestAdapterRejectsRepeatedSearchUID(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		response string
+		wantCode string
+	}{
+		{name: "once with MODSEQ", response: "* SEARCH 101 (MODSEQ 917)"},
+		{name: "adjacent", response: "* SEARCH 101 101", wantCode: bridge.CodeIMAPProtocol},
+		{name: "apart", response: "* SEARCH 102 101 102", wantCode: bridge.CodeIMAPProtocol},
+		{name: "across lines", response: "* SEARCH 101\r\n* search 101", wantCode: bridge.CodeIMAPProtocol},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, adapter := startStructureBatchAdapter(t, testkit.Options{Messages: structureBatchMessages(2, nil), Scenario: testkit.Scenario{SearchResponse: test.response}}, bridge.BoundsPatch{})
+
+			page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX"})
+			if test.wantCode == "" {
+				if err != nil || len(page.Messages) != 1 {
+					t.Fatalf("SearchMailPage = %#v, %v, want one result", page, err)
+				}
+				return
+			}
+			if bridge.CodeOf(err) != test.wantCode || page.Messages != nil {
+				t.Fatalf("SearchMailPage = %#v, %v, want %q and no results", page, err, test.wantCode)
+			}
+		})
+	}
+}
+
 func commandStrings(commands []testkit.Command) []string {
 	result := make([]string, 0, len(commands))
 	for _, command := range commands {
