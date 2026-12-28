@@ -335,15 +335,24 @@ func Terminal(ctx context.Context, dir, command string, tty io.ReadWriter) error
 			}
 		}
 		requested := strings.Fields(r.Scopes)
-		var covers, allows strings.Builder
-		for _, narrow := range NarrowScopes {
-			fmt.Fprintf(&covers, "  - %s\n", narrow.Allows)
-			if slices.Contains(requested, narrow.Scope) {
-				fmt.Fprintf(&allows, "%s lets this client %s.\n", narrow.Scope, narrow.Allows)
+		var allows strings.Builder
+		for _, group := range []struct{ scope, allows string }{
+			{ScopeOrganize, "do all of the above, including the destructive actions: trash, report spam, delete folders and labels, replace and discard drafts"},
+			{ScopeSend, "do both, including the destructive action: unsubscribe"},
+		} {
+			var covers strings.Builder
+			for _, narrow := range NarrowScopes {
+				if narrow.Group != group.scope {
+					continue
+				}
+				fmt.Fprintf(&covers, "  - %s\n", narrow.Allows)
+				if slices.Contains(requested, narrow.Scope) {
+					fmt.Fprintf(&allows, "%s lets this client %s.\n", narrow.Scope, narrow.Allows)
+				}
 			}
-		}
-		if slices.Contains(requested, ScopeOrganize) {
-			fmt.Fprintf(&allows, "mail.organize covers:\n%smail.organize lets this client do all of the above, including the destructive actions: trash, report spam, delete folders and labels, replace and discard drafts.\n", covers.String())
+			if slices.Contains(requested, group.scope) {
+				fmt.Fprintf(&allows, "%s covers:\n%s%s lets this client %s.\n", group.scope, covers.String(), group.scope, group.allows)
+			}
 		}
 		if _, err := io.WriteString(tty, allows.String()); err != nil {
 			return errDenied

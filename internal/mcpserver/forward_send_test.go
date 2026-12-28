@@ -43,6 +43,11 @@ type smtpPeer struct {
 	deliveries   chan smtpDelivery
 	finalReply   chan struct{}
 	hold         chan struct{}
+	// text closes at the first line after a message's headers.
+	text     chan struct{}
+	textOnce sync.Once
+	// serving counts the accepted connections the peer is still reading.
+	serving sync.WaitGroup
 }
 
 // to holds every RCPT line of the envelope in order.
@@ -98,7 +103,7 @@ func newSMTPPeer(t *testing.T, mode, fault string) *smtpPeer {
 
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	requireForwardSetup(t, err)
-	peer := &smtpPeer{deliveries: make(chan smtpDelivery, 10), config: bridge.ForwardConfig{
+	peer := &smtpPeer{deliveries: make(chan smtpDelivery, 10), text: make(chan struct{}), config: bridge.ForwardConfig{
 		Enabled: true, SMTPPort: listener.Addr().(*net.TCPAddr).Port, SMTPTLSMode: mode,
 		SMTPSPKISHA256: pin, StateDir: newQuotaTestDir(t),
 	}}
@@ -120,9 +125,11 @@ func newSMTPPeer(t *testing.T, mode, fault string) *smtpPeer {
 			if err != nil {
 				return
 			}
+			peer.serving.Add(1)
 			peer.connections.Add(1)
 			peer.serve(conn, policy, mode, fault)
 			conn.Close()
+			peer.serving.Done()
 		}
 	}()
 	t.Cleanup(func() {
@@ -242,6 +249,9 @@ func (p *smtpPeer) serve(conn net.Conn, policy *tls.Config, mode, fault string) 
 				}
 				if line == ".\r\n" {
 					break
+				}
+				if strings.HasSuffix(body.String(), "\r\n\r\n") {
+					p.textOnce.Do(func() { close(p.text) })
 				}
 				body.WriteString(strings.TrimPrefix(line, "."))
 			}

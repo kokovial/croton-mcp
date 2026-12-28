@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,48 @@ func (stored storedGrants) open(t *testing.T) string {
 	return dir
 }
 
+// authorityEndpoint serves adapter at origin with a's real bearer checks and
+// write dispatch. Grants name origin, so its host reaches this listener.
+func authorityEndpoint(t *testing.T, a *owneroauth.Authority, origin string, settings owneroauth.Settings, adapter *bridge.Adapter, smtp bridge.ForwardConfig, exportDir string) *httptest.Server {
+	t.Helper()
+	handler, err := NewHTTP(origin, settings, false, adapter, a.DispatchWrite, &smtp, exportDir, nil, nil, 10*time.Second, bridge.Bounds{}, a.Access, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	server.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	server.URL = "http://" + strings.TrimPrefix(origin, "https://")
+	return server
+}
+
+// requireWriteCalls makes a valid call to each writer with token, which must
+// pass a's dispatch.
+func requireWriteCalls(t *testing.T, a *owneroauth.Authority, origin string, settings owneroauth.Settings, token string, writers []string) {
+	t.Helper()
+	for _, name := range writers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
+				t.Helper()
+				return seenClient(t, authorityEndpoint(t, a, origin, settings, adapter, newSMTPPeer(t, "", "").config, exportDir), token, "2026-07-28")
+			})
+		})
+	}
+}
+
+// postToken sends form to a's token endpoint.
+func postToken(a *owneroauth.Authority, origin string, form url.Values) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, origin+"/token", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	return w
+}
+
 // Grants an earlier build stored keep their scopes and tools across an
 // upgrade, a refresh and a restart, and none gains a narrower scope.
 func TestStoredGrantsUnchanged(t *testing.T) {
@@ -103,30 +146,14 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 	exportDir, dir := newExportDir(t), stored.open(t)
 
 	var a *owneroauth.Authority
-	serve := func(t *testing.T, adapter *bridge.Adapter, exportDir string) *httptest.Server {
-		t.Helper()
-		smtp := newSMTPPeer(t, "", "").config
-		handler, err := NewHTTP(origin, settings, false, adapter, a.DispatchWrite, &smtp, exportDir, nil, nil, 10*time.Second, bridge.Bounds{}, a.Access, a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The stored records name origin, so its host reaches this listener.
-		server := httptest.NewServer(handler)
-		t.Cleanup(server.Close)
-		address := server.Listener.Addr().String()
-		server.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		}
-		server.URL = "http://" + strings.TrimPrefix(origin, "https://")
-		return server
-	}
+	narrower := slices.AppendSeq(slices.Collect(maps.Keys(narrowTools)), maps.Keys(narrowSendTools))
 	var server *httptest.Server
 	start := func() {
 		t.Helper()
 		if a, err = owneroauth.Open(dir, origin, settings); err != nil {
 			t.Fatal(err)
 		}
-		server = serve(t, adapter, exportDir)
+		server = authorityEndpoint(t, a, origin, settings, adapter, newSMTPPeer(t, "", "").config, exportDir)
 	}
 	start()
 	t.Cleanup(func() { _ = a.Close() })
@@ -151,33 +178,26 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 				t.Fatalf("a %q bearer dispatches wrongly under %s", scope, group)
 			}
 		}
-		for narrow := range narrowTools {
+		for _, narrow := range narrower {
 			if a.DispatchWrite(narrow, token, func() {}) {
 				t.Fatalf("a %q bearer dispatched under %s", scope, narrow)
 			}
 		}
 	}
-	exchange := func(form url.Values) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, origin+"/token", strings.NewReader(form.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		w := httptest.NewRecorder()
-		a.ServeHTTP(w, r)
-		return w
-	}
 	// issue exchanges form for tokens with scope, once every narrower scope
 	// is refused.
 	issue := func(form url.Values, scope string) (access, refresh string) {
 		t.Helper()
-		for narrow := range narrowTools {
+		for _, narrow := range narrower {
 			for _, wider := range []string{narrow, scope + " " + narrow} {
 				form.Set("scope", wider)
-				if w := exchange(form); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
+				if w := postToken(a, origin, form); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
 					t.Fatalf("a %q grant asking for %q returned HTTP %d", scope, wider, w.Code)
 				}
 			}
 		}
 		form.Del("scope")
-		w := exchange(form)
+		w := postToken(a, origin, form)
 		var pair struct {
 			Scope   string `json:"scope"`
 			Access  string `json:"access_token"`
@@ -208,18 +228,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		// A valid call to each granted writer passes the authority's dispatch
 		// with the bearer refreshed before the restart.
 		t.Run(c.Scope, func(t *testing.T) {
-			for _, name := range tools[c.Scope] {
-				if slices.Contains(readTools, name) {
-					continue
-				}
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
-						t.Helper()
-						return seenClient(t, serve(t, adapter, exportDir), c.Access, "2026-07-28")
-					})
-				})
-			}
+			requireWriteCalls(t, a, origin, settings, c.Access, tools[c.Scope][len(readTools):])
 		})
 		access, _ := refresh(c.Client, c.Refresh, c.Scope)
 		requireGrant(access, c.Scope)

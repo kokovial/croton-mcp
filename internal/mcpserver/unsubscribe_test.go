@@ -543,7 +543,7 @@ func TestUnsubscribe(t *testing.T) {
 		requireSendHints(t, session, unsubscribeTool)
 		requireUnknownWriters(t, stdio(bridge.WriteGroups{bridge.WriteGroupOrganize}, list.dial, p.config), unsubscribeTool)
 
-		// HTTP lists and dispatches it only for a mail.send grant; a refused
+		// HTTP lists and dispatches it only for a grant that covers it; a refused
 		// address shows the handler ran without contacting the host.
 		endpoint := forwardEndpoint(t, f, p.config, auditor, authorizeGroupToken)
 		// A request without a valid bearer keeps the transport's 401 challenge,
