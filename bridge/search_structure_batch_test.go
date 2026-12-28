@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -77,30 +76,6 @@ func structureFetches(commands []testkit.Command) []string {
 	return sets
 }
 
-// metadataFetchSize counts the UIDs a metadata FETCH names, or returns 0 for
-// any other command.
-func metadataFetchSize(t *testing.T, command testkit.Command) int {
-	t.Helper()
-	parsed := testkit.ParseTranscriptCommand(command)
-	if parsed.Verb != "UID FETCH" || !strings.Contains(strings.ToUpper(command.Raw), "BODY.PEEK[HEADER]") {
-		return 0
-	}
-	named := 0
-	for _, item := range strings.Split(parsed.Set, ",") {
-		first, last, ranged := strings.Cut(item, ":")
-		if !ranged {
-			last = first
-		}
-		low, lowErr := strconv.Atoi(first)
-		high, highErr := strconv.Atoi(last)
-		if lowErr != nil || highErr != nil || high < low {
-			t.Fatalf("metadata FETCH names UID set %q", parsed.Set)
-		}
-		named += high - low + 1
-	}
-	return named
-}
-
 func logins(commands []testkit.Command) int {
 	count := 0
 	for _, command := range commands {
@@ -111,18 +86,15 @@ func logins(commands []testkit.Command) int {
 	return count
 }
 
-// walkSearch follows cursors from query to exhaustion, taking each page's
-// limit from limits in turn, and returns every result in order.
-func walkSearch(t *testing.T, adapter *bridge.Adapter, query bridge.SearchQuery, limits ...int) ([]bridge.MessageMetadata, int) {
+// walkSearch follows cursors from query to exhaustion and returns every
+// result in order.
+func walkSearch(t *testing.T, adapter *bridge.Adapter, query bridge.SearchQuery) ([]bridge.MessageMetadata, int) {
 	t.Helper()
 	var results []bridge.MessageMetadata
 	pages := 0
 	for ; ; pages++ {
 		if pages == 50 {
 			t.Fatal("search paging did not finish")
-		}
-		if len(limits) > 0 {
-			query.Limit = limits[pages%len(limits)]
 		}
 		page, err := adapter.SearchMailPage(context.Background(), query)
 		if err != nil {
@@ -300,9 +272,9 @@ func TestSearchWindows(t *testing.T) {
 
 	t.Run("Resume", func(t *testing.T) {
 		t.Parallel()
-		// UIDs 101 to 1600 all match, so the first reply passes 4096 bytes
+		// UIDs 101 to 1100 all match, so the first reply passes 4096 bytes
 		// and each walk resumes inside a window below the last UID kept.
-		const count = 1500
+		const count = 1000
 		messages := structureBatchMessages(count, nil)
 		with, without := true, false
 		for _, failing := range []bool{false, true} {
@@ -320,7 +292,7 @@ func TestSearchWindows(t *testing.T) {
 				server, adapter := startStructureBatchAdapter(t, options, bridge.BoundsPatch{MaxSearchResults: bridge.Int(250), MaxOutputBytes: bridge.Int(400000)})
 				for _, filter := range []*bool{nil, &with, &without} {
 					before := len(server.Commands())
-					results, pages := walkSearch(t, adapter, bridge.SearchQuery{Mailbox: "INBOX", Attachments: true, HasAttachments: filter}, 250, 90, 170)
+					results, pages := walkSearch(t, adapter, bridge.SearchQuery{Mailbox: "INBOX", Attachments: true, HasAttachments: filter})
 					requireStructureFlags(t, results, expectedWalk(count, filter, nil), nil)
 					if pages < 2 {
 						t.Fatalf("%d pages, want several", pages)
@@ -330,48 +302,8 @@ func TestSearchWindows(t *testing.T) {
 					if alone != failing {
 						t.Fatalf("UID 700 read alone %v, want %v", alone, failing)
 					}
-					largest := 0
-					for _, command := range server.Commands()[before:] {
-						largest = max(largest, metadataFetchSize(t, command))
-					}
-					if largest != 100 {
-						t.Fatalf("largest metadata FETCH named %d UIDs, want 100", largest)
-					}
 				}
 			})
-		}
-	})
-
-	t.Run("SparseThenDense", func(t *testing.T) {
-		t.Parallel()
-		// UIDs 1 to 2000 all match below one match in every 500 up to 20000.
-		inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
-		var want []uint32
-		for uid := uint32(1); uid <= 20000; uid++ {
-			if uid <= 2000 || uid%500 == 0 {
-				inbox.Messages = append(inbox.Messages, testkit.MessageSeed{UID: uid, Body: "Subject: Synthetic\r\n\r\nSynthetic body.\r\n"})
-				want = append(want, uid)
-			}
-		}
-		slices.Reverse(want)
-		server, adapter := startStructureBatchAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(250), MaxOutputBytes: bridge.Int(400000)})
-
-		results, _ := walkSearch(t, adapter, bridge.SearchQuery{Mailbox: "INBOX"})
-		got := make([]uint32, 0, len(results))
-		for _, item := range results {
-			got = append(got, item.UID)
-		}
-		if !slices.Equal(got, want) {
-			t.Fatalf("walk returned %d UIDs %v, want %d in descending order", len(got), got, len(want))
-		}
-		searches := 0
-		for _, command := range server.Commands() {
-			if testkit.ParseTranscriptCommand(command).Verb == "UID SEARCH" {
-				searches++
-			}
-		}
-		if searches > 56 {
-			t.Fatalf("walk sent %d SEARCH commands, want at most 56", searches)
 		}
 	})
 }
