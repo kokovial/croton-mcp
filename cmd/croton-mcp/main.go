@@ -230,7 +230,13 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 				return errors.New("use --public=tailscale with a plain loopback backend and no --public-url")
 			}
 
-			funnel, err = approveFunnel(ctx, address, settings.BasePath, confirm)
+			funnel, err = approveFunnel(ctx, address, settings.BasePath, func(ctx context.Context, f tailscaleFunnel) error {
+				// Refuse a host name serveHTTP would refuse before asking the owner to publish it.
+				if settings.Tailnet.SameTabCallback != "" && !sameHostName("https://"+f.node.host, settings.Tailnet.Origin) {
+					return errSameTabHost
+				}
+				return confirm(ctx, f)
+			})
 			if err != nil {
 				return err
 			}
@@ -340,7 +346,7 @@ func serveHTTP(ctx context.Context, cfg bridge.Config, address netip.AddrPort, d
 	}
 	// The private listener recognizes the browser by the public page's cookie.
 	if settings.Tailnet.SameTabCallback != "" && !sameHostName(origin, settings.Tailnet.Origin) {
-		return errors.New("--tailnet-same-tab-callback needs the public origin and --tailnet-url on the same host name")
+		return errSameTabHost
 	}
 
 	validated, err := bridge.ValidateConfig(cfg)

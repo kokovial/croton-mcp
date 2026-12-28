@@ -312,10 +312,24 @@ func TestSameTabStartup(t *testing.T) {
 		// Approval with the comparison code works across host names.
 		requireError(t, accepted, flags...)
 	}
-	for origin, want := range map[string]string{"https://croton.tail.test:8443": accepted, "https://node.tail.test:8443": otherHost} {
-		args := append(slices.Clone(funnel.args), with(callback, private(origin)...)...)
-		if err := runCLI(t.Context(), args, io.Discard, owneroauth.Defaults(), acceptFunnel); err == nil || err.Error() != want {
-			t.Errorf("Funnel with %s: startup error = %v, want %s", origin, err, want)
+	// The owner is asked to publish only a Funnel host name that startup accepts.
+	for _, test := range []struct {
+		want  string
+		flags []string
+		asked bool
+	}{
+		{accepted, with(callback, private("https://croton.tail.test:8443")...), true},
+		{otherHost, with(callback, private("https://node.tail.test:8443")...), false},
+		{accepted, private("https://node.tail.test:8443"), true},
+	} {
+		asked := false
+		confirm := func(ctx context.Context, f tailscaleFunnel) error {
+			asked = true
+			return acceptFunnel(ctx, f)
+		}
+		err := runCLI(t.Context(), append(slices.Clone(funnel.args), test.flags...), io.Discard, owneroauth.Defaults(), confirm)
+		if err == nil || err.Error() != test.want || asked != test.asked {
+			t.Errorf("Funnel with %q: startup error = %v, asked = %t, want %s, %t", test.flags, err, asked, test.want, test.asked)
 		}
 	}
 	if slices.ContainsFunc(funnel.calls(t), func(call string) bool { return strings.HasPrefix(call, publishCallPrefix) }) {

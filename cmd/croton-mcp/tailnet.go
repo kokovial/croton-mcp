@@ -97,6 +97,8 @@ func validSameTabCallback(raw string) bool {
 	return err == nil && originHostName(host)
 }
 
+var errSameTabHost = errors.New("--tailnet-same-tab-callback needs the public origin and --tailnet-url on the same host name")
+
 // sameHostName compares two origins without their ports, as browsers do when
 // they decide where a cookie goes.
 func sameHostName(a, b string) bool {

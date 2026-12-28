@@ -374,8 +374,10 @@ The public origin and `--tailnet-url` must also have the same host name, or
 for `--tailnet-url`. The sign-in page gives your browser a cookie for that
 host name, and browsers send it to every port there but to no other name. The
 private page uses that cookie to recognize the browser that started the
-sign-in. With two host names, leave this flag out: approval with the
-comparison code works there.
+sign-in. Any other service on that host name, on any port, can receive or
+overwrite this sign-in cookie if the browser opens the same path there, so use
+this option only on a host name whose services you trust. With two host names,
+leave this flag out: approval with the comparison code works there.
 
 When the app connects, the public page shows **Review permissions** beside the
 comparison steps. If that browser is on another of your own tailnet devices,
