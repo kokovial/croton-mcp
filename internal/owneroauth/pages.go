@@ -3,7 +3,6 @@ package owneroauth
 import (
 	"html/template"
 	"net/http"
-	"slices"
 	"strconv"
 )
 
@@ -162,8 +161,8 @@ type permissionGroup struct {
 	Permissions      []NarrowScope
 }
 
-// Groups sorts the permissions of a request for choicePage and leaves out each
-// group it asks nothing of.
+// Groups sorts the permissions of a request for choicePage, which leaves out
+// each group without any.
 func (r review) Groups() []permissionGroup {
 	read := permissionGroup{Name: "Read", Kind: "read", Icon: "M3 5h18v14H3zM3 7l9 6 9-6", Required: true}
 	organize := permissionGroup{Name: "Organize", Kind: "write", Icon: "M3 5h6l2 3h10v11H3z"}
@@ -183,7 +182,7 @@ func (r review) Groups() []permissionGroup {
 		}
 		group.Permissions = append(group.Permissions, offer)
 	}
-	return slices.DeleteFunc([]permissionGroup{read, organize, send, destructive}, func(g permissionGroup) bool { return len(g.Permissions) == 0 })
+	return []permissionGroup{read, organize, send, destructive}
 }
 
 // choicePage precedes approvePage when a client asks for mail writes that need
@@ -208,7 +207,7 @@ var choicePage = page("Choose permissions", `
 		<p>Choose which permissions to allow. Nothing is granted until you approve your choice in the terminal.</p>
 		<p class="key"><span class="read">Read</span> <span class="write">Write</span> <span class="destructive">Destructive</span></p>
 		<div class="groups">
-{{range $group := .Groups}}			<details class="{{.Kind}}"{{if .Required}} open{{end}}>
+{{range $group := .Groups}}{{if .Permissions}}			<details class="{{.Kind}}"{{if .Required}} open{{end}}>
 				<summary><strong>{{.Name}}</strong> <span class="count">{{len .Permissions}} total</span> <span class="chevron"></span></summary>
 {{range .Permissions}}				{{if $group.Required}}<div class="row">{{else}}<label class="row">{{end}}
 					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{$group.Icon}}"/></svg>
@@ -216,7 +215,7 @@ var choicePage = page("Choose permissions", `
 					{{if $group.Required}}<span class="required">Required</span>{{else}}<input type="checkbox" name="{{.Scope}}"{{if not .Destructive}} checked{{end}}>{{end}}
 				{{if $group.Required}}</div>{{else}}</label>{{end}}
 {{end}}			</details>
-{{end}}		</div>
+{{end}}{{end}}		</div>
 	</div>
 	<div class="actions">
 		<button class="secondary" form="deny">Deny</button>
