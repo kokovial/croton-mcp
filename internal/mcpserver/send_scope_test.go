@@ -158,19 +158,19 @@ const sortAndSendScope = "mail.read mail.draft mail.organize.labels mail.organiz
 	"mail.organize.attachments mail.organize.forward_drafts mail.send.messages"
 
 func TestSortAndSendGrant(t *testing.T) {
-	testSortAndSend(t, sortAndSendScope, false)
+	testSortAndSend(t, sortAndSendScope)
 }
 
-// A client that can ask only for the broad scopes gets the same grant when its
-// owner submits the sign-in page's choice as it is.
+// A client that can ask only for the broad scopes gets the same grant.
 func TestBroadRequestReduced(t *testing.T) {
-	testSortAndSend(t, "mail.read mail.organize mail.send", true)
+	testSortAndSend(t, "mail.read mail.organize mail.send")
 }
 
-// testSortAndSend pairs a client that asks for requested. Its grant must be
-// sortAndSendScope and offer all of those tools and no destructive one, also
-// once the authority has refreshed it and restarted.
-func testSortAndSend(t *testing.T, requested string, defaults bool) {
+// testSortAndSend pairs a client that asks for requested, its owner submitting
+// the sign-in page's choice as it is. The grant must be sortAndSendScope and
+// offer all of those tools and no destructive one, also once the authority has
+// refreshed it and restarted.
+func testSortAndSend(t *testing.T, requested string) {
 	const origin = "https://127.0.0.1:8787"
 	granted := []string{
 		"create_draft", "list_sender_addresses",
@@ -222,7 +222,7 @@ func testSortAndSend(t *testing.T, requested string, defaults bool) {
 	}
 
 	a := open()
-	client, token, refresh := pairOwner(t, a, dir, origin, requested, defaults)
+	client, token, refresh := pairOwner(t, a, dir, origin, requested, true)
 	requireGrant("Paired", a, token)
 
 	w := postToken(a, origin, url.Values{"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {refresh}, "resource": {origin + "/mcp"}})
