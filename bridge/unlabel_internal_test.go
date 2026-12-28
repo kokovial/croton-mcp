@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -83,44 +82,13 @@ func TestExpungeUIDKeepsWholeRefusalPastDeadline(t *testing.T) {
 // Once the client itself has seen the connection end, the EXPUNGE cannot
 // reach Bridge, so the result is partial, not unknown.
 func TestExpungeAfterConnectionEnded(t *testing.T) {
-	client, server := net.Pipe()
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		_ = client.Close()
-		_ = server.Close()
-		<-done
-	})
-
-	var received []string
-	go func() {
-		defer close(done)
-		defer server.Close()
-		if _, err := server.Write([]byte("* OK [CAPABILITY IMAP4rev1 UIDPLUS] synthetic\r\n")); err != nil {
-			return
-		}
-		reader := bufio.NewReader(server)
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				return
-			}
-			tag, command, _ := strings.Cut(strings.TrimSuffix(line, "\r\n"), " ")
-			received = append(received, command)
-			if _, err := server.Write([]byte(tag + " OK done\r\n")); err != nil || command == "NOOP" {
-				return
-			}
-		}
-	}()
-
+	session, peer := startScriptedIMAP(t, "IMAP4rev1 UIDPLUS")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	session, err := newIMAPSessionOver(ctx, client, false)
-	if err != nil {
-		t.Fatalf("newIMAPSessionOver: %v", err)
-	}
 	if err := session.StoreDeleted(ctx, 7); err != nil {
 		t.Fatalf("StoreDeleted: %v", err)
 	}
+	_ = peer.server.Close()
 	select {
 	case <-session.client.Closed():
 	case <-ctx.Done():
@@ -135,8 +103,8 @@ func TestExpungeAfterConnectionEnded(t *testing.T) {
 	if result := adapter.expungeLabel(ctx, session, messageIDPayload{UID: 7}); result.UID != 7 || result.Outcome != OutcomePartial {
 		t.Fatalf("expungeLabel = %+v, want UID 7 partial", result)
 	}
-	<-done
-	if want := []string{`UID STORE 7 +FLAGS.SILENT (\Deleted)`, "NOOP"}; !slices.Equal(received, want) {
-		t.Fatalf("server received %q, want %q", received, want)
+	<-peer.done
+	if lines := peer.recorded(); len(lines) != 2 || !strings.HasSuffix(lines[0], ` UID STORE 7 +FLAGS.SILENT (\Deleted)`) || !strings.HasSuffix(lines[1], " NOOP") {
+		t.Fatalf("recorded %q, want one UID STORE and its NOOP", lines)
 	}
 }
