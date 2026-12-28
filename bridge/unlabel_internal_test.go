@@ -77,3 +77,31 @@ func TestExpungeUIDKeepsWholeRefusalPastDeadline(t *testing.T) {
 		t.Fatalf("ExpungeUID = %v, want the whole refusal", err)
 	}
 }
+
+// The server acknowledges the STORE and the NOOP confirming it, then closes.
+// Once the client itself has seen the connection end, the EXPUNGE cannot
+// reach Bridge, so the result is partial, not unknown.
+func TestExpungeAfterConnectionEnded(t *testing.T) {
+	session, peer := startScriptedIMAP(t, "IMAP4rev1 UIDPLUS")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := session.StoreDeleted(ctx, 7); err != nil {
+		t.Fatalf("StoreDeleted: %v", err)
+	}
+	_ = peer.server.Close()
+	select {
+	case <-session.client.Closed():
+	case <-ctx.Done():
+		t.Fatal("the client did not see the connection end")
+	}
+
+	// Partial alone would also cover a refused EXPUNGE.
+	if err := session.ExpungeUID(ctx, 7); !errors.Is(err, errNotSent) {
+		t.Fatalf("ExpungeUID = %v, want errNotSent", err)
+	}
+	// The code is left out: a closed net.Pipe fails unlike a closed socket.
+	adapter := &Adapter{config: ValidatedConfig{IMAP: IMAPConfig{CommandTimeoutMs: 3000}}}
+	if result := adapter.expungeLabel(ctx, session, messageIDPayload{UID: 7}); result.UID != 7 || result.Outcome != OutcomePartial {
+		t.Fatalf("expungeLabel = %+v, want UID 7 partial", result)
+	}
+}
