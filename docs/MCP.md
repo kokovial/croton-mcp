@@ -130,7 +130,7 @@ IDs the client already holds. The terminal approval says that the scope covers
 creating drafts and listing sender addresses. A refresh keeps or narrows such a
 grant and never adds `mail.organize`; an existing grant gains `mail.draft` only
 by pairing again with that scope. The
-[narrower organize scopes](#narrower-organize-scopes) follow the same rules,
+[narrower scopes](#narrower-scopes) of `mail.organize` and `mail.send` follow the same rules,
 but only terminal approval grants them.
 
 `mail.organize` grants `mark_read`, `mark_unread`, `star_mail`,
@@ -258,19 +258,20 @@ reply was lost. Croton reports that UID as unknown and never replays it.
 The switch changes availability, not authorization: a bearer still needs
 `mail.organize` or `mail.send` for the writer's group, `mail.draft` for
 `create_draft` and `list_sender_addresses`, or the
-[narrower organize scope](#narrower-organize-scopes) that names the writer,
+[narrower scope](#narrower-scopes) that names the writer,
 and no existing grant gains a scope. Restarting the listener with `"writes": {"enabled": false}`
 removes every HTTP writer, and restarting it with `writes.enabled` omitted
 removes `archive_mail` and `trash_mail`, including for previously issued
 tokens, which keep their scopes. Removing `forward.smtpPort` removes
-`mail.send` and its writers the same way, and removing
+`mail.send`, its narrower scopes and its writers the same way, and removing
 `attachments.exportDir` removes `save_attachment`. The same setting controls
 stdio writes.
 
-### Narrower organize scopes
+### Narrower scopes
 
 In builds after `v0.1.0-beta.12`, a client may request part of `mail.organize`
-by name while writes are on, instead of all of it:
+or `mail.send` by name while the listener offers that scope, instead of all of
+it:
 
 | Group | Scope | Tools |
 | --- | --- | --- |
@@ -282,24 +283,28 @@ by name while writes are on, instead of all of it:
 | Destructive | `mail.organize.trash` | `trash_mail`, `mark_spam` |
 | Destructive | `mail.organize.delete_folders` | `delete_mailbox` |
 | Destructive | `mail.organize.replace_drafts` | `edit_draft`, `discard_draft` |
+| Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft` |
+| Destructive | `mail.send.unsubscribe` | `unsubscribe` |
 
 The groups are headings, not scopes. Each scope grants its tools and nothing
 else: no reads, so request `mail.read` as well for a client that must find the
-mail it changes, and no `create_draft`, which stays with `mail.draft` and
+mail it changes or answers, and no `create_draft`, which stays with `mail.draft` and
 `mail.organize`. Scopes combine, as in
 `mail.read mail.organize.labels mail.organize.move`. The settings that add
 `archive_mail`, `trash_mail`, `save_attachment` and `list_sender_addresses` to
-`mail.organize` apply to these scopes too. Any other writer called by name
+`mail.organize` apply to its narrower scopes too, and sends keep the quota,
+checks and no-resend rule they have under `mail.send`. Any other writer called by name
 returns `access_denied` before Bridge is contacted.
 
-No list or challenge names these scopes, and with writes off a request for one
-returns `invalid_scope`. Only terminal approval grants them, and it prints
-what each requested scope allows, as it does for `mail.organize` with every
-destructive action that includes. A refresh keeps or narrows the grant. No
-existing grant is converted: a `mail.organize` grant keeps every tool, and its
-refresh cannot ask for a narrower scope, so narrowing a client takes a new
+No list or challenge names these scopes. With writes off a request for one
+returns `invalid_scope`, as does a request for a `mail.send` one without
+`forward.smtpPort`. Only terminal approval grants them, and it prints
+what each requested scope allows, as it does for `mail.organize` and
+`mail.send` with every destructive action those include. A refresh keeps or narrows the grant. No
+existing grant is converted: a `mail.organize` or `mail.send` grant keeps every
+tool, and its refresh cannot ask for a narrower scope, so narrowing a client takes a new
 pairing (see
-[INSTALL.md](INSTALL.md#limit-an-http-client-to-part-of-mailorganize)).
+[INSTALL.md](INSTALL.md#limit-an-http-client-to-part-of-mailorganize-or-mailsend)).
 
 ### Remote `send_forward`
 
@@ -970,7 +975,8 @@ outcomes, see [Send one approved forward through local Bridge](INSTALL.md#send-o
 
 `send_mail` sends one new message, plain text with, by default, an HTML
 alternative of the same text, in a single call over stdio or HTTP. It needs writes on,
-`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, or
+`mail.send.messages` in the HTTP grant, and Bridge SMTP settings: `forward.smtpPort`,
 `forward.stateDir` and the optional SMTP TLS fields, as for remote
 `send_forward`. `forward.stateDir` must be an absolute path, initialized
 with `init-forward-state`. `forward.enabled` does not grant `send_mail`.
@@ -981,8 +987,8 @@ Stdio lists `send_mail` only when these settings are valid. With
 Otherwise the catalog omits `send_mail` and a call by name is refused
 before Bridge: stdio returns an unknown tool error and HTTP
 returns `access_denied`. When a restart removes the SMTP settings or turns
-writes off, the listener neither advertises nor honours `mail.send`, so an
-existing grant loses it: a bearer left with no scope is refused with HTTP
+writes off, the listener neither advertises nor honours `mail.send` or its
+narrower scopes, so an existing grant loses them: a bearer left with no scope is refused with HTTP
 `401` before MCP dispatch, and one that keeps another scope, such as
 `mail.read`, gets `access_denied` when it calls `send_mail`.
 
@@ -1091,12 +1097,12 @@ limits apply to every tool that submits mail: `send_mail`,
 `send_mail_with_attachments` sends one new message with the caller's text,
 by default with an HTML alternative, and one to ten attachments already in
 this mailbox, in a single call over stdio or HTTP. It needs writes on,
-`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
-the Bridge SMTP settings that [`send_mail`](#send_mail) needs. Otherwise the catalog omits it and a call by
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, or
+`mail.send.messages` in the HTTP grant, and the Bridge SMTP settings that [`send_mail`](#send_mail) needs. Otherwise the catalog omits it and a call by
 name is refused before Bridge: stdio returns an unknown tool error and HTTP
 returns `access_denied`. When a restart removes the SMTP settings or turns
-writes off, the listener neither advertises nor honours `mail.send`, so an
-existing grant loses it: a bearer left with no scope is refused with HTTP
+writes off, the listener neither advertises nor honours `mail.send` or its
+narrower scopes, so an existing grant loses them: a bearer left with no scope is refused with HTTP
 `401` before MCP dispatch, and one that keeps another scope, such as
 `mail.read`, gets `access_denied` when it calls the writer.
 
@@ -1207,8 +1213,8 @@ yourself.
 `reply_mail` sends one reply to one selected message, with the caller's
 text and, by default, an HTML alternative of the same text, in a single
 call over stdio or HTTP. It needs writes on, `mail.send` granted by the
-stdio `writes.groups` list or the HTTP grant, and the Bridge SMTP settings
-that [`send_mail`](#send_mail) needs. It is listed, omitted and refused by
+stdio `writes.groups` list or the HTTP grant, or `mail.send.messages` in the HTTP grant,
+and the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed, omitted and refused by
 name under the same rules as `send_mail`.
 
 | Argument | Rule |
@@ -1274,8 +1280,8 @@ composed messages and forwards count together.
 `reply_mail_with_attachments` sends one reply to one selected message with
 the caller's text, by default with an HTML alternative, and one to ten
 attachments already in this mailbox, in a single call over stdio or HTTP. It needs writes on,
-`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
-the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed, omitted, refused by name and withdrawn on restart under the rules of
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, or
+`mail.send.messages` in the HTTP grant, and the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed, omitted, refused by name and withdrawn on restart under the rules of
 [`send_mail_with_attachments`](#send_mail_with_attachments). `reply_mail`
 itself takes no attachment.
 
@@ -1351,7 +1357,7 @@ yourself.
 `forward_with_attachments` forwards one message inline as plain text with one
 to ten of that message's own attachments, in a single call over stdio or
 HTTP. It needs writes on, `mail.send` granted by the stdio `writes.groups`
-list or the HTTP grant, and the Bridge SMTP settings that
+list or the HTTP grant, or `mail.send.messages` in the HTTP grant, and the Bridge SMTP settings that
 [`send_mail`](#send_mail) needs; stdio does not need `forward.enabled`. It is
 listed,
 omitted, refused by name and withdrawn on restart under the rules of
@@ -1453,8 +1459,8 @@ none, and after `unknown` Croton never resends; check Sent yourself.
 `reply_all_mail` sends one reply to everyone on one selected message, with
 the caller's text, by default with an HTML alternative, and, optionally, one to ten attachments already in
 this mailbox, in a single call over stdio or HTTP. It needs writes on,
-`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, and
-the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed,
+`mail.send` granted by the stdio `writes.groups` list or the HTTP grant, or
+`mail.send.messages` in the HTTP grant, and the Bridge SMTP settings that [`send_mail`](#send_mail) needs. It is listed,
 omitted and refused by name under the same rules as `send_mail`.
 
 | Argument | Rule |
@@ -1569,7 +1575,7 @@ names before the call, as for `reply_mail_with_attachments`.
 
 `send_draft` sends one selected plain-text draft, with or without files, in
 a single call over stdio or HTTP. It needs writes on, `mail.send` granted by the stdio
-`writes.groups` list or the HTTP grant, and the Bridge SMTP settings that
+`writes.groups` list or the HTTP grant, or `mail.send.messages` in the HTTP grant, and the Bridge SMTP settings that
 [`send_mail`](#send_mail) needs. It is listed, omitted and refused by name
 under the same rules as `send_mail`; `mail.organize`, which saves drafts,
 does not grant it.
@@ -1771,7 +1777,7 @@ and one approved sender for the login that the credential helper prints:
    each with an opaque `partId`, the `filename`, `contentType`
    `application/octet-stream`, the `decodedSize` and the `sha256` of the
    stored bytes.
-4. A client with `mail.send` calls `send_draft`. This is a separate write
+4. A client with `mail.send` or `mail.send.messages` calls `send_draft`. This is a separate write
    that the client must ask the owner to approve, showing every argument:
 
    ```json
@@ -1828,11 +1834,12 @@ could send the draft twice; Croton never resends.
 `unsubscribe` leaves the mailing list of one selected message in a single
 call over stdio or HTTP, by the method the message itself advertises. It
 needs writes on and `mail.send` granted by the stdio `writes.groups` list
-or the HTTP grant; `mail.organize` does not grant it. On both transports
+or the HTTP grant, or `mail.send.unsubscribe` in the HTTP grant;
+`mail.organize` does not grant it. On both transports
 it is listed, omitted and refused by name under the same rules as
 [`send_mail`](#send_mail): over stdio it also needs valid
 `forward.smtpPort` and `forward.stateDir`, even for one-click, and over
-HTTP `mail.send` is offered only with SMTP settings. Where those rules
+HTTP both scopes exist only with SMTP settings. Where those rules
 omit it, the catalog omits `unsubscribe` and a call by name is refused
 before Bridge and sends nothing: stdio returns an unknown tool error, and
 HTTP returns `access_denied` when the bearer keeps another scope. A bearer
@@ -2972,7 +2979,7 @@ address or token.
 
 Over HTTP the bearer is checked at dispatch and again once the quota check
 ends, before the result is released: a grant revoked meanwhile returns
-`access_denied`, one that lost `mail.send` gets `sendDraft: false` and no
+`access_denied`, one that lost `mail.send` or `mail.send.messages` gets `sendDraft: false` and no
 `sendQuota`, and one left with neither `mail.organize` nor `mail.draft` gets
 `createDraft: false` and no routes. Either scope reports the same routes.
 

@@ -323,9 +323,9 @@ the queue, and restarting `serve` drops it with any approval. A request
 approved in a terminal window is recorded at approval, as with
 `croton-mcp approve`.
 Opening the page approves nothing. A request for `mail.organize`, one of its
-[narrower scopes](#limit-an-http-client-to-part-of-mailorganize),
-`mail.send` or `mail.draft` needs a terminal window and terminal approval even when remote writes are
-enabled, except as the next paragraph allows.
+[narrower scopes](#limit-an-http-client-to-part-of-mailorganize-or-mailsend),
+`mail.send`, one of its narrower scopes or `mail.draft` needs a terminal window
+and terminal approval even when remote writes are enabled, except as the next paragraph allows.
 
 **Optionally approve draft access from that page too.** To let one client
 [save drafts](#7-mail-writes) without a terminal, add
@@ -341,8 +341,8 @@ and create drafts and cannot send, move or delete mail, and the button reads
 `list_sender_addresses` when `writes.exposeDraftSenders` is true. Each new
 connection needs its own approval. A request for `mail.draft` alone or with any
 other scope, or from a client with another or a second redirect, still needs
-the terminal, and so does every request for `mail.organize`, one of its
-narrower scopes or `mail.send`.
+the terminal, and so does every request for `mail.organize`, `mail.send`
+or one of their narrower scopes.
 `serve` takes one callback and refuses to start if any value given is not one
 HTTPS redirect URL or another tailnet flag is missing.
 
@@ -499,11 +499,12 @@ reads. A non-boolean `enabled`, including null, stops startup. Each process
 reads the setting only at startup, so restart every stdio session and the HTTP
 listener after changing it.
 
-### Limit an HTTP client to part of `mail.organize`
+### Limit an HTTP client to part of `mail.organize` or `mail.send`
 
 `mail.organize` lets a client trash mail, delete folders and discard drafts as
-well as sort mail. To grant less, configure the client to request one or more
-of these scopes by name instead, usually with `mail.read`:
+well as sort mail, and `mail.send` lets it leave mailing lists as well as send
+mail. To grant less, configure the client to request one or more of these
+scopes by name instead, usually with `mail.read`:
 
 | Group | Scope | The client can |
 | --- | --- | --- |
@@ -515,24 +516,27 @@ of these scopes by name instead, usually with `mail.read`:
 | Destructive | `mail.organize.trash` | move any mail, drafts included, to Trash and report it as spam |
 | Destructive | `mail.organize.delete_folders` | delete empty folders, and delete labels, which removes them from every message |
 | Destructive | `mail.organize.replace_drafts` | replace or discard a draft, which moves the original to Trash |
+| Send | `mail.send.messages` | send, reply and forward as you, including attachments and saved drafts |
+| Destructive | `mail.send.unsubscribe` | leave mailing lists for you, by a web request or an email, which Croton cannot undo |
 
-The groups only sort this table; they are not scopes. [MCP.md](MCP.md#narrower-organize-scopes)
+The groups only sort this table; they are not scopes. [MCP.md](MCP.md#narrower-scopes)
 lists the tools of each scope. For example, a client that sorts mail but
 cannot trash it requests exactly
 `mail.read mail.organize.labels mail.organize.move`. Add `mail.draft` for new
-drafts. This needs a build after `v0.1.0-beta.12`.
+drafts, and `mail.send.messages` to send as well. The two `mail.send` scopes
+exist only while `mail.send` does, with `forward.smtpPort` set. This needs a
+build after `v0.1.0-beta.12`.
 
 Pair the client in a terminal window and approve it with `croton-mcp approve`,
 which prints one sentence for each of these scopes it asked for. A request for
-`mail.organize` itself prints everything it covers and names the destructive
-actions. The
-private approval page never takes either. Croton grants what the client asked
-for or nothing, so if the sentences allow too much, do not approve: change
-what the client requests.
+`mail.organize` or `mail.send` itself prints everything it covers and names the
+destructive actions. The private approval page never takes any of them.
+Croton grants what the client asked for or nothing, so if the sentences allow
+too much, do not approve: change what the client requests.
 
 Croton never advertises these scopes, so a client that requests the advertised
-ones asks for all of `mail.organize`. An existing grant never changes: to
-narrow a client, unpair it, then pair it again. The settings for Archive and
+ones asks for all of `mail.organize` and `mail.send`. An existing
+grant never changes: to narrow a client, unpair it, then pair it again. The settings for Archive and
 Trash, exports and sender addresses still decide which tools exist. The scopes
 are for HTTP only; `writes.groups` does not take them. A build from
 before these scopes ignores them, so after a rollback such a client keeps only
@@ -589,8 +593,9 @@ prompt-injected client could mark, move, archive or trash mail.
 `send_mail`, `send_mail_with_attachments`, `reply_mail`,
 `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`,
 `send_draft`, `unsubscribe` and remote `send_forward` need writes on,
-`mail.send` from the stdio `writes.groups` list or the HTTP grant, and Bridge
-SMTP settings in a `forward` object of the same configuration:
+`mail.send` from the stdio `writes.groups` list or the HTTP grant, or in the
+HTTP grant the [narrower scope](#limit-an-http-client-to-part-of-mailorganize-or-mailsend)
+that names the tool, and Bridge SMTP settings in a `forward` object of the same configuration:
 
 ```json
 "forward": {
@@ -1108,7 +1113,7 @@ when you stopped all sessions. Then resume sending with that directory.
 
 A paired HTTP client can forward one message per call with `send_forward`
 (see [MCP.md](MCP.md#remote-send_forward)). It needs writes on, a terminal
-approval that includes `mail.send`, and valid SMTP settings in the
+approval that includes `mail.send` or `mail.send.messages`, and valid SMTP settings in the
 listener's configuration. Leave `forward.enabled` false there: it controls
 only stdio, and the listener refuses it. With writes on, naming `smtpPort`
 makes the listener validate every SMTP setting at startup. A preview-only

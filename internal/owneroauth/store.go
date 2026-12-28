@@ -30,9 +30,9 @@ var (
 )
 
 type Settings struct {
-	RemoteWrites       bool   // owner config permits grants of mail.organize and NarrowScopes
+	RemoteWrites       bool   // owner config permits grants of mail.organize and its NarrowScopes
 	ExplicitWrites     bool   // owner config explicitly enabled writes, also making archive_mail and trash_mail available
-	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.send
+	RemoteForward      bool   // with RemoteWrites, owner config names Bridge SMTP for mail.send and its NarrowScopes
 	BasePath           string // validated serve prefix, empty at the host root
 	BehindHTTPSProxy   bool   // owner configured an HTTPS origin for the loopback listener
 	PairingWindow      time.Duration
@@ -163,33 +163,38 @@ const (
 // without the rest of mail.organize.
 const ScopeDraft = "mail.draft"
 
-// NarrowScopes lists each scope that grants only part of mail.organize, the
-// tools it grants and what the terminal approval says its client can do. A
-// client must ask for one by name: no metadata document or challenge
+// NarrowScopes lists each scope that grants only part of a mail group, that
+// group, the tools it grants and what the terminal approval says its client can
+// do. A client must ask for one by name: no metadata document or challenge
 // advertises it, and it brings no read access, which apply_cleanup also needs.
 var NarrowScopes = []struct {
+	Group  string
 	Scope  string
 	Tools  []string
 	Allows string
 }{
-	{ScopeDraft, []string{"create_draft", "list_sender_addresses"},
+	{ScopeOrganize, ScopeDraft, []string{"create_draft", "list_sender_addresses"},
 		"create drafts and list your sender addresses"},
-	{"mail.organize.labels", []string{"mark_read", "mark_unread", "star_mail", "unstar_mail", "apply_label", "remove_label", "apply_cleanup"},
+	{ScopeOrganize, "mail.organize.labels", []string{"mark_read", "mark_unread", "star_mail", "unstar_mail", "apply_label", "remove_label", "apply_cleanup"},
 		"mark, star and label mail, including marking and starring many messages at once"},
-	{"mail.organize.move", []string{"move_mail", "archive_mail", "restore_from_trash", "unmark_spam"},
+	{ScopeOrganize, "mail.organize.move", []string{"move_mail", "archive_mail", "restore_from_trash", "unmark_spam"},
 		"move and archive mail, and take it out of Trash or Spam"},
-	{"mail.organize.folders", []string{"create_mailbox", "rename_mailbox"},
+	{ScopeOrganize, "mail.organize.folders", []string{"create_mailbox", "rename_mailbox"},
 		"create and rename folders and labels, but not delete them"},
-	{"mail.organize.attachments", []string{"save_attachment"},
+	{ScopeOrganize, "mail.organize.attachments", []string{"save_attachment"},
 		"save attachments as files on the Croton host"},
-	{"mail.organize.forward_drafts", []string{"create_forward_draft", "list_sender_addresses"},
+	{ScopeOrganize, "mail.organize.forward_drafts", []string{"create_forward_draft", "list_sender_addresses"},
 		"save a forward, with its attachments, as a draft and list your sender addresses"},
-	{"mail.organize.trash", []string{"trash_mail", "mark_spam"},
+	{ScopeOrganize, "mail.organize.trash", []string{"trash_mail", "mark_spam"},
 		"move any mail, drafts included, to Trash and report it as spam"},
-	{"mail.organize.delete_folders", []string{"delete_mailbox"},
+	{ScopeOrganize, "mail.organize.delete_folders", []string{"delete_mailbox"},
 		"delete empty folders, and delete labels, which removes them from every message"},
-	{"mail.organize.replace_drafts", []string{"edit_draft", "discard_draft"},
+	{ScopeOrganize, "mail.organize.replace_drafts", []string{"edit_draft", "discard_draft"},
 		"replace or discard a draft, which moves the original to Trash"},
+	{ScopeSend, "mail.send.messages", []string{"send_mail", "send_mail_with_attachments", "reply_mail", "reply_mail_with_attachments", "reply_all_mail", "send_forward", "forward_with_attachments", "send_draft"},
+		"send, reply and forward as you, including attachments and saved drafts"},
+	{ScopeSend, "mail.send.unsubscribe", []string{"unsubscribe"},
+		"leave mailing lists for you, by a web request or an email, which Croton cannot undo"},
 }
 
 // ScopeUpload lets a native client paired from the private listener stage
@@ -214,7 +219,7 @@ func (a *Authority) uploadAccess(now, until time.Time) time.Time {
 }
 
 // SetWrites applies the owner's writes.enabled. Omitted or true permits
-// mail.organize and NarrowScopes. Remote Archive and Trash are default-off:
+// mail.organize and its NarrowScopes. Remote Archive and Trash are default-off:
 // only an explicit true makes them available.
 func (s *Settings) SetWrites(writes bridge.WritesConfig) {
 	s.RemoteWrites = writes.On()
@@ -245,11 +250,11 @@ func (s Settings) Scopes() oauth2.Arguments {
 }
 
 // requestable lists every scope a mail client may ask for: the advertised ones
-// and, with writes on, NarrowScopes.
+// and the NarrowScopes of each advertised group.
 func (s Settings) requestable() oauth2.Arguments {
 	scopes := s.Scopes()
-	if s.RemoteWrites {
-		for _, narrow := range NarrowScopes {
+	for _, narrow := range NarrowScopes {
+		if scopes.Has(narrow.Group) {
 			scopes = append(scopes, narrow.Scope)
 		}
 	}

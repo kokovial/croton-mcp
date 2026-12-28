@@ -66,7 +66,7 @@ func TestOrganizeScopes(t *testing.T) {
 			adapter := listingAdapter(t, f, expose, aliasSender)
 			for _, dir := range []string{exportDir, ""} {
 				for _, writes := range []bridge.WritesConfig{{Enabled: new(true)}, {}, {Enabled: new(false)}} {
-					// No narrower scope needs SMTP, so nothing is absent without it.
+					// No narrower organize scope needs SMTP, so nothing is absent without it.
 					for _, forward := range []*bridge.ForwardConfig{&smtp, nil} {
 						settings := owneroauth.Settings{RemoteForward: forward != nil}
 						settings.SetWrites(writes)
@@ -245,15 +245,20 @@ func TestOrganizeScopes(t *testing.T) {
 	t.Run("Complete", func(t *testing.T) {
 		want := maps.Clone(narrowTools)
 		want[owneroauth.ScopeDraft] = []string{"create_draft", "list_sender_addresses"}
-		if len(owneroauth.NarrowScopes) != len(want) {
-			t.Fatalf("%d narrow scopes, want %d", len(owneroauth.NarrowScopes), len(want))
-		}
+		scopes := 0
 		var covered []string
 		for _, narrow := range owneroauth.NarrowScopes {
+			if narrow.Group != owneroauth.ScopeOrganize {
+				continue
+			}
+			scopes++
 			if !slices.Equal(slices.Sorted(slices.Values(narrow.Tools)), slices.Sorted(slices.Values(want[narrow.Scope]))) {
 				t.Fatalf("%s grants %v, want %v", narrow.Scope, narrow.Tools, want[narrow.Scope])
 			}
 			covered = append(covered, narrow.Tools...)
+		}
+		if scopes != len(want) {
+			t.Fatalf("%d narrow scopes, want %d", scopes, len(want))
 		}
 		slices.Sort(covered)
 		covered = slices.Compact(covered)

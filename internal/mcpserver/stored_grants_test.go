@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -71,6 +72,24 @@ func (stored storedGrants) open(t *testing.T) string {
 	return dir
 }
 
+// authorityEndpoint serves adapter at origin with a's real bearer checks and
+// write dispatch. Grants name origin, so its host reaches this listener.
+func authorityEndpoint(t *testing.T, a *owneroauth.Authority, origin string, settings owneroauth.Settings, adapter *bridge.Adapter, smtp bridge.ForwardConfig, exportDir string) *httptest.Server {
+	t.Helper()
+	handler, err := NewHTTP(origin, settings, false, adapter, a.DispatchWrite, &smtp, exportDir, nil, nil, 10*time.Second, bridge.Bounds{}, a.Access, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	server.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	server.URL = "http://" + strings.TrimPrefix(origin, "https://")
+	return server
+}
+
 // Grants an earlier build stored keep their scopes and tools across an
 // upgrade, a refresh and a restart, and none gains a narrower scope.
 func TestStoredGrantsUnchanged(t *testing.T) {
@@ -103,30 +122,15 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 	exportDir, dir := newExportDir(t), stored.open(t)
 
 	var a *owneroauth.Authority
-	serve := func(t *testing.T, adapter *bridge.Adapter, exportDir string) *httptest.Server {
-		t.Helper()
-		smtp := newSMTPPeer(t, "", "").config
-		handler, err := NewHTTP(origin, settings, false, adapter, a.DispatchWrite, &smtp, exportDir, nil, nil, 10*time.Second, bridge.Bounds{}, a.Access, a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The stored records name origin, so its host reaches this listener.
-		server := httptest.NewServer(handler)
-		t.Cleanup(server.Close)
-		address := server.Listener.Addr().String()
-		server.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		}
-		server.URL = "http://" + strings.TrimPrefix(origin, "https://")
-		return server
-	}
+	narrower := slices.Collect(maps.Keys(narrowTools))
+	narrower = slices.AppendSeq(narrower, maps.Keys(narrowSendTools))
 	var server *httptest.Server
 	start := func() {
 		t.Helper()
 		if a, err = owneroauth.Open(dir, origin, settings); err != nil {
 			t.Fatal(err)
 		}
-		server = serve(t, adapter, exportDir)
+		server = authorityEndpoint(t, a, origin, settings, adapter, newSMTPPeer(t, "", "").config, exportDir)
 	}
 	start()
 	t.Cleanup(func() { _ = a.Close() })
@@ -151,7 +155,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 				t.Fatalf("a %q bearer dispatches wrongly under %s", scope, group)
 			}
 		}
-		for narrow := range narrowTools {
+		for _, narrow := range narrower {
 			if a.DispatchWrite(narrow, token, func() {}) {
 				t.Fatalf("a %q bearer dispatched under %s", scope, narrow)
 			}
@@ -168,7 +172,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 	// is refused.
 	issue := func(form url.Values, scope string) (access, refresh string) {
 		t.Helper()
-		for narrow := range narrowTools {
+		for _, narrow := range narrower {
 			for _, wider := range []string{narrow, scope + " " + narrow} {
 				form.Set("scope", wider)
 				if w := exchange(form); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
@@ -216,7 +220,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 					t.Parallel()
 					writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
 						t.Helper()
-						return seenClient(t, serve(t, adapter, exportDir), c.Access, "2026-07-28")
+						return seenClient(t, authorityEndpoint(t, a, origin, settings, adapter, newSMTPPeer(t, "", "").config, exportDir), c.Access, "2026-07-28")
 					})
 				})
 			}

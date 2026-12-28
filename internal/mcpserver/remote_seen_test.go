@@ -374,9 +374,9 @@ func ownerStateDir(t *testing.T) string {
 }
 
 // pairOwner pairs one client for scope through a's endpoints and terminal
-// owner approval, as the owner and an MCP client would, and returns its
-// access token.
-func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string) string {
+// owner approval, as the owner and an MCP client would, and returns its ID,
+// access token and refresh token. Only an https origin issues a refresh token.
+func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string) (client, access, refresh string) {
 	t.Helper()
 	const redirect, verifier = "http://127.0.0.1/callback", "synthetic.test-verifier-0123456789abcdef0123456789abcdef"
 	stop, err := a.ListenOwner(t.Context())
@@ -414,7 +414,11 @@ func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string)
 	if err := owneroauth.Terminal(t.Context(), dir, "pair", &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	client := field(serve("POST", "/register", "application/json", `{"redirect_uris":["`+redirect+`"],"token_endpoint_auth_method":"none"}`, nil, http.StatusCreated), `"client_id":"([^"]+)"`)
+	grants := `"authorization_code"`
+	if strings.HasPrefix(origin, "https:") {
+		grants += `,"refresh_token"`
+	}
+	client = field(serve("POST", "/register", "application/json", `{"redirect_uris":["`+redirect+`"],"token_endpoint_auth_method":"none","grant_types":[`+grants+`]}`, nil, http.StatusCreated), `"client_id":"([^"]+)"`)
 	query := url.Values{
 		"client_id": {client}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {scope},
 		"code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"}, "resource": {origin + "/mcp"},
@@ -439,7 +443,11 @@ func pairOwner(t *testing.T, a *owneroauth.Authority, dir, origin, scope string)
 		"grant_type": {"authorization_code"}, "code": {callback.Query().Get("code")}, "client_id": {client},
 		"redirect_uri": {redirect}, "resource": {origin + "/mcp"}, "code_verifier": {verifier},
 	}
-	return field(serve("POST", "/token", form, exchange.Encode(), nil, http.StatusOK), `"access_token":"([^"]+)"`)
+	issued := serve("POST", "/token", form, exchange.Encode(), nil, http.StatusOK)
+	if strings.HasPrefix(origin, "https:") {
+		refresh = field(issued, `"refresh_token":"([^"]+)"`)
+	}
+	return client, field(issued, `"access_token":"([^"]+)"`), refresh
 }
 
 func TestGroupedMailPolicy(t *testing.T) {
@@ -616,7 +624,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 		}
 
 		a := listen("")
-		token := pairOwner(t, a, state, origin, "mail.read mail.organize")
+		_, token, _ := pairOwner(t, a, state, origin, "mail.read mail.organize")
 		requireRefused(t, seenClient(t, s, token, "2026-07-28"), saveAttachmentTool)
 		if err := a.Close(); err != nil {
 			t.Fatal(err)
