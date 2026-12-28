@@ -665,13 +665,15 @@ Bridge command.
 
 Results are in strictly descending UID order, not date order. A search walks
 at most 8 windows, newest first, and keeps at most 100 matches from each.
-Each window is as wide as keeps 1024 bytes of the SEARCH response cap free
-even when every UID in it matches: 765 UIDs when its highest UID has three
-digits, 612 at four, 278 at ten. A mailbox that `EXAMINE` reports as holding
-no messages is not searched: the result is empty, with no `nextCursor`. A raw
-SEARCH response is capped at 4096 bytes; an oversize response or a zero,
-out-of-window or repeated UID fails the whole call. `truncated` is set when
-matches were dropped or an older UID range was not examined.
+A raw SEARCH response is capped at 65536 bytes, or at 4096 with `text`, since
+Bridge scans every body in a window for it. Each window is as wide as keeps
+1024 bytes of that cap free even when every UID in it matches: every UID down
+to 1 when its highest UID has at most four digits, 10750 UIDs at five, 5863 at
+ten; with `text`, 765 at three, 612 at four, 278 at ten. An oversize response
+or a zero, out-of-window or repeated UID fails the whole call. A mailbox that
+`EXAMINE` reports as holding no messages is not searched: the result is empty,
+with no `nextCursor`. `truncated` is set when matches were dropped or an older
+UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
@@ -820,11 +822,13 @@ command. So does an empty `cursors` list, or an entry that is not exactly
 mailbox, or holds a cursor that is forged or was issued for another mailbox
 or other filters.
 
-It searches the mailboxes one after another, never concurrently, each
-exactly as one `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows
-and the metadata and structure `UID FETCH`es. It never reads a body or sets
-`\Seen`, never examines a mailbox it was not given, and holds at most one
-Bridge session, and over a public listener one active read, at a time.
+It searches the mailboxes one after another, never concurrently, each as one
+`search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows and the metadata
+and structure `UID FETCH`es. With or without `text`, its SEARCH response cap
+and window widths are those `search_mail` has with `text`. It never reads a
+body or sets `\Seen`, never examines a mailbox it was not given, and holds at
+most one Bridge session, and over a public listener one active read, at a
+time.
 
 The result is `{"folders": [...], "incomplete"}`; `incomplete` is always
 present and is true when any row is not `searched`. `folders` holds one row

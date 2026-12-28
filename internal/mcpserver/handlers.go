@@ -789,7 +789,7 @@ func (members *threadMembers) appendSiblings(ctx context.Context, deps Options, 
 		return ""
 	}
 
-	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{Mailbox: target.Mailbox, Subject: subject, SameLoginAs: target.ID})
+	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{Mailbox: target.Mailbox, Subject: subject, SameLoginAs: target.ID, NarrowWindows: true})
 	if err != nil {
 		return mapAdapterError(err)
 	}
@@ -1182,10 +1182,11 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 	}
 
 	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{
-		Mailbox: input.Mailbox,
-		Since:   now.Add(-time.Duration(sinceHours) * time.Hour),
-		Before:  upperDate,
-		Unread:  unreadOnly,
+		Mailbox:       input.Mailbox,
+		Since:         now.Add(-time.Duration(sinceHours) * time.Hour),
+		Before:        upperDate,
+		Unread:        unreadOnly,
+		NarrowWindows: true,
 	})
 	if err != nil {
 		return nil, mapAdapterError(err)

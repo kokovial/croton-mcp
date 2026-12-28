@@ -781,7 +781,7 @@ func TestSearchMailCursorPages(t *testing.T) {
 	}
 
 	// A lone match fills a page of limit 1, which leaves the older window
-	// unexamined; its cursor ends the search with an empty page.
+	// of a body-text search unexamined; its cursor ends the search with an empty page.
 	seenFlags := make([]bool, 700)
 	for index := range 699 {
 		seenFlags[index] = true
@@ -789,13 +789,48 @@ func TestSearchMailCursorPages(t *testing.T) {
 	_, adapter = startIntegrationAdapter(t, testkit.Options{Messages: slices.Repeat(messages[:100], 7), Seen: seenFlags})
 	session = connectTestClient(t, Options{Mail: adapter})
 	var lone, after wireSearch
-	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "unreadOnly": true, "limit": 1}, &lone)
+	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "text": "Synthetic page body", "unreadOnly": true, "limit": 1}, &lone)
 	if len(lone.Results) != 1 || lone.Results[0].UID != 800 || !lone.Truncated || lone.NextCursor == "" {
 		t.Fatalf("lone match = %d results, truncated %v, cursor %q", len(lone.Results), lone.Truncated, lone.NextCursor)
 	}
-	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "unreadOnly": true, "limit": 1, "cursor": lone.NextCursor}, &after)
+	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "text": "Synthetic page body", "unreadOnly": true, "limit": 1, "cursor": lone.NextCursor}, &after)
 	if len(after.Results) != 0 || after.Truncated || after.NextCursor != "" {
 		t.Fatalf("page after lone match = %d results, truncated %v, cursor %q; want an empty last page", len(after.Results), after.Truncated, after.NextCursor)
+	}
+}
+
+// TestAdapterRejectsWideSearchReply answers every window SEARCH with one
+// reply above 4096 bytes, which only search_mail accepts, and only without
+// body text.
+func TestAdapterRejectsWideSearchReply(t *testing.T) {
+	t.Parallel()
+
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Scenario: testkit.Scenario{
+		SearchResponse:         "* OK " + strings.Repeat("X", 4<<10) + "\r\n* SEARCH 101",
+		ExactUIDSearchResponse: "* SEARCH 101",
+	}})
+	session := connectTestClient(t, Options{Mail: adapter})
+
+	var search wireSearch
+	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &search)
+	if len(search.Results) != 1 {
+		t.Fatalf("search_mail returned %d results, want 1", len(search.Results))
+	}
+	if folders := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX"}}); folderStatuses(folders) != errBoundsExceeded {
+		t.Fatalf("search_folders statuses = %s, want bounds_exceeded", folderStatuses(folders))
+	}
+
+	for tool, arguments := range map[string]map[string]any{
+		"get_thread":               {"messageId": search.Results[0].ID},
+		"select_digest_candidates": {"mailbox": "INBOX"},
+	} {
+		mark := len(server.Commands())
+		requireToolError(t, callTool(t, session, tool, arguments), errBoundsExceeded)
+		if !slices.ContainsFunc(server.Commands()[mark:], func(command testkit.Command) bool {
+			return strings.Contains(command.Raw, "UID SEARCH") && strings.Contains(command.Raw, "1:102")
+		}) {
+			t.Fatalf("%s was refused before its window SEARCH", tool)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -31,6 +32,7 @@ const (
 	maxSearchWindows                  = 8
 	searchWindowWidth          uint32 = 100
 	maxSearchResponseBytes            = 4 << 10
+	maxWideSearchResponseBytes        = 64 << 10
 	maxControlResponseBytes           = 64 << 10
 	fetchResponseOverheadBytes        = 4 << 10
 	maxStructureResponseBytes         = 128 << 10
@@ -847,7 +849,7 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	}
 
 	var data *imap.SearchData
-	err := session.withBoundedInput(ctx, maxSearchResponseBytes, func() error {
+	err := session.withBoundedInput(ctx, cmp.Or(query.replyBudget, maxSearchResponseBytes), func() error {
 		var searchErr error
 		data, searchErr = session.client.UIDSearch(criteria, nil).Wait()
 		return searchErr
