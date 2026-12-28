@@ -1,0 +1,167 @@
+{
+  "now": "2026-01-02T03:04:05Z",
+  "clients": [
+    {
+      "scope": "mail.read mail.organize",
+      "client": "J852E8vc9dvGzLBejl9YZkum14q0tKrHtWAEppC-5c4",
+      "access": "mLpX7t-lF2l9PxtpCYNOFYobMmbG-y7o6Z07PAAjFbU",
+      "refresh": "exJgySkSjdJTgxb6z63RSS1LvA68Jszl5FOBbQeC3bE",
+      "codeClient": "gftyMEDBzcIqbjL_EyrLiMnFxe1E9coa_UZdHcxf88A",
+      "code": "KqpGi9ecuEOpTJUOffeupRvsNuKaQNvVmMZV3jBtMLo"
+    },
+    {
+      "scope": "mail.read mail.send",
+      "client": "OY0tMLO9SQ5VnUagQXOik7ixZjWcfJU6KThCchMhiKk",
+      "access": "f4RQtqWL7ODmSdpEj1igUrpY_2D3la1ZUUccCygwVsc",
+      "refresh": "jgFZ55j-O-AKktHWUqvrKg7xH_3a04QZpuyUpTvGBqQ",
+      "codeClient": "TvnGFTipay4KZ7p5cjvj_A4EvLDIvf9xGA4dfv2wFAE",
+      "code": "0wh_0O0PKXvdogtCCG8Lvp7e-JhJMcJ-H48RruT34_c"
+    },
+    {
+      "scope": "mail.read mail.draft",
+      "client": "OFLuZz7wb25ktuXUSn90klXX81zm5Q_ZoUVpMzGKVCM",
+      "access": "T6a8J_pRGhchIzqlWuD88-tJJg-xtoUHnDavyu7WQwg",
+      "refresh": "RvgTPafT2-HKi1teZ1i6N-qvSuM5gOp5nt1snuhW1oo",
+      "codeClient": "jYzfW00Ov5GB8NRqXJT9OpH8aQ1dfIZ9xG2eopnB5DY",
+      "code": "aKjepb98QRwsgTZPADn8_-1eyjO8jtb9q_QQwRmBfCk"
+    },
+    {
+      "scope": "mail.read",
+      "client": "y0Rv4nNflW7kIRkUl-bSWAkcalK7rcFHZd1tNg5mWig",
+      "access": "5VRr8jYKFLDYVfQ-hRinb9h2-lPGQPgvp-fEIgLAEdw",
+      "refresh": "fpgp9Q7eSC5evHuYP6KFnPhKYmnbW6WSVKe5Zg9L-Mk",
+      "codeClient": "stqlhXmYrgvCbNkSWmnxcp9ib_4rPzvTCtFkDysG53I",
+      "code": "GfIHMB5MODDR1463YX1bFMYFtPYh27xR27QdKcHvCP0"
+    }
+  ],
+  "records": [
+    {
+      "bucket": "access",
+      "key": "AmHa1u1L9Q26FZcMWSCB8yZ3LCw960x27q5dmDinvSc=",
+      "value": "{\"Client\":\"y0Rv4nNflW7kIRkUl-bSWAkcalK7rcFHZd1tNg5mWig\",\"Scopes\":[\"mail.read\"],\"Grouped\":true,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:14:05Z\"}"
+    },
+    {
+      "bucket": "access",
+      "key": "ehLcJHfpiax+SlyxxkfyHSx3VHgRy1QnIEZkHSzlSjs=",
+      "value": "{\"Client\":\"J852E8vc9dvGzLBejl9YZkum14q0tKrHtWAEppC-5c4\",\"Scopes\":[\"mail.read\",\"mail.organize\"],\"Grouped\":true,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:14:05Z\"}"
+    },
+    {
+      "bucket": "access",
+      "key": "xzn1Y1YpyJdeQt/L5D4wC0YH7PoHmZ+JNP4pYjKOgFo=",
+      "value": "{\"Client\":\"OY0tMLO9SQ5VnUagQXOik7ixZjWcfJU6KThCchMhiKk\",\"Scopes\":[\"mail.read\",\"mail.send\"],\"Grouped\":true,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:14:05Z\"}"
+    },
+    {
+      "bucket": "access",
+      "key": "5W2S3jRUbm4zlPHZjpIQ8lzxodUmlYuk9yR5XqFj5Ac=",
+      "value": "{\"Client\":\"OFLuZz7wb25ktuXUSn90klXX81zm5Q_ZoUVpMzGKVCM\",\"Scopes\":[\"mail.read\",\"mail.draft\"],\"Grouped\":true,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:14:05Z\"}"
+    },
+    {
+      "bucket": "clients",
+      "key": "Sjg1MkU4dmM5ZHZHekxCZWpsOVlaa3VtMTRxMHRLckh0V0FFcHBDLTVjNA==",
+      "value": ""
+    },
+    {
+      "bucket": "clients",
+      "key": "T0ZMdVp6N3diMjVrdHVYVVNuOTBrbFhYODF6bTVRX1pvVVZwTXpHS1ZDTQ==",
+      "value": ""
+    },
+    {
+      "bucket": "clients",
+      "key": "T1kwdE1MTzlTUTVWblVhZ1FYT2lrN2l4WmpXY2ZKVTZLVGhDY2hNaGlLaw==",
+      "value": ""
+    },
+    {
+      "bucket": "clients",
+      "key": "VHZuR0ZUaXBheTRLWjdwNWNqdmpfQTRFdkxESXZmOXhHQTRkZnYyd0ZBRQ==",
+      "value": "stored.test"
+    },
+    {
+      "bucket": "clients",
+      "key": "Z2Z0eU1FREJ6Y0lxYmpMX0V5ckxpTW5GeGUxRTljb2FfVVpkSGN4Zjg4QQ==",
+      "value": "stored.test"
+    },
+    {
+      "bucket": "clients",
+      "key": "all6ZlcwME92NUdCOE5ScVhKVDlPcEg4YVExZGZJWjl4RzJlb3BuQjVEWQ==",
+      "value": "stored.test"
+    },
+    {
+      "bucket": "clients",
+      "key": "c3RxbGhYbVlyZ3ZDYk5rU1dtbnhjcDlpYl80clB6dlRDdEZrRHlzRzUzSQ==",
+      "value": "stored.test"
+    },
+    {
+      "bucket": "clients",
+      "key": "eTBSdjRuTmZsVzdrSVJrVWwtYlNXQWtjYWxLN3JjRkhaZDF0Tmc1bVdpZw==",
+      "value": ""
+    },
+    {
+      "bucket": "codes",
+      "key": "MhA0DJfWHqN0GWOIp+LnybCu4Sy/aJnO1TjpdA9X70g=",
+      "value": "{\"Scopes\":[\"mail.read\"],\"Grouped\":true,\"Client\":\"stqlhXmYrgvCbNkSWmnxcp9ib_4rPzvTCtFkDysG53I\",\"Redirect\":\"http://127.0.0.1/callback?source=test\",\"Challenge\":\"MrsV6kT6mA-p1X4gYWeka52USSFbuPy6x1-_FU1XyIg\",\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:05:05Z\",\"Refresh\":true,\"Auth\":\"\",\"Secret\":null}"
+    },
+    {
+      "bucket": "codes",
+      "key": "NoZw5nprzausyCKDGguEVM6SsyzjeJnELZRCNTg7jEw=",
+      "value": "{\"Scopes\":[\"mail.read\",\"mail.send\"],\"Grouped\":true,\"Client\":\"TvnGFTipay4KZ7p5cjvj_A4EvLDIvf9xGA4dfv2wFAE\",\"Redirect\":\"http://127.0.0.1/callback?source=test\",\"Challenge\":\"MrsV6kT6mA-p1X4gYWeka52USSFbuPy6x1-_FU1XyIg\",\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:05:05Z\",\"Refresh\":true,\"Auth\":\"\",\"Secret\":null}"
+    },
+    {
+      "bucket": "codes",
+      "key": "jyjipVusKqXaxdP5zlMpxum0Hb98+j4pzYU0746o/pc=",
+      "value": "{\"Scopes\":[\"mail.read\",\"mail.draft\"],\"Grouped\":true,\"Client\":\"jYzfW00Ov5GB8NRqXJT9OpH8aQ1dfIZ9xG2eopnB5DY\",\"Redirect\":\"http://127.0.0.1/callback?source=test\",\"Challenge\":\"MrsV6kT6mA-p1X4gYWeka52USSFbuPy6x1-_FU1XyIg\",\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:05:05Z\",\"Refresh\":true,\"Auth\":\"\",\"Secret\":null}"
+    },
+    {
+      "bucket": "codes",
+      "key": "2U1EY/K9VdUBX3MV49CvuA5cnKFA2xCqTGbgoRYvRoc=",
+      "value": "{\"Scopes\":[\"mail.read\",\"mail.organize\"],\"Grouped\":true,\"Client\":\"gftyMEDBzcIqbjL_EyrLiMnFxe1E9coa_UZdHcxf88A\",\"Redirect\":\"http://127.0.0.1/callback?source=test\",\"Challenge\":\"MrsV6kT6mA-p1X4gYWeka52USSFbuPy6x1-_FU1XyIg\",\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Expires\":\"2026-01-02T03:05:05Z\",\"Refresh\":true,\"Auth\":\"\",\"Secret\":null}"
+    },
+    {
+      "bucket": "families",
+      "family": "jgS9JFtbmJotoLGGU70ozLyU2eoSrMLIYwqcQhxPPHA=",
+      "key": "Y3VycmVudA==",
+      "value": "{\"Scopes\":[\"mail.read\",\"mail.send\"],\"Grouped\":true,\"Auth\":\"\",\"Secret\":null,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Access\":\"xzn1Y1YpyJdeQt/L5D4wC0YH7PoHmZ+JNP4pYjKOgFo=\",\"Refresh\":\"YZavt9VJkLDZZg8n30ZEzxjrcXBR/YEfZPXJQqcxNRQ=\",\"Expires\":\"2026-02-01T03:04:05Z\"}"
+    },
+    {
+      "bucket": "families",
+      "family": "jgS9JFtbmJotoLGGU70ozLyU2eoSrMLIYwqcQhxPPHA=",
+      "key": "eX3tCyd7ig1bDoFopJujX3R8SArvd8bZ+DsA7zNrKLU=",
+      "value": ""
+    },
+    {
+      "bucket": "families",
+      "family": "obeGImfxrZD/HIvqus1Jym8UJBGQ4yzAfXoRqQjRcpY=",
+      "key": "Y3VycmVudA==",
+      "value": "{\"Scopes\":[\"mail.read\",\"mail.draft\"],\"Grouped\":true,\"Auth\":\"\",\"Secret\":null,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Access\":\"5W2S3jRUbm4zlPHZjpIQ8lzxodUmlYuk9yR5XqFj5Ac=\",\"Refresh\":\"0eYPC0AUo95IBsYtfmUiSwJcpa3DUWxRaeAnFyOWCwQ=\",\"Expires\":\"2026-02-01T03:04:05Z\"}"
+    },
+    {
+      "bucket": "families",
+      "family": "obeGImfxrZD/HIvqus1Jym8UJBGQ4yzAfXoRqQjRcpY=",
+      "key": "2Ftda7A8BsgkTNViEtPf8ATYNxloga3gXOyRMXe9hD8=",
+      "value": ""
+    },
+    {
+      "bucket": "families",
+      "family": "pDw/x90dXZ5lKTzrBPQdAG52cMpf+XbU3vMH7uenmfA=",
+      "key": "O6R0kYabJwdPeHO9cVmHbOFBCHHPP2UvZR/LWw1hHuk=",
+      "value": ""
+    },
+    {
+      "bucket": "families",
+      "family": "pDw/x90dXZ5lKTzrBPQdAG52cMpf+XbU3vMH7uenmfA=",
+      "key": "Y3VycmVudA==",
+      "value": "{\"Scopes\":[\"mail.read\",\"mail.organize\"],\"Grouped\":true,\"Auth\":\"\",\"Secret\":null,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Access\":\"ehLcJHfpiax+SlyxxkfyHSx3VHgRy1QnIEZkHSzlSjs=\",\"Refresh\":\"l44gdd+yCzY7L7RF43pRoFpAtEPMJ19Ctnw6HQKS2NE=\",\"Expires\":\"2026-02-01T03:04:05Z\"}"
+    },
+    {
+      "bucket": "families",
+      "family": "46FB4vuvskiv7R+DL148RJfSIg+mhxYy4+IdmbQ7//0=",
+      "key": "Aabqu4rm8uewEbdV7NPJc1f/5u41ND8OqZcsW2R+NRg=",
+      "value": ""
+    },
+    {
+      "bucket": "families",
+      "family": "46FB4vuvskiv7R+DL148RJfSIg+mhxYy4+IdmbQ7//0=",
+      "key": "Y3VycmVudA==",
+      "value": "{\"Scopes\":[\"mail.read\"],\"Grouped\":true,\"Auth\":\"\",\"Secret\":null,\"Resource\":\"https://127.0.0.1:8787/mcp\",\"Access\":\"AmHa1u1L9Q26FZcMWSCB8yZ3LCw960x27q5dmDinvSc=\",\"Refresh\":\"cl2ToGVSJFE2Y7ZY+xpak8KWmfzCb+bSEa/G7fQeiQ0=\",\"Expires\":\"2026-02-01T03:04:05Z\"}"
+    }
+  ]
+}
