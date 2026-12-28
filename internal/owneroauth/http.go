@@ -376,6 +376,13 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 		case signinPath:
 			id := form.Get("request")
 			browser := cookie(r, requestCookie(id))
+			if form.Get("decision") == "deny" {
+				if err := a.denyChoice(browser, id); err != nil {
+					return err
+				}
+				renderPage(w, http.StatusOK, choiceDeniedPage, pageData{})
+				return nil
+			}
 			var data pageData
 			if form.Has("choice") {
 				form.Del("request")

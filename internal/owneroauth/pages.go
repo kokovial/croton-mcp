@@ -3,6 +3,7 @@ package owneroauth
 import (
 	"html/template"
 	"net/http"
+	"slices"
 	"strconv"
 )
 
@@ -76,9 +77,60 @@ input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; p
 }
 .thumb canvas { display: block; max-width: 100%; max-height: 100%; }
 [role="status"] { font-size: .9rem; }
+.choice { min-height: 100dvh; padding: .5rem; line-height: 1.4; }
+.choice main { display: flex; flex-direction: column; height: min(100dvh - 1rem, 46rem); padding: 1rem; }
+.choice h1 { margin-bottom: .5rem; font-size: 1.25rem; }
+.choice p { margin: 0 0 .5rem; }
+.choice dl { margin: 0; }
+.choice dd { max-height: 4.9em; overflow-y: auto; margin: 0 0 .375rem; }
+.choice dl, .choice p, .choice .row { font-size: .875rem; }
+#choice, .request { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.read { --tint: #65a6f6; }
+.write { --tint: #34b87b; }
+.destructive { --tint: #ed9145; }
+.key { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.key span::before {
+	content: ""; display: inline-block; width: .75rem; height: .75rem; margin-right: .375rem;
+	background: var(--tint); border-radius: .25rem; vertical-align: -.05rem;
+}
+.groups { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+details { border: 1px solid var(--border); border-left: .25rem solid var(--tint); border-radius: .5rem; }
+details + details { margin-top: .375rem; }
+summary { display: flex; align-items: center; gap: .75rem; min-height: 2.5rem; padding: .25rem .75rem; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.count { margin-left: auto; font-size: .875rem; }
+.chevron { width: .5rem; height: .5rem; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+[open] .chevron { transform: rotate(225deg); }
+.row { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem; border-top: 1px solid var(--border); font-weight: 400; }
+label.row { cursor: pointer; }
+.row svg {
+	flex: none; width: 1.75rem; height: 1.75rem; padding: .3rem; background: var(--tint); border-radius: .4rem;
+	fill: none; stroke: #14261a; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.permission { flex: 1; min-width: 0; }
+.permission strong, .allows { display: block; }
+.allows::first-letter { text-transform: uppercase; }
+.required { font-weight: 600; }
+.row input {
+	flex: none; appearance: none; width: 2.75rem; height: 1.5rem; margin: 0; padding: .125rem; cursor: pointer;
+	border: 2px solid var(--text); border-radius: .75rem;
+}
+.row input::before { content: ""; display: block; width: 1rem; height: 1rem; background: var(--text); border-radius: 50%; }
+.row input:checked { background: var(--tint); }
+.row input:checked::before { margin-left: auto; background: #14261a; }
+.row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.actions { display: flex; gap: .75rem; padding-top: .75rem; }
+.actions button { flex: 1; margin: 0; }
+/* On a short screen the request scrolls with its groups, to leave them room. */
+@media (max-height: 40rem) {
+	.request { display: block; overflow-y: auto; }
+	.groups { overflow: visible; }
+}
+@media (forced-colors: active) { .row input { appearance: auto; } }
 </style>
 </head>
-<body>
+<body{{if .Offers}} class="choice"{{end}}>
 <main>
 <h1>{{.Title}}</h1>
 `
@@ -102,23 +154,93 @@ var signinPage = page("Sign in to Croton", `
 document.forms[0].submit();
 </script>`)
 
+// permissionGroup is one collapsible section of choicePage. Its icon is the
+// path of a 24 by 24 outline.
+type permissionGroup struct {
+	Name, Kind, Icon string
+	Required         bool // its permissions come with the request, so they have no switch
+	Permissions      []NarrowScope
+}
+
+// Groups sorts the permissions of a request for choicePage and leaves out each
+// group it asks nothing of.
+func (r review) Groups() []permissionGroup {
+	read := permissionGroup{Name: "Read", Kind: "read", Icon: "M3 5h18v14H3zM3 7l9 6 9-6", Required: true}
+	organize := permissionGroup{Name: "Organize", Kind: "write", Icon: "M3 5h6l2 3h10v11H3z"}
+	send := permissionGroup{Name: "Send", Kind: "write", Icon: "M21 3 10 14M21 3l-7 18-4-7-7-4z"}
+	destructive := permissionGroup{Name: "Destructive", Kind: "destructive", Icon: "M12 3 2 20h20zM12 9v5M12 17v.1"}
+
+	if r.Reads {
+		read.Permissions = []NarrowScope{{Scope: ScopeRead, Allows: "read your mail"}}
+	}
+	for _, offer := range r.Offers {
+		group := &organize
+		switch {
+		case offer.Destructive:
+			group = &destructive
+		case offer.Group == ScopeSend:
+			group = &send
+		}
+		group.Permissions = append(group.Permissions, offer)
+	}
+	return slices.DeleteFunc([]permissionGroup{read, organize, send, destructive}, func(g permissionGroup) bool { return len(g.Permissions) == 0 })
+}
+
 // choicePage precedes approvePage when a client asks for mail writes that need
-// the terminal. Each checkbox is named for its scope, because the form reader
-// refuses a repeat.
+// the terminal. Each switch is named for its scope, because the form reader
+// refuses a repeat. Without script a group shows only its total, since a
+// selected count would go stale. Deny has its own form, so that pressing Enter
+// in the choice continues.
 var choicePage = page("Choose permissions", `
-<dl>
-	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
-	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
-</dl>
-<p>This client asks for the permissions below. Choose which to allow. Nothing is granted until you approve your choice in the terminal.</p>
-<form method="post" action="signin" autocomplete="off">
+<form id="deny" method="post" action="signin">
+	<input type="hidden" name="request" value="{{.RequestID}}">
+	<input type="hidden" name="decision" value="deny">
+</form>
+<form id="choice" method="post" action="signin" autocomplete="off">
 	<input type="hidden" name="request" value="{{.RequestID}}">
 	<input type="hidden" name="choice" value="on">
-	{{if .Reads}}<p><label><input type="checkbox" checked disabled> <code>mail.read</code> lets this client read your mail. It always comes with this request.</label></p>
-	{{end}}{{range .Offers}}{{if not .Destructive}}<p><label><input type="checkbox" name="{{.Scope}}" checked> <code>{{.Scope}}</code> lets this client {{.Allows}}.</label></p>
-	{{end}}{{end}}{{range .Offers}}{{if .Destructive}}<p><label><input type="checkbox" name="{{.Scope}}"> Destructive: <code>{{.Scope}}</code> lets this client {{.Allows}}.</label></p>
-	{{end}}{{end}}<button>Continue to the comparison code</button>
-</form>`)
+	<div class="request">
+		<dl>
+			<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
+			<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
+			<dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd>
+		</dl>
+		<p>Choose which permissions to allow. Nothing is granted until you approve your choice in the terminal.</p>
+		<p class="key"><span class="read">Read</span> <span class="write">Write</span> <span class="destructive">Destructive</span></p>
+		<div class="groups">
+{{range $group := .Groups}}			<details class="{{.Kind}}"{{if .Required}} open{{end}}>
+				<summary><strong>{{.Name}}</strong> <span class="count">{{len .Permissions}} total</span> <span class="chevron"></span></summary>
+{{range .Permissions}}				{{if $group.Required}}<div class="row">{{else}}<label class="row">{{end}}
+					<svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{$group.Icon}}"/></svg>
+					<span class="permission"><strong><code>{{.Scope}}</code></strong> <span class="allows">lets this client {{.Allows}}.</span></span>
+					{{if $group.Required}}<span class="required">Required</span>{{else}}<input type="checkbox" name="{{.Scope}}"{{if not .Destructive}} checked{{end}}>{{end}}
+				{{if $group.Required}}</div>{{else}}</label>{{end}}
+{{end}}			</details>
+{{end}}		</div>
+	</div>
+	<div class="actions">
+		<button class="secondary" form="deny">Deny</button>
+		<button>Continue</button>
+	</div>
+</form>
+<script nonce="{{.Nonce}}">
+const choice = document.getElementById("choice");
+
+function count() {
+	for (const group of choice.querySelectorAll("details")) {
+		const total = group.querySelectorAll(".row").length;
+		const selected = group.querySelectorAll("input:checked, .required").length;
+		group.querySelector(".count").textContent = selected + " of " + total + " selected";
+	}
+}
+
+choice.addEventListener("change", count);
+// This also follows any switches the browser restores on going back.
+addEventListener("pageshow", count);
+</script>`)
+
+var choiceDeniedPage = page("Request denied", `
+<p>The request is closed and grants nothing. To try again, start sign-in again from your MCP client. If the pairing window has closed, run <code>croton-mcp pair</code> in your terminal first.</p>`)
 
 const draftAccess = `<p>With your approval, this client can read mail and create drafts. It cannot send, move or delete mail.</p>`
 

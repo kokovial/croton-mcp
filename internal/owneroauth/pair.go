@@ -343,8 +343,8 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 		a.audit(event)
 		return nil, err
 	}
-	// A registration keeps its one pending request until it is approved or
-	// expires, so a retry cannot void the code its first browser shows. At
+	// A registration keeps its one pending request until it is approved, denied
+	// or expires, so a retry cannot void the code its first browser shows. At
 	// the request limit the retry is refused as busy, like any other.
 	pending := slices.ContainsFunc(slices.Collect(maps.Values(a.requests)), func(r *authorization) bool { return r.Client == clientID })
 	switch {
@@ -430,7 +430,7 @@ func (a *Authority) signin(browser, id string) (review, string, error) {
 	if r := a.requests[id]; r != nil && matches(r.browser, browser) {
 		r.signed = true
 		if r.asked != nil {
-			return review{RequestID: r.requestID, Name: r.name, Redirect: r.Redirect, Offers: offered(r.asked), Reads: r.asked.Has(ScopeRead)}, "", nil
+			return review{RequestID: r.requestID, Name: r.name, Redirect: r.Redirect, Scopes: strings.Join(r.asked, " "), Offers: offered(r.asked), Reads: r.asked.Has(ScopeRead)}, "", nil
 		}
 		return r.details(), r.owner, nil
 	}
@@ -458,6 +458,30 @@ func (a *Authority) choose(browser, id string, selected url.Values) (review, str
 		r.Scopes, r.listing = scopes, secret()[:16]
 	}
 	return r.details(), r.owner, nil
+}
+
+// denyChoice drops a request whose permissions its owner chooses, for the
+// browser that started it. The window stays open, with its client and every
+// other request.
+func (a *Authority) denyChoice(browser, id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lane.Lock()
+	defer a.lane.Unlock()
+
+	a.pruneRequests()
+	r := a.requests[id]
+	if r == nil || r.asked == nil || !matches(r.browser, browser) {
+		return errDenied
+	}
+	a.audit(AuditEvent{Event: "oauth_deny", ClientID: r.Client, ClientName: r.name, Redirect: r.Redirect})
+	delete(a.requests, id)
+	// The client stays named only while the window can admit it again.
+	a.forgetPending(r.Client)
+	if a.admitting(r) {
+		a.notePending(r.Client, pendingClient{name: r.name, expires: a.window.expires, terminal: true})
+	}
+	return nil
 }
 
 // signinUnattended shows the comparison code only to the browser that started

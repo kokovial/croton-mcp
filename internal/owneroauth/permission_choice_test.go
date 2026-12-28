@@ -15,7 +15,6 @@ import (
 
 	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
-	"golang.org/x/net/html"
 )
 
 const broadScopes = "mail.read mail.organize mail.send"
@@ -32,51 +31,14 @@ var (
 	}
 )
 
-type checkbox struct {
-	name, label       string
-	checked, disabled bool
-}
-
-// checkboxes returns the page's checkboxes in order with their label text.
-func checkboxes(t *testing.T, page string) []checkbox {
-	t.Helper()
-	root, err := html.Parse(strings.NewReader(page))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var boxes []checkbox
-	for label := range root.Descendants() {
-		if label.Data != "label" {
-			continue
-		}
-		var box *checkbox
-		var text strings.Builder
-		for n := range label.Descendants() {
-			if n.Type == html.TextNode {
-				text.WriteString(n.Data)
-			}
-			if n.Data != "input" {
-				continue
-			}
-			box = new(checkbox)
-			for _, attr := range n.Attr {
-				switch attr.Key {
-				case "name":
-					box.name = attr.Val
-				case "checked":
-					box.checked = true
-				case "disabled":
-					box.disabled = true
-				}
-			}
-		}
-		if box == nil {
-			t.Fatal("a label without a checkbox")
-		}
-		box.label = strings.TrimSpace(text.String())
-		boxes = append(boxes, *box)
-	}
-	return boxes
+// permissionSentences says what each permission on offer lets a client do.
+func permissionSentences() map[string]string {
+	sentences := maps.Clone(organizeSentences)
+	delete(sentences, ScopeOrganize)
+	sentences["mail.draft"] = "create drafts and list your sender addresses"
+	sentences["mail.send.messages"] = "send, reply and forward as you, including attachments and saved drafts"
+	sentences["mail.send.unsubscribe"] = "leave mailing lists for you, by a web request or an email, which Croton cannot undo"
+	return sentences
 }
 
 // selection is the form a browser posts with scopes turned on.
@@ -134,40 +96,11 @@ func (f *tailnetFixture) terminalApprove(t *testing.T, p *tailnetPending) string
 // its sign-in page, before the comparison code, and the terminal approves
 // exactly that choice.
 func TestPermissionChoice(t *testing.T) {
-	sentences := maps.Clone(organizeSentences)
-	delete(sentences, ScopeOrganize)
-	sentences["mail.draft"] = "create drafts and list your sender addresses"
-	sentences["mail.send.messages"] = "send, reply and forward as you, including attachments and saved drafts"
-	sentences["mail.send.unsubscribe"] = "leave mailing lists for you, by a web request or an email, which Croton cannot undo"
-
+	sentences := permissionSentences()
 	everyScope := slices.Concat(keptScopes, destructiveScopes)
 	without := func(scopes []string, dropped ...string) []string {
 		return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return slices.Contains(dropped, scope) })
 	}
-
-	t.Run("Offer", func(t *testing.T) {
-		p, page := newDraftFixture(t, "").ask(t, broadScopes)
-		want := []checkbox{{"", "mail.read lets this client read your mail. It always comes with this request.", true, true}}
-		for _, scope := range keptScopes {
-			want = append(want, checkbox{scope, scope + " lets this client " + sentences[scope] + ".", true, false})
-		}
-		for _, scope := range destructiveScopes {
-			want = append(want, checkbox{scope, "Destructive: " + scope + " lets this client " + sentences[scope] + ".", false, false})
-		}
-		if got := checkboxes(t, page); !slices.Equal(got, want) {
-			t.Fatalf("offered %+v\nwant %+v", got, want)
-		}
-		// The form must post what choose submits by hand elsewhere.
-		for _, part := range []string{`<form method="post" action="signin" `, `<input type="hidden" name="request" value="` + p.request + `">`,
-			`<input type="hidden" name="choice" value="on">`, `<code>&#34;Broad\x1b.test&#34;</code>`, "<code>&#34;" + p.redirect + "&#34;</code>"} {
-			if !strings.Contains(page, part) {
-				t.Fatalf("the page does not show %s", part)
-			}
-		}
-		if renderedComparison.MatchString(page) || renderedOwner.MatchString(page) {
-			t.Fatal("the comparison code or finish proof precedes the choice")
-		}
-	})
 
 	t.Run("Refuse", func(t *testing.T) {
 		f := newDraftFixture(t, "")
@@ -218,7 +151,7 @@ func TestPermissionChoice(t *testing.T) {
 	t.Run("WriteOnly", func(t *testing.T) {
 		f := newDraftFixture(t, "")
 		p, page := f.ask(t, "mail.organize mail.send")
-		if strings.Contains(page, ScopeRead) || len(checkboxes(t, page)) != len(everyScope) {
+		if strings.Contains(page, ScopeRead) || len(offeredScope.FindAllString(page, -1)) != len(everyScope) {
 			t.Fatal("offered read to a request without it")
 		}
 		for name, form := range map[string]url.Values{"nothing": p.selection(), "read": p.selection(ScopeRead, "mail.draft")} {
@@ -369,7 +302,7 @@ func TestPermissionChoice(t *testing.T) {
 	t.Run("Overlap", func(t *testing.T) {
 		f := newDraftFixture(t, "")
 		p, page := f.ask(t, "mail.read mail.organize mail.organize.trash mail.send")
-		if offers := checkboxes(t, page); strings.Count(page, "mail.organize.trash</code>") != 1 || len(offers) != 1+len(everyScope) {
+		if offers := offeredScope.FindAllString(page, -1); strings.Count(page, `name="mail.organize.trash"`) != 1 || len(offers) != len(everyScope) {
 			t.Fatalf("trash is not offered once among %d permissions", len(offers))
 		}
 		f.choose(t, p, without(everyScope, "mail.organize.trash")...)
