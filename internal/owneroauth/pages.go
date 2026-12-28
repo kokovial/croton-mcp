@@ -16,6 +16,60 @@ type pageData struct {
 	Upload         DraftUpload // the files the upload page kept
 }
 
+// choiceStyles reach only choicePage, the one page with offers. On a short
+// screen its request scrolls with the groups, to leave them room.
+const choiceStyles = `.choice { min-height: 100dvh; padding: .5rem; line-height: 1.4; }
+.choice main { display: flex; flex-direction: column; height: min(100dvh - 1rem, 46rem); padding: 1rem; }
+.choice h1 { margin-bottom: .5rem; font-size: 1.25rem; }
+.choice p { margin: 0 0 .5rem; }
+.choice dl { margin: 0; }
+.choice dd { max-height: 4.9em; overflow-y: auto; margin: 0 0 .375rem; }
+.choice dl, .choice p, .choice .row { font-size: .875rem; }
+#choice, .request { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.read { --tint: #65a6f6; }
+.write { --tint: #34b87b; }
+.destructive { --tint: #ed9145; }
+.key { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.key span::before {
+	content: ""; display: inline-block; width: .75rem; height: .75rem; margin-right: .375rem;
+	background: var(--tint); border-radius: .25rem; vertical-align: -.05rem;
+}
+.groups { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+details { border: 1px solid var(--border); border-left: .25rem solid var(--tint); border-radius: .5rem; }
+details + details { margin-top: .375rem; }
+summary { display: flex; align-items: center; gap: .75rem; min-height: 2.5rem; padding: .25rem .75rem; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.count { margin-left: auto; font-size: .875rem; }
+.chevron { width: .5rem; height: .5rem; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+[open] .chevron { transform: rotate(225deg); }
+.row { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem; border-top: 1px solid var(--border); font-weight: 400; }
+label.row { cursor: pointer; }
+.row svg {
+	flex: none; width: 1.75rem; height: 1.75rem; padding: .3rem; background: var(--tint); border-radius: .4rem;
+	fill: none; stroke: #14261a; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.permission { flex: 1; min-width: 0; }
+.permission strong, .allows { display: block; }
+.allows::first-letter { text-transform: uppercase; }
+.required { font-weight: 600; }
+.row input {
+	flex: none; appearance: none; width: 2.75rem; height: 1.5rem; margin: 0; padding: .125rem; cursor: pointer;
+	border: 2px solid var(--text); border-radius: .75rem;
+}
+.row input::before { content: ""; display: block; width: 1rem; height: 1rem; background: var(--text); border-radius: 50%; }
+.row input:checked { background: var(--tint); }
+.row input:checked::before { margin-left: auto; background: #14261a; }
+.row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.actions { display: flex; gap: .75rem; padding-top: .75rem; }
+.actions button { flex: 1; margin: 0; }
+@media (max-height: 40rem) {
+	.request { display: block; overflow-y: auto; }
+	.groups { overflow: visible; }
+}
+@media (forced-colors: active) { .row input { appearance: auto; } }
+`
+
 const pageHeader = `<!doctype html>
 <html lang="en">
 <head>
@@ -76,58 +130,7 @@ input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; p
 }
 .thumb canvas { display: block; max-width: 100%; max-height: 100%; }
 [role="status"] { font-size: .9rem; }
-.choice { min-height: 100dvh; padding: .5rem; line-height: 1.4; }
-.choice main { display: flex; flex-direction: column; height: min(100dvh - 1rem, 46rem); padding: 1rem; }
-.choice h1 { margin-bottom: .5rem; font-size: 1.25rem; }
-.choice p { margin: 0 0 .5rem; }
-.choice dl { margin: 0; }
-.choice dd { max-height: 4.9em; overflow-y: auto; margin: 0 0 .375rem; }
-.choice dl, .choice p, .choice .row { font-size: .875rem; }
-#choice, .request { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.read { --tint: #65a6f6; }
-.write { --tint: #34b87b; }
-.destructive { --tint: #ed9145; }
-.key { display: flex; flex-wrap: wrap; gap: 0 1rem; }
-.key span::before {
-	content: ""; display: inline-block; width: .75rem; height: .75rem; margin-right: .375rem;
-	background: var(--tint); border-radius: .25rem; vertical-align: -.05rem;
-}
-.groups { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
-details { border: 1px solid var(--border); border-left: .25rem solid var(--tint); border-radius: .5rem; }
-details + details { margin-top: .375rem; }
-summary { display: flex; align-items: center; gap: .75rem; min-height: 2.5rem; padding: .25rem .75rem; cursor: pointer; list-style: none; }
-summary::-webkit-details-marker { display: none; }
-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
-.count { margin-left: auto; font-size: .875rem; }
-.chevron { width: .5rem; height: .5rem; border: solid; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-[open] .chevron { transform: rotate(225deg); }
-.row { display: flex; align-items: center; gap: .75rem; padding: .5rem .75rem; border-top: 1px solid var(--border); font-weight: 400; }
-label.row { cursor: pointer; }
-.row svg {
-	flex: none; width: 1.75rem; height: 1.75rem; padding: .3rem; background: var(--tint); border-radius: .4rem;
-	fill: none; stroke: #14261a; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
-}
-.permission { flex: 1; min-width: 0; }
-.permission strong, .allows { display: block; }
-.allows::first-letter { text-transform: uppercase; }
-.required { font-weight: 600; }
-.row input {
-	flex: none; appearance: none; width: 2.75rem; height: 1.5rem; margin: 0; padding: .125rem; cursor: pointer;
-	border: 2px solid var(--text); border-radius: .75rem;
-}
-.row input::before { content: ""; display: block; width: 1rem; height: 1rem; background: var(--text); border-radius: 50%; }
-.row input:checked { background: var(--tint); }
-.row input:checked::before { margin-left: auto; background: #14261a; }
-.row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.actions { display: flex; gap: .75rem; padding-top: .75rem; }
-.actions button { flex: 1; margin: 0; }
-/* On a short screen the request scrolls with its groups, to leave them room. */
-@media (max-height: 40rem) {
-	.request { display: block; overflow-y: auto; }
-	.groups { overflow: visible; }
-}
-@media (forced-colors: active) { .row input { appearance: auto; } }
-</style>
+{{if .Offers}}` + choiceStyles + `{{end}}</style>
 </head>
 <body{{if .Offers}} class="choice"{{end}}>
 <main>

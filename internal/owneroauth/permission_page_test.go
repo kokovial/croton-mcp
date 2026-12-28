@@ -71,9 +71,9 @@ func parsePage(t *testing.T, page string) *html.Node {
 }
 
 // submission is what a browser without script posts when the owner selects
-// the button with this text: the button's form's action, and that form's
-// checked and hidden fields wherever they stand.
-func submission(t *testing.T, page, button string) (string, url.Values) {
+// the button with this text after flipping the named switches: the button's
+// form's action, and that form's enabled hidden and checked fields as rendered.
+func submission(t *testing.T, page, button string, flipped ...string) (string, url.Values) {
 	t.Helper()
 	root := parsePage(t, page)
 	i := slices.IndexFunc(elements(root, "button"), func(n *html.Node) bool { return visibleText(n) == button })
@@ -93,6 +93,7 @@ func submission(t *testing.T, page, button string) (string, url.Values) {
 	}
 
 	fields := url.Values{}
+	found := 0
 	for _, input := range elements(form, "input") {
 		name, _ := attribute(input, "name")
 		value, valued := attribute(input, "value")
@@ -100,9 +101,18 @@ func submission(t *testing.T, page, button string) (string, url.Values) {
 			value = "on"
 		}
 		kind, _ := attribute(input, "type")
-		if _, checked := attribute(input, "checked"); kind == "hidden" || kind == "checkbox" && checked {
+		_, disabled := attribute(input, "disabled")
+		_, checked := attribute(input, "checked")
+		if kind == "checkbox" && !disabled && slices.Contains(flipped, name) {
+			checked = !checked
+			found++
+		}
+		if !disabled && (kind == "hidden" || kind == "checkbox" && checked) {
 			fields.Add(name, value)
 		}
+	}
+	if found != len(flipped) {
+		t.Fatalf("the owner can flip %d of the switches %q", found, flipped)
 	}
 	action, _ := attribute(form, "action")
 	return action, fields
@@ -229,11 +239,18 @@ func TestPermissionPage(t *testing.T) {
 		if want := p.selection(keptScopes...); action != "signin" || !reflect.DeepEqual(fields, want) {
 			t.Fatalf("Continue posts %v to %s, want %v", fields, action, want)
 		}
-		fields.Del("mail.organize.labels")
-		fields.Set("mail.organize.trash", "on")
+		// Flipping every switch proves what each one submits.
+		_, fields = submission(t, page, "Continue", slices.Concat(keptScopes, destructiveScopes)...)
+		if want := p.selection(destructiveScopes...); !reflect.DeepEqual(fields, want) {
+			t.Fatalf("every switch flipped posts %v, want %v", fields, want)
+		}
+		_, fields = submission(t, page, "Continue", "mail.organize.labels", "mail.organize.trash")
 		w := publicRequest(f.a, "POST", "/owner/signin", fields, p.cookies, nil)
 		if want := "mail.read mail.draft mail.organize.move mail.organize.folders mail.organize.attachments mail.organize.forward_drafts mail.organize.trash mail.send.messages"; w.Code != http.StatusOK || f.listed(t).Scopes != want {
 			t.Fatalf("the submitted selection returned %d and chose %q", w.Code, f.listed(t).Scopes)
+		}
+		if !strings.Contains(page, choiceStyles) || strings.Contains(w.Body.String(), choiceStyles) {
+			t.Error("the choice's styles are not on its page alone")
 		}
 	})
 
