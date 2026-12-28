@@ -25,8 +25,8 @@ func draftTakesUploads(t *testing.T, session *mcp.ClientSession) bool {
 func TestDraftRoutes(t *testing.T) {
 	writesOn := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true}
 
-	// Without staging, draft tools or the grant to draft there are no routes,
-	// and no create_draft that takes an uploadId.
+	// Without staging, draft tools or the grant to draft there are no routes
+	// or batch limits, and no create_draft that takes an uploadId.
 	t.Run("Unavailable", func(t *testing.T) {
 		f := draftFixture(t)
 		adapter := f.store.adapter
@@ -55,7 +55,8 @@ func TestDraftRoutes(t *testing.T) {
 	})
 
 	// The private listener gives a Mac route only where the issuer can
-	// refresh an upload grant, and the local socket comes first.
+	// refresh an upload grant, and the local socket comes first. The batch
+	// limits are the same whatever the routes and their order.
 	t.Run("Private", func(t *testing.T) {
 		f := draftFixture(t)
 		settings := owneroauth.Defaults()
@@ -84,11 +85,16 @@ func TestDraftRoutes(t *testing.T) {
 				}
 			})
 		}
+		t.Run("another order", func(t *testing.T) {
+			routes := []string{"privatePicker", "localHost"}
+			server := httpEndpoint(t, f.store.adapter, settings, nil, "", NewDraftUploads(f.store.adapter, routes), nil, authorizeGroupToken, 10*time.Second)
+			requireStatus(t, seenClient(t, server, "both.test", "2026-07-28"), true, false, "", routes...)
+		})
 	})
 
 	// A grant that loses drafts while the quota check waits keeps its read of
-	// the status and learns no route. The status reads neither Bridge nor the
-	// upload slot, whose lock the test holds throughout.
+	// the status and learns no route or limit. The status reads neither Bridge
+	// nor the upload slot, whose lock the test holds throughout.
 	t.Run("Recheck", func(t *testing.T) {
 		f := draftFixture(t)
 		marker := filepath.Join(t.TempDir(), "helper")

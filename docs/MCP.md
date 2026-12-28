@@ -2942,7 +2942,7 @@ and over HTTP to a grant with `mail.read`. It takes no arguments; any
 argument returns `invalid_argument`. The result is:
 
 ```json
-{"version": "v1.2.3", "createDraft": true, "draftUploadRoutes": ["localHost"], "sendDraft": true, "sendQuota": "checked"}
+{"version": "v1.2.3", "createDraft": true, "draftUploadRoutes": ["localHost"], "draftUploadLimits": {"maxFiles": 10, "maxTotalBytes": 18000000}, "sendDraft": true, "sendQuota": "checked"}
 ```
 
 `version` is the Croton build. `createDraft` and `sendDraft` say whether this
@@ -2969,6 +2969,18 @@ slot is free, and it names no host, path, upload ID or file. A result
 without the field comes from an older build and means unknown, not none.
 [Files from the chat](#files-from-the-chat) says how to use it.
 
+`draftUploadLimits` is present only when `draftUploadRoutes` is not empty. It
+gives what one staged batch may hold, the same on every route: at most
+`maxFiles` files and `maxTotalBytes` bytes in all, counted on the original
+files before any encoding. Compare the whole selection with both before
+staging any file. If it exceeds either, stop and explain the overage rather
+than split the selection or omit a file. These are intake limits only: they do
+not say that the files are accessible or that the draft will be accepted,
+since the complete encoded draft has its own
+[`create_draft`](#create_draft) limit. Routes without
+`draftUploadLimits` come from an older build and mean the limits are unknown,
+not that there are none.
+
 `sendQuota` is present only when `sendDraft` is true. It is `checked` when
 the existing quota state in `forward.stateDir` is initialized and intact,
 `missing` when the directory is absent or empty, and `unavailable` when it is
@@ -2985,7 +2997,8 @@ Over HTTP the bearer is checked at dispatch and again once the quota check
 ends, before the result is released: a grant revoked meanwhile returns
 `access_denied`, one that lost `mail.send` or `mail.send.messages` gets `sendDraft: false` and no
 `sendQuota`, and one left with neither `mail.organize` nor `mail.draft` gets
-`createDraft: false` and no routes. Either scope reports the same routes.
+`createDraft: false`, no routes and no `draftUploadLimits`. Either scope
+reports the same routes and limits.
 
 ### `preview_cleanup`
 

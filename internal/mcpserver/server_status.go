@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 const serverStatusTool = "server_status"
@@ -13,15 +14,24 @@ const serverStatusTool = "server_status"
 // serverStatusResult is the build version and whether this caller's
 // tools/list offers create_draft and send_draft. DraftUploadRoutes is, only
 // with CreateDraft, the configured ways to stage its files, never whether the
-// client can reach one, a file is there or the slot is free. SendQuota is
-// present only with SendDraft: checked, missing or unavailable for the
-// existing quota state, never a balance or a tested connection.
+// client can reach one, a file is there or the slot is free, and
+// DraftUploadLimits is present only beside a route. SendQuota is present only
+// with SendDraft: checked, missing or unavailable for the existing quota
+// state, never a balance or a tested connection.
 type serverStatusResult struct {
-	Version           string   `json:"version"`
-	CreateDraft       bool     `json:"createDraft"`
-	DraftUploadRoutes []string `json:"draftUploadRoutes"`
-	SendDraft         bool     `json:"sendDraft"`
-	SendQuota         string   `json:"sendQuota,omitempty"`
+	Version           string             `json:"version"`
+	CreateDraft       bool               `json:"createDraft"`
+	DraftUploadRoutes []string           `json:"draftUploadRoutes"`
+	DraftUploadLimits *draftUploadLimits `json:"draftUploadLimits,omitempty"`
+	SendDraft         bool               `json:"sendDraft"`
+	SendQuota         string             `json:"sendQuota,omitempty"`
+}
+
+// draftUploadLimits is what the intake takes in one batch on any route, its
+// bytes counted before encoding. The encoded draft has its own limit.
+type draftUploadLimits struct {
+	MaxFiles      int `json:"maxFiles"`
+	MaxTotalBytes int `json:"maxTotalBytes"`
 }
 
 // callerToolsKey carries, over HTTP, a func that rechecks the caller's
@@ -34,7 +44,7 @@ type callerToolsKey struct{}
 func registerServerStatus(server *mcp.Server, options Options, listed func(string) bool, stateDir string) {
 	server.AddTool(&mcp.Tool{
 		Name:        serverStatusTool,
-		Description: "Report the Croton version and whether create_draft and send_draft are offered to this client. draftUploadRoutes lists, in order, the configured ways to stage new files for create_draft, whose description explains each; [] means there is none. It does not say that this client can use a route, that a file is available or that the one upload slot is free. Only when send_draft is offered, sendQuota says whether the owner's existing send quota state passed a read-only check: checked, missing or unavailable. It takes no arguments, reads no mail, sends nothing, tests no connection and reports no remaining allowance.",
+		Description: "Report the Croton version and whether create_draft and send_draft are offered to this client. draftUploadRoutes lists, in order, the configured ways to stage new files for create_draft, whose description explains each; [] means there is none. It does not say that this client can use a route, that a file is available or that the one upload slot is free. Beside any route, draftUploadLimits gives the most files, maxFiles, and combined original bytes, maxTotalBytes, that one staged batch may hold. Before staging any file, compare the whole selection's file count and combined original bytes with both. If either is exceeded, stop and explain the overage; never split the selection or omit a file. A selection within both may still be refused: create_draft's encoded message limit still applies. Only when send_draft is offered, sendQuota says whether the owner's existing send quota state passed a read-only check: checked, missing or unavailable. It takes no arguments, reads no mail, sends nothing, tests no connection and reports no remaining allowance.",
 		InputSchema: objectSchema(nil, nil),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -73,8 +83,9 @@ func serverStatus(ctx context.Context, listed func(string) bool, uploads *DraftU
 		return errorResult(errAccessDenied)
 	}
 	result.CreateDraft = listed(createDraftTool)
-	if result.CreateDraft && uploads != nil {
+	if result.CreateDraft && uploads != nil && len(uploads.routes) > 0 {
 		result.DraftUploadRoutes = uploads.routes
+		result.DraftUploadLimits = &draftUploadLimits{MaxFiles: owneroauth.MaxUploadFiles, MaxTotalBytes: owneroauth.MaxUploadBytes}
 	}
 	if !listed(sendDraftTool) {
 		result.SendDraft, result.SendQuota = false, ""
