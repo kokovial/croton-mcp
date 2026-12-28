@@ -286,7 +286,8 @@ with kernel-mode Tailscale on the serving node. Add these flags to `serve`:
 | `--tailnet-id` | `CurrentTailnet.StableID` from `tailscale status --json` |
 | `--tailnet-owner` | Your numeric Tailscale user ID: `UserProfile.ID` from `tailscale whois --json` for one of your devices |
 
-Croton serves only `/owner/approve` and, while mail writes are on,
+Croton serves only `/owner/approve`, `/owner/review` when you opt in to
+same-tab approval below, and, while mail writes are on,
 `/owner/draft-upload` and the Mac upload pairing's `/register` and
 `/owner/agent-upload` (after any base path) on that dedicated listener (see
 [Attach files to a draft](#attach-files-to-a-draft)), never through Serve or Funnel, and changes no Tailscale route or
@@ -348,13 +349,69 @@ other scope, or from a client with another or a second redirect, still needs
 the terminal, and so does every request for `mail.organize`, `mail.send`
 or one of their narrower scopes.
 `serve` takes one callback and refuses to start if any value given is not one
-HTTPS redirect URL or another tailnet flag is missing.
+HTTPS redirect URL or a flag from the table above is missing.
 
 The callback decides only where the sign-in code is delivered. It does not
 prove who asked: anyone can start a sign-in that returns to it, and a client
 can serve many accounts or profiles behind the same callback. The client name
 is self-reported. Approve only a request you started yourself, with the
 comparison code from your own browser, and deny any other.
+
+**Optionally approve one app without leaving the tab.** On a phone, copying a
+code between two tabs is awkward. To skip it for one app, add
+`--tailnet-same-tab-callback` to the other tailnet flags, with the exact HTTPS
+redirect URL that app registers. Its host must be a valid name in ASCII
+(Punycode for an international name) without a trailing dot, not an IP address.
+This needs a build after `v0.1.0-beta.23`. It is off by default and grants no
+draft access by itself: a request for `mail.read mail.draft` still needs
+`--tailnet-draft-callback` with the same URL. `serve` takes one callback and
+refuses to start if any value given is not one such URL or a flag from the
+table above is missing.
+
+The public origin and `--tailnet-url` must also have the same host name, or
+`serve` refuses to start. Their ports may differ, as with
+`https://croton.tail.test` through Funnel and `https://croton.tail.test:8443`
+for `--tailnet-url`. The sign-in page gives your browser a cookie for that
+host name, and browsers send it to every port there but to no other name. The
+private page uses that cookie to recognize the browser that started the
+sign-in. Any other service on that host name, on any port, can receive or
+overwrite this sign-in cookie if the browser opens the same path there, so use
+this option only on a host name whose services you trust. With two host names,
+leave this flag out: approval with the comparison code works there.
+
+When the app connects, the public page shows **Review permissions** beside the
+comparison steps. If that browser is on another of your own tailnet devices,
+select it to open that one request on the private page in the same tab. Check
+the app, the redirect and the scopes, then select **Approve** or **Deny**.
+After you approve, the browser returns to the app by itself, within the same
+deadlines as **Continue after approval**. Each step works once. Denying drops
+only that request.
+
+Only the browser that started the sign-in can review, approve, deny and finish
+it: each step needs that browser's cookie, so a link copied to another browser
+is refused. The browser needs JavaScript and cookies for these pages. If it
+does not send the cookie to the private page, the review is refused and the
+comparison code still works.
+
+The button appears only for a sign-in made without a terminal window that the
+private page may approve, from a client whose only registered redirect is that
+URL, byte for byte. Any other sign-in keeps the steps above.
+
+If the private page does not open, check that Tailscale is connected on the
+phone, or go back to the sign-in page and use its comparison code instead. You
+can do the same if the private page refuses to open the review. If a later
+page says that sign-in was refused, or the return to the app does not finish,
+start sign-in again from the app: a used or expired step cannot be
+repeated, and **Continue after approval** cannot finish a request approved
+this way. If the app's callback redirects to another site, some browsers
+block that last step. Remove the flag to go back to comparison codes for that
+app.
+
+One tap is easier to give by mistake than a code, and a hostile link can start
+a sign-in in your own browser. The fixed callback is the protection: a sign-in
+code approved this way goes only to that URL. It does not show whose account
+at the app will receive access. Approve only a request you started yourself
+just now, and deny one that a link opened.
 
 **State and lifetimes.** Use the same absolute, symlink-free `--state-dir`
 for every command. Croton creates it with mode `0700` and stores paired

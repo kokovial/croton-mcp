@@ -72,7 +72,7 @@ func newTailnetFixture(t *testing.T, settings Settings) *tailnetFixture {
 		}
 		return now
 	}
-	settings.Tailnet = Tailnet{Origin: f.private, CLI: filepath.Join(f.cli, "tailscale"), TailnetID: "Towner.test", Owner: 7, DraftCallback: settings.Tailnet.DraftCallback}
+	settings.Tailnet = Tailnet{Origin: f.private, CLI: filepath.Join(f.cli, "tailscale"), TailnetID: "Towner.test", Owner: 7, DraftCallback: settings.Tailnet.DraftCallback, SameTabCallback: settings.Tailnet.SameTabCallback}
 	f.a = openTest(t, privateDir(t), settings)
 	server.Config.Handler = f.a.PrivateHandler(nil)
 	server.StartTLS()
@@ -120,7 +120,13 @@ func (f *tailnetFixture) lastLocalAddress() string {
 // privateRequest reaches the dedicated listener over TLS.
 func (f *tailnetFixture) privateRequest(t *testing.T, method, rawQuery string, form url.Values, origin string, headers http.Header) (int, string) {
 	t.Helper()
-	r, err := http.NewRequestWithContext(t.Context(), method, f.private+"/owner/approve", strings.NewReader(form.Encode()))
+	resp, body := f.privatePage(t, method, "/owner/approve", rawQuery, form, origin, headers)
+	return resp.StatusCode, body
+}
+
+func (f *tailnetFixture) privatePage(t *testing.T, method, path, rawQuery string, form url.Values, origin string, headers http.Header) (*http.Response, string) {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), method, f.private+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +149,7 @@ func (f *tailnetFixture) privateRequest(t *testing.T, method, rawQuery string, f
 	if err != nil {
 		t.Fatal(err)
 	}
-	return resp.StatusCode, string(body)
+	return resp, string(body)
 }
 
 func (f *tailnetFixture) approve(t *testing.T, p *tailnetPending, decision string, status int) string {
@@ -282,13 +288,13 @@ func (f *tailnetFixture) finish(t *testing.T, p *tailnetPending, form url.Values
 	return callback
 }
 
-// finishDuringWrite continues after approval while a mail write in flight
-// holds the authority lock, and returns the callback.
-func (f *tailnetFixture) finishDuringWrite(t *testing.T, p *tailnetPending) *url.URL {
+// finishDuringWrite posts the finish form from p's browser while a mail write
+// in flight holds the authority lock, and returns the callback.
+func (f *tailnetFixture) finishDuringWrite(t *testing.T, p *tailnetPending, form url.Values) *url.URL {
 	t.Helper()
 	f.a.mu.Lock()
 	finished := make(chan *httptest.ResponseRecorder, 1)
-	go func() { finished <- publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil) }()
+	go func() { finished <- publicRequest(f.a, "POST", "/owner/finish", form, p.cookies, nil) }()
 	var w *httptest.ResponseRecorder
 	select {
 	case w = <-finished:
@@ -730,7 +736,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if pairedCount(t, f.a) != 0 {
 			t.Fatal("registration became durable before the browser handoff")
 		}
-		callback := f.finishDuringWrite(t, p)
+		callback := f.finishDuringWrite(t, p, p.finishForm())
 		if pairedCount(t, f.a) != 1 {
 			t.Fatal("handoff did not record the client")
 		}
@@ -915,7 +921,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
-		f.exchange(t, p, f.finishDuringWrite(t, p))
+		f.exchange(t, p, f.finishDuringWrite(t, p, p.finishForm()))
 
 		// Anonymous registrations sent between the connector's registration
 		// and its authorization request fill the window's registration slots,

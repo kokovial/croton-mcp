@@ -115,6 +115,8 @@ func requestCookie(id string) string {
 	return requestCookiePrefix + base64.RawURLEncoding.EncodeToString(digest(id))
 }
 
+// setRequestCookie names no Domain, so only the public host name gets the
+// cookie. The same-tab path relies on the private listener sharing that name.
 func (a *Authority) setRequestCookie(w http.ResponseWriter, req *authorization) {
 	// Both durations are positive. Their sum fits in uint64 even when it
 	// exceeds time.Duration, and Max-Age must round up to a whole second.
@@ -402,10 +404,18 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			}
 			if origin := a.settings.Tailnet.Origin; origin != "" && data.Private && (data.TailnetOnly || a.tailnetReviewable(id)) {
 				data.TailnetApprove = origin + base + "/owner/approve"
+				if data.Handoff != "" {
+					data.Next = origin + base + "/owner/review#" + data.Handoff
+				}
 			}
 			renderPage(w, http.StatusOK, tmpl, data)
 		case finishPath:
-			location, err := a.finish(form.Get("owner"), cookie(r, requestCookie(form.Get("request"))))
+			var location string
+			if form.Has("receipt") {
+				location, err = a.finishSameTab(r, form.Get("receipt"))
+			} else {
+				location, err = a.finish(form.Get("owner"), cookie(r, requestCookie(form.Get("request"))))
+			}
 			if err != nil {
 				return err
 			}
@@ -413,6 +423,12 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			w.Header().Set("Location", location)
 			w.WriteHeader(http.StatusSeeOther)
 		}
+	case "GET " + finishPath:
+		if a.settings.Tailnet.SameTabCallback == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return nil
+		}
+		renderPage(w, http.StatusOK, returnPage, pageData{Callback: a.callbackOrigin()})
 	case "POST " + base + "/token":
 		form, pair, err := a.token(w, r)
 		a.auditToken(r, form, pair, err)

@@ -67,6 +67,7 @@ type authorization struct {
 	asked                                 oauth2.Arguments // what the client asked for, when its owner must choose permissions first
 	signed                                bool             // its browser has signed in, so the tailnet page may show it
 	private                               bool             // the tailnet page may approve it, as privatelyApprovable decided
+	handoff, decision, receipt            string           // one-use proofs that open, decide and finish the same-tab review; a receipt marks approval there
 }
 
 // Pending requests and unattended registrations have fixed bounds,
@@ -311,9 +312,13 @@ func (a *Authority) privatelyApprovable(client registration, redirect string, sc
 	if scopes.ExactOne(ScopeRead) {
 		return true
 	}
-	callback := a.settings.Tailnet.DraftCallback
-	return callback != "" && a.settings.RemoteWrites && scopes.Matches(ScopeRead, ScopeDraft) &&
-		redirect == callback && slices.Equal(client.Redirects, []string{callback})
+	return a.settings.RemoteWrites && scopes.Matches(ScopeRead, ScopeDraft) && client.returnsOnlyTo(a.settings.Tailnet.DraftCallback, redirect)
+}
+
+// returnsOnlyTo reports whether a request for redirect comes from a client
+// whose only redirect is byte for byte the configured callback, if there is one.
+func (client registration) returnsOnlyTo(callback, redirect string) bool {
+	return callback != "" && redirect == callback && slices.Equal(client.Redirects, []string{callback})
 }
 
 func (a *Authority) authorize(q url.Values) (*authorization, error) {
@@ -403,6 +408,9 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	}
 	if u != nil {
 		u.request = request
+		if client.returnsOnlyTo(a.settings.Tailnet.SameTabCallback, raw) {
+			request.handoff = secret()
+		}
 	} else {
 		request.expires = a.settings.Now().Add(requestLifetime)
 		request.window = a.window.id
@@ -494,7 +502,9 @@ func (a *Authority) signinUnattended(browser, id string) (review, string, error)
 	if u == nil || !matches(u.request.browser, browser) {
 		return review{}, "", errDenied
 	}
-	return u.request.details(), u.request.owner, nil
+	details := u.request.details()
+	details.Handoff = u.request.handoff
+	return details, u.request.owner, nil
 }
 
 // Caller holds lane.
@@ -515,6 +525,7 @@ type review struct {
 	Private                                                              bool          `json:"-"`          // the tailnet page may approve the request
 	Draft                                                                bool          `json:"-"`          // its scopes are exactly read and draft, for the pages' wording
 	Offers                                                               []NarrowScope `json:"-"`          // the permissions its owner must choose from first
+	Handoff                                                              string        `json:"-"`          // starts the same-tab review once, only for the browser that started the request
 	Reads                                                                bool          `json:",omitempty"` // its owner chooses its permissions, and mail.read stays with any choice
 }
 
@@ -580,14 +591,7 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 		if !tailnet || u == nil || !u.request.private || !matches(u.request.comparison, comparison) {
 			return errDenied
 		}
-		// The approval stays in memory, so a restart drops it with its slot,
-		// and it cannot outlive the registration it completes.
-		u.approved = true
-		if deadline := now.Add(a.settings.CodeLifetime); deadline.Before(u.expires) {
-			u.expires = deadline
-		}
-		a.notePending(u.request.Client, pendingClient{name: u.Name, expires: u.expires})
-		a.audit(AuditEvent{Event: "oauth_approve", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
+		a.approveUnattended(u)
 		return nil
 	}
 
@@ -632,6 +636,30 @@ func (a *Authority) approve(ctx context.Context, id, comparison string, shown []
 	return nil
 }
 
+// approveUnattended keeps the approval in memory, so a restart drops it with its
+// slot, and it cannot outlive the registration it completes. Caller holds mu and
+// lane.
+func (a *Authority) approveUnattended(u *unattended) {
+	u.approved = true
+	if deadline := a.settings.Now().Add(a.settings.CodeLifetime); deadline.Before(u.expires) {
+		u.expires = deadline
+	}
+	a.notePending(u.request.Client, pendingClient{name: u.Name, expires: u.expires})
+	a.audit(AuditEvent{Event: "oauth_approve", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
+}
+
+// denyUnattended drops the registration with its request. Caller holds lane.
+func (a *Authority) denyUnattended(u *unattended) {
+	a.audit(AuditEvent{Event: "oauth_deny", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
+	a.dropUnattended(u)
+}
+
+// Caller holds lane.
+func (a *Authority) dropUnattended(u *unattended) {
+	delete(a.unattended, u.request.Client)
+	a.forgetPending(u.request.Client)
+}
+
 // retire drops a registration from the window with its pending requests. Each
 // registration completes at most one approval, as its client ID names one
 // refresh family. It reports whether anything was pending. Caller holds mu.
@@ -666,6 +694,12 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	if errors.Is(err, errDenied) {
 		d, code, err = a.finishTerminal(owner, browser)
 	}
+	return a.callback(d, code, err)
+}
+
+// callback is the client's redirect with its authorization response, or why
+// a finish path issued no code.
+func (a *Authority) callback(d delivery, code string, err error) (string, error) {
 	if errors.Is(err, errDenied) {
 		return "", errDenied
 	}
@@ -712,6 +746,8 @@ func (a *Authority) finishTerminal(owner, browser string) (delivery, string, err
 	return d, code, err
 }
 
+// finishUnattended refuses a request approved on the same-tab path, which only
+// finishSameTab may complete.
 func (a *Authority) finishUnattended(owner, browser string) (delivery, string, error) {
 	a.lane.Lock()
 	defer a.lane.Unlock()
@@ -719,7 +755,7 @@ func (a *Authority) finishUnattended(owner, browser string) (delivery, string, e
 	a.pruneUnattended()
 	var u *unattended
 	for _, entry := range a.unattended {
-		if entry.approved && matches(entry.request.owner, owner) {
+		if entry.approved && entry.request.receipt == "" && matches(entry.request.owner, owner) {
 			u = entry
 		}
 	}
@@ -727,6 +763,16 @@ func (a *Authority) finishUnattended(owner, browser string) (delivery, string, e
 		return delivery{}, "", errDenied
 	}
 
+	d, code, err := a.collect(u, browser)
+	if err == nil {
+		a.dropUnattended(u)
+	}
+	return d, code, err
+}
+
+// collect issues the code of an approved unattended request to the browser
+// that started it. Caller holds lane.
+func (a *Authority) collect(u *unattended, browser string) (delivery, string, error) {
 	d := delivery{grant: u.request.grant, State: u.request.state}
 	d.Expires = u.expires
 	code := secret()
@@ -745,9 +791,5 @@ func (a *Authority) finishUnattended(owner, browser string) (delivery, string, e
 		// The issued code inherits the deadline set by approval.
 		return put(tx, "codes", code, d.grant)
 	})
-	if err == nil {
-		delete(a.unattended, u.request.Client)
-		a.forgetPending(u.request.Client)
-	}
 	return d, code, err
 }

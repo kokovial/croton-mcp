@@ -162,6 +162,26 @@ func TestTailnetServeStartup(t *testing.T) {
 	})
 }
 
+// callbackStartup returns the tailnet flags a callback flag needs, naming a
+// missing certificate, and a check that serve refuses to start with an error.
+func callbackStartup(t *testing.T) (others []string, requireError func(t *testing.T, want string, flags ...string)) {
+	t.Helper()
+	config := writeServerConfig(t, fixtureBridge(t))
+	dir := httpStateDir(t)
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	others = []string{
+		"--tailnet-bind=100.64.0.0:8443", "--tailnet-url=https://node.tail.test:8443", "--tailnet-id=Towner.test",
+		"--tailnet-owner=7", "--tailnet-tls-cert=" + missing, "--tailnet-tls-key=" + missing,
+	}
+	return others, func(t *testing.T, want string, flags ...string) {
+		t.Helper()
+		args := append([]string{"serve", "--config", config, "--authorizer", "owner", "--state-dir", dir}, flags...)
+		if err := run(t.Context(), args, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != want {
+			t.Errorf("%q: startup error = %v, want %s", flags, err, want)
+		}
+	}
+}
+
 func TestTailnetDraftCallback(t *testing.T) {
 	const (
 		callback = "https://client.test/callback"
@@ -169,20 +189,7 @@ func TestTailnetDraftCallback(t *testing.T) {
 		invalid  = "use --tailnet-draft-callback with one exact HTTPS redirect URL"
 		unread   = "cannot read --tailnet-draft-callback. Check the flags before it"
 	)
-	config := writeServerConfig(t, fixtureBridge(t))
-	dir := httpStateDir(t)
-	missing := filepath.Join(t.TempDir(), "missing.pem")
-	others := []string{
-		"--tailnet-bind=100.64.0.0:8443", "--tailnet-url=https://node.tail.test:8443", "--tailnet-id=Towner.test",
-		"--tailnet-owner=7", "--tailnet-tls-cert=" + missing, "--tailnet-tls-key=" + missing,
-	}
-	requireError := func(t *testing.T, want string, flags ...string) {
-		t.Helper()
-		args := append([]string{"serve", "--config", config, "--authorizer", "owner", "--state-dir", dir}, flags...)
-		if err := run(t.Context(), args, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != want {
-			t.Errorf("%q: startup error = %v, want %s", flags, err, want)
-		}
-	}
+	others, requireError := callbackStartup(t)
 	with := func(value string, flags ...string) []string {
 		return append([]string{"--tailnet-draft-callback", value}, flags...)
 	}
@@ -232,5 +239,100 @@ func TestTailnetDraftCallback(t *testing.T) {
 	// An accepted callback leaves startup to the next check, the missing certificate.
 	for _, value := range []string{callback, callback + "/", callback + "?source=test", "https://client.test:8443/callback"} {
 		requireError(t, "tailnet TLS unavailable", with(value, others...)...)
+	}
+}
+
+func TestSameTabStartup(t *testing.T) {
+	const (
+		callback = "https://client.test/callback"
+		alone    = "--tailnet-same-tab-callback needs --tailnet-bind, --tailnet-url, --tailnet-id, --tailnet-owner, --tailnet-tls-cert and --tailnet-tls-key"
+		invalid  = "use --tailnet-same-tab-callback with one exact HTTPS redirect URL on a host name"
+		unread   = "cannot read --tailnet-same-tab-callback. Check the flags before it"
+	)
+	others, requireError := callbackStartup(t)
+	with := func(value string, flags ...string) []string {
+		return append([]string{"--tailnet-same-tab-callback", value}, flags...)
+	}
+
+	requireError(t, alone, with(callback)...)
+	requireError(t, alone, with(callback, "--tailnet-draft-callback", callback)...)
+	requireError(t, unread, append([]string{"--tailnet-bind"}, with(callback, others[1:]...)...)...)
+	for _, value := range []string{
+		"", "http://client.test/callback", callback + "#part", callback + "," + callback, "https://192.0.2.1/callback", "https://[2001:db8::1]/callback",
+		"https://*.client.test/callback", "https://client.test;/callback", "https://xn--a.test/callback", "https://\u212alient.test/callback",
+		callback + ",HTTPS://other.test/callback", callback + ",http://127.0.0.1:38123/callback", callback + ",app.test:/callback",
+		callback + ", https://other.test/callback", callback + ",https://other.test/callback?source=test",
+	} {
+		requireError(t, invalid, with(value, others...)...)
+		requireError(t, invalid, with(value, with(callback, others...)...)...)
+	}
+	requireError(t, invalid, append(slices.Clone(others), "--tailnet-same-tab-callback")...)
+	// An accepted callback leaves startup to the next check, the missing
+	// certificate, with or without a draft callback.
+	for _, value := range []string{
+		callback, callback + "?source=test", "https://Client.test:8443/callback", "https://xn--bcher-kva.test/callback", "https://r3---sn.test/callback",
+		callback + "?origins=https://one.test,https://two.test", callback + ",second",
+	} {
+		requireError(t, "tailnet TLS unavailable", with(value, others...)...)
+		requireError(t, "tailnet TLS unavailable", with(value, append([]string{"--tailnet-draft-callback=https://other.test/callback"}, others...)...)...)
+	}
+
+	// With a certificate, startup compares the host names of both origins and
+	// then fails to bind an address that no node has.
+	const (
+		otherHost = "--tailnet-same-tab-callback needs the public origin and --tailnet-url on the same host name"
+		accepted  = "tailnet listener unavailable"
+	)
+	tlsDir := t.TempDir()
+	testTLS(t, tlsDir)
+	cert, key := filepath.Join(tlsDir, "cert.pem"), filepath.Join(tlsDir, "key.pem")
+	private := func(origin string) []string {
+		return []string{
+			"--tailnet-bind=100.64.0.0:8443", "--tailnet-url=" + origin, "--tailnet-id=Towner.test",
+			"--tailnet-owner=7", "--tailnet-tls-cert=" + cert, "--tailnet-tls-key=" + key,
+		}
+	}
+	funnel := newFunnelFixture(t, writeServerConfig(t, fixtureBridge(t)))
+	bind := "--bind=" + strings.TrimPrefix(funnel.target, "http://")
+	for _, test := range []struct {
+		private, want string
+		public        []string
+	}{
+		{"https://node.tail.test:8443", accepted, []string{"--public-url=https://node.tail.test"}},
+		{"https://node.tail.test:8443", accepted, []string{"--public-url=https://NODE.tail.test:443/"}},
+		{"https://127.0.0.1:8443", accepted, []string{"--tls-cert=" + cert, "--tls-key=" + key}},
+		{"https://node.tail.test:8443", otherHost, []string{"--public-url=https://mail.test"}},
+		{"https://node.tail.test:8443", otherHost, []string{"--public-url=https://tail.test"}},
+		{"https://node.tail.test:8443", otherHost, []string{"--public-url=https://node.tail.test."}},
+		{"https://node.tail.test:8443", otherHost, []string{"--tls-cert=" + cert, "--tls-key=" + key}},
+		{"https://node.tail.test:8443", otherHost, nil},
+	} {
+		flags := append(append(private(test.private), test.public...), bind)
+		requireError(t, test.want, with(callback, flags...)...)
+		// Approval with the comparison code works across host names.
+		requireError(t, accepted, flags...)
+	}
+	// The owner is asked to publish only a Funnel host name that startup accepts.
+	for _, test := range []struct {
+		want  string
+		flags []string
+		asked bool
+	}{
+		{accepted, with(callback, private("https://croton.tail.test:8443")...), true},
+		{otherHost, with(callback, private("https://node.tail.test:8443")...), false},
+		{accepted, private("https://node.tail.test:8443"), true},
+	} {
+		asked := false
+		confirm := func(ctx context.Context, f tailscaleFunnel) error {
+			asked = true
+			return acceptFunnel(ctx, f)
+		}
+		err := runCLI(t.Context(), append(slices.Clone(funnel.args), test.flags...), io.Discard, owneroauth.Defaults(), confirm)
+		if err == nil || err.Error() != test.want || asked != test.asked {
+			t.Errorf("Funnel with %q: startup error = %v, asked = %t, want %s, %t", test.flags, err, asked, test.want, test.asked)
+		}
+	}
+	if slices.ContainsFunc(funnel.calls(t), func(call string) bool { return strings.HasPrefix(call, publishCallPrefix) }) {
+		t.Error("startup published a Funnel route it then refused")
 	}
 }

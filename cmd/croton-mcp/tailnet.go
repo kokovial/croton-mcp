@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"golang.org/x/net/idna"
 )
 
 // Tailscale assigns node addresses from these ranges.
@@ -49,23 +51,60 @@ func parsePrivateOrigin(raw string) (string, error) {
 		if ip.Is6() {
 			host = "[" + host + "]"
 		}
-	} else {
-		// Accept only names already in Origin spelling: lowercase ASCII
-		// (Punycode for IDNs), no trailing dot and no numeric final label.
-		if len(host) > 253 || ipv4Suffix.MatchString(host) {
-			return "", invalid
-		}
-		for label := range strings.SplitSeq(host, ".") {
-			if !nodeDNSLabel.MatchString(label) {
-				return "", invalid
-			}
-		}
+	} else if !originHostName(host) {
+		return "", invalid
 	}
 
 	if port != "" {
 		host += ":" + port
 	}
 	return "https://" + host, nil
+}
+
+// originHostName accepts only names already in Origin spelling: lowercase ASCII
+// (Punycode for IDNs), no trailing dot and no numeric final label.
+func originHostName(host string) bool {
+	if len(host) > 253 || ipv4Suffix.MatchString(host) {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !nodeDNSLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// browserHost checks each Punycode label, as browsers refuse a malformed one.
+var browserHost = idna.New(idna.ValidateLabels(true), idna.CheckHyphens(false), idna.BidiRule())
+
+// joinedRedirect finds a second redirect pasted after a comma, whatever its
+// scheme. It stops at the query, where a comma and a URL are the callback's data.
+var joinedRedirect = regexp.MustCompile(`(?i)^[^?]*,[a-z][a-z0-9+.-]*:/`)
+
+// validSameTabCallback reports whether raw is one HTTPS redirect on a host
+// name, not two joined by a comma. The finishing page names its origin in a
+// form-action policy, which takes only ASCII and cannot name an IP address.
+// Some other letters have an ASCII lowercase, so those are refused first.
+func validSameTabCallback(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || !owneroauth.ValidCallback(raw) || joinedRedirect.MatchString(raw) ||
+		strings.ContainsFunc(u.Hostname(), func(r rune) bool { return r > unicode.MaxASCII }) {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	_, err = browserHost.ToASCII(host)
+	return err == nil && originHostName(host)
+}
+
+var errSameTabHost = errors.New("--tailnet-same-tab-callback needs the public origin and --tailnet-url on the same host name")
+
+// sameHostName compares two origins without their ports, as browsers do when
+// they decide where a cookie goes.
+func sameHostName(a, b string) bool {
+	x, errX := url.Parse(a)
+	y, errY := url.Parse(b)
+	return errX == nil && errY == nil && x.Hostname() == y.Hostname()
 }
 
 // tailnetApproval validates the opt-in for private owner approval. The
