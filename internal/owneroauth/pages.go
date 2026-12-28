@@ -102,6 +102,24 @@ var signinPage = page("Sign in to Croton", `
 document.forms[0].submit();
 </script>`)
 
+// choicePage precedes approvePage when a client asks for mail writes that need
+// the terminal. Each checkbox is named for its scope, because the form reader
+// refuses a repeat.
+var choicePage = page("Choose permissions", `
+<dl>
+	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
+	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
+</dl>
+<p>This client asks for the permissions below. Choose which to allow. Nothing is granted until you approve your choice in the terminal.</p>
+<form method="post" action="signin" autocomplete="off">
+	<input type="hidden" name="request" value="{{.RequestID}}">
+	<input type="hidden" name="choice" value="on">
+	{{if .Reads}}<p><label><input type="checkbox" checked disabled> <code>mail.read</code> lets this client read your mail. It always comes with this request.</label></p>
+	{{end}}{{range .Offers}}{{if not .Destructive}}<p><label><input type="checkbox" name="{{.Scope}}" checked> <code>{{.Scope}}</code> lets this client {{.Allows}}.</label></p>
+	{{end}}{{end}}{{range .Offers}}{{if .Destructive}}<p><label><input type="checkbox" name="{{.Scope}}"> Destructive: <code>{{.Scope}}</code> lets this client {{.Allows}}.</label></p>
+	{{end}}{{end}}<button>Continue to the comparison code</button>
+</form>`)
+
 const draftAccess = `<p>With your approval, this client can read mail and create drafts. It cannot send, move or delete mail.</p>`
 
 var approvePage = page("Approve Croton client", `

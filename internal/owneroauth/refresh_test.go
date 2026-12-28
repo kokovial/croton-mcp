@@ -381,6 +381,24 @@ func TestOwnerOAuthRefreshTransaction(t *testing.T) {
 	requireGrantDenial(t, PostToken(a, refreshForm(client, replacement.Refresh)))
 }
 
+// signInComplete signs in from the request's browser and, where the owner must
+// choose permissions first, keeps every one on offer.
+func signInComplete(t *testing.T, a *Authority, req *authorization) (review, string) {
+	t.Helper()
+	details, owner, err := a.signin(req.browser, req.requestID)
+	if err == nil && details.Offers != nil {
+		selected := url.Values{}
+		for _, offer := range details.Offers {
+			selected.Set(offer.Scope, "on")
+		}
+		details, owner, err = a.choose(req.browser, req.requestID, selected)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return details, owner
+}
+
 // PairFixture approves and exchanges a refresh-enabled grant for scope.
 func PairFixture(t *testing.T, a *Authority, scope string) (string, tokenPair) {
 	t.Helper()
@@ -391,10 +409,7 @@ func PairFixture(t *testing.T, a *Authority, scope string) (string, tokenPair) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, owner, err := a.signin(req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	details, owner := signInComplete(t, a, req)
 	if err := a.approve(t.Context(), "", details.Code, []string{details.Listing}, false); err != nil {
 		t.Fatal(err)
 	}

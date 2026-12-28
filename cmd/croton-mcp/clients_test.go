@@ -73,6 +73,14 @@ func approveClient(t *testing.T, p *httpProcess, scopes ...string) approvedClien
 	_, body = p.request(t, "GET", "/authorize?"+query.Encode(), "", "", 200)
 	signin := url.Values{"request": {field(body, `name="request" value="([^"]+)"`)}}
 	_, body = p.request(t, "POST", "/owner/signin", clientForm, signin.Encode(), 200)
+	if offered := regexp.MustCompile(`name="(mail\.[a-z_.]+)"`).FindAllSubmatch(body, -1); offered != nil {
+		// Keep every permission the client asked for.
+		choice := url.Values{"request": signin["request"], "choice": {"on"}}
+		for _, scope := range offered {
+			choice.Set(string(scope[1]), "on")
+		}
+		_, body = p.request(t, "POST", "/owner/signin", clientForm, choice.Encode(), 200)
+	}
 	code := field(body, `<strong>([^<]+)</strong>`)
 	client.finish = url.Values{"owner": {field(body, `name="owner" value="([^"]+)"`)}, "request": signin["request"]}
 

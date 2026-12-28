@@ -63,7 +63,9 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    must arrive while the window is open. The sign-in page shows the
    self-reported client name, full redirect URI and comparison code. Select
    **Copy code**. If clipboard access is unavailable, copy the selected code
-   manually.
+   manually. A client that asks for mail writes first gets a choice of
+   [permissions](INSTALL.md#limit-an-http-client-to-part-of-mailorganize-or-mailsend),
+   and `approve` lists its request, with the scopes you chose, only after that.
 3. Run `croton-mcp approve` in the terminal. It lists each pending request's
    self-reported client name, client ID, full redirect URI, exact resource,
    requested scopes and S256 challenge, and waits for one if none is pending.

@@ -60,10 +60,7 @@ func TestRemoteWriteGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, owner, err := a.signin(req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	details, owner := signInComplete(t, a, req)
 	stop, err := a.ListenOwner(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -269,10 +266,7 @@ func terminalPair(t *testing.T, a *Authority, dir, scope string) (tokenPair, str
 	if err != nil {
 		t.Fatal(err)
 	}
-	details, owner, err := a.signin(req.browser, req.requestID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	details, owner := signInComplete(t, a, req)
 	stop, err := a.ListenOwner(t.Context())
 	if err != nil {
 		t.Fatal(err)
