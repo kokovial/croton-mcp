@@ -117,15 +117,15 @@ func TestOrganizeScopes(t *testing.T) {
 		}
 
 		// A valid call to each tool passes the write dispatch, which admits only a
-		// write scope the bearer holds. Default omits writes and SMTP, and Set
-		// configures both. Only Archive and Trash need explicit writes.
+		// write scope the bearer holds, with writes explicit or omitted and with
+		// SMTP or without. Only Archive and Trash need explicit writes.
 		t.Run("Dispatch", func(t *testing.T) {
-			dispatch := func(label string, writes bridge.WritesConfig, forward *bridge.ForwardConfig, unavailable ...string) {
+			dispatch := func(label string, writes bridge.WritesConfig, forward *bridge.ForwardConfig) {
 				settings := owneroauth.Settings{RemoteForward: forward != nil}
 				settings.SetWrites(writes)
 				for scope, tools := range narrowTools {
 					for _, name := range tools {
-						if slices.Contains(unavailable, name) {
+						if !settings.ExplicitWrites && (name == "archive_mail" || name == "trash_mail") {
 							continue
 						}
 						t.Run(label+"/"+scope+"/"+name, func(t *testing.T) {
@@ -139,8 +139,10 @@ func TestOrganizeScopes(t *testing.T) {
 					}
 				}
 			}
-			dispatch("Default", bridge.WritesConfig{}, nil, "archive_mail", "trash_mail")
-			dispatch("Set", bridge.WritesConfig{Enabled: new(true)}, &smtp)
+			dispatch("Explicit", bridge.WritesConfig{Enabled: new(true)}, nil)
+			dispatch("Explicit with SMTP", bridge.WritesConfig{Enabled: new(true)}, &smtp)
+			dispatch("Omitted", bridge.WritesConfig{}, nil)
+			dispatch("Omitted with SMTP", bridge.WritesConfig{}, &smtp)
 		})
 	})
 

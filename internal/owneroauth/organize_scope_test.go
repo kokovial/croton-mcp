@@ -120,8 +120,8 @@ func TestOrganizeScopePair(t *testing.T) {
 		requireSentences(t, display, every)
 	})
 
-	// A narrower grant never widens, writes off leaves it only read, and
-	// writes on restores it.
+	// Without SMTP, a narrower grant dispatches after a refresh and never widens,
+	// writes off leaves it only read, and writes on restores it.
 	t.Run("Writes off", func(t *testing.T) {
 		for scope := range organizeSentences {
 			if scope == ScopeOrganize {
@@ -137,6 +137,7 @@ func TestOrganizeScopePair(t *testing.T) {
 				}
 			}
 			pair = rotate(t, a, client, pair, requested)
+			requireDispatch(t, a, pair.Access, scope)
 
 			a = reopenTest(t, a, dir, off)
 			a.start()
@@ -151,7 +152,9 @@ func TestOrganizeScopePair(t *testing.T) {
 			requireDispatch(t, a, pair.Access, "")
 			requireInvalidScope(t, a, client, pair, scope)
 			pair = rotate(t, a, client, pair, ScopeRead)
-			rotate(t, reopenTest(t, a, dir, on), client, pair, requested)
+			a = reopenTest(t, a, dir, on)
+			pair = rotate(t, a, client, pair, requested)
+			requireDispatch(t, a, pair.Access, scope)
 		}
 	})
 }
