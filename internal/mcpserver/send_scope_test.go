@@ -30,14 +30,14 @@ var narrowSendTools = map[string][]string{
 
 func TestSendScopes(t *testing.T) {
 	settings := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}
-	writers := append(slices.Clone(mailWriteTools), listSenderAddressesTool)
+	full := grantAccess(settings)
 
 	// mail.read with one scope offers the reads and that scope's tools. Every
 	// other writer is refused and audited before Bridge or SMTP.
 	t.Run("Catalog", func(t *testing.T) {
 		f := draftFixture(t)
 		var audit auditLog
-		server, p := fullDraftEndpoint(t, f, audit.Auditor(), grantAccess(settings))
+		server, p := fullDraftEndpoint(t, f, audit.Auditor(), full)
 		noSMTP, noWrites := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true}, owneroauth.Settings{}
 		withoutSMTP := httpEndpoint(t, f.store.adapter, noSMTP, nil, "", nil, nil, grantAccess(noSMTP), 10*time.Second)
 		withoutWrites := httpEndpoint(t, f.store.adapter, noWrites, &p.config, "", nil, nil, grantAccess(noWrites), 10*time.Second)
@@ -46,23 +46,11 @@ func TestSendScopes(t *testing.T) {
 			t.Run(scope, func(t *testing.T) {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
 				requireCatalog(t, session, slices.Concat(readTools, tools)...)
-				connections := bridgeConnections(f)
-				for _, name := range writers {
-					if slices.Contains(tools, name) {
-						// An offered tool's handler refuses this argument.
-						requireToolError(t, callTool(t, session, name, map[string]any{"unknown": true}), errInvalidArgument)
-						continue
-					}
-					audit.Reset()
-					requireRefused(t, session, name)
-					if want := `{"event":"tool_call","tool":"` + name + `","outcome":"error","code":"access_denied","client_id":"n","client_name":""}` + "\n"; audit.String() != want {
-						t.Fatalf("audit = %q, want %q", audit.String(), want)
-					}
+				for _, name := range tools {
+					// An offered tool's handler refuses this argument.
+					requireToolError(t, callTool(t, session, name, map[string]any{"unknown": true}), errInvalidArgument)
 				}
-				f.requireNoBridge(t, "a refused writer")
-				if bridgeConnections(f) != connections || p.connections.Load() != 0 {
-					t.Fatal("a refused writer connected to Bridge or SMTP")
-				}
+				requireWithheld(t, f, p, &audit, session, tools)
 				sends, quota := slices.Contains(tools, sendDraftTool), ""
 				if sends {
 					quota = "checked"
@@ -78,7 +66,7 @@ func TestSendScopes(t *testing.T) {
 				for _, server := range []*httptest.Server{withoutSMTP, withoutWrites} {
 					session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
 					requireCatalog(t, session, readTools...)
-					requireRefused(t, session, writers...)
+					requireRefused(t, session, scopedWriters...)
 					requireStatus(t, session, false, false, "")
 				}
 			})
@@ -95,7 +83,7 @@ func TestSendScopes(t *testing.T) {
 					writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
 						t.Helper()
 						smtp := newSMTPPeer(t, "", "").config
-						server := httpEndpoint(t, adapter, settings, &smtp, exportDir, nil, nil, grantAccess(settings), 10*time.Second)
+						server := httpEndpoint(t, adapter, settings, &smtp, exportDir, nil, nil, full, 10*time.Second)
 						return seenClient(t, server, "mail.read,"+scope, "2026-07-28")
 					})
 				})
@@ -107,7 +95,7 @@ func TestSendScopes(t *testing.T) {
 			f := plainForwardFixture(t)
 			p := newSMTPPeer(t, "", "")
 			requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
-			server := forwardEndpoint(t, f, p.config, nil, grantAccess(settings))
+			server := forwardEndpoint(t, f, p.config, nil, full)
 			whole, messages := seenClient(t, server, "mail.send", "2026-07-28"), seenClient(t, server, "mail.send.messages", "2026-07-28")
 			for _, session := range []*mcp.ClientSession{whole, messages} {
 				requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "accepted")
@@ -124,7 +112,7 @@ func TestSendScopes(t *testing.T) {
 			f := plainForwardFixture(t)
 			p := newSMTPPeer(t, "", "lost final reply")
 			requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
-			session := seenClient(t, forwardEndpoint(t, f, p.config, nil, grantAccess(settings)), "mail.send.messages", "2026-07-28")
+			session := seenClient(t, forwardEndpoint(t, f, p.config, nil, full), "mail.send.messages", "2026-07-28")
 			requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "unknown")
 			// The uncertain send keeps its slot, so Croton cannot resend it.
 			requireToolError(t, callTool(t, session, sendMailTool, args), "quota_reached")
@@ -142,7 +130,7 @@ func TestSendScopes(t *testing.T) {
 				if p.data.Load() != 0 {
 					return owneroauth.BearerAccess{}, false
 				}
-				return grantAccess(settings)(token)
+				return full(token)
 			}
 			session := seenClient(t, forwardEndpoint(t, f, p.config, nil, access), "mail.send.messages", "2026-07-28")
 			requireToolError(t, callTool(t, session, sendMailTool, args), errAccessDenied)
@@ -154,35 +142,7 @@ func TestSendScopes(t *testing.T) {
 
 	// Each tool of mail.send is in exactly one of the two scopes.
 	t.Run("Complete", func(t *testing.T) {
-		group := []string{
-			"send_mail", "send_mail_with_attachments", "reply_mail", "reply_mail_with_attachments", "reply_all_mail",
-			"send_forward", "forward_with_attachments", "send_draft", "unsubscribe",
-		}
-		slices.Sort(group)
-		scopes := 0
-		var covered []string
-		for _, narrow := range owneroauth.NarrowScopes {
-			if narrow.Group != owneroauth.ScopeSend {
-				continue
-			}
-			scopes++
-			if !slices.Equal(slices.Sorted(slices.Values(narrow.Tools)), slices.Sorted(slices.Values(narrowSendTools[narrow.Scope]))) {
-				t.Fatalf("%s grants %v, want %v", narrow.Scope, narrow.Tools, narrowSendTools[narrow.Scope])
-			}
-			covered = append(covered, narrow.Tools...)
-		}
-		slices.Sort(covered)
-
-		var granted []string
-		for name, scope := range mailGroups {
-			if scope == bridge.WriteGroupSend {
-				granted = append(granted, name)
-			}
-		}
-		slices.Sort(granted)
-		if scopes != 2 || len(group) != 9 || !slices.Equal(covered, group) || !slices.Equal(granted, group) {
-			t.Fatalf("mail.send grants %v and its %d narrow scopes %v, want %v", granted, scopes, covered, group)
-		}
+		requireNarrowed(t, owneroauth.ScopeSend, narrowSendTools, sendTools)
 	})
 }
 
@@ -239,15 +199,7 @@ func TestSortAndSendGrant(t *testing.T) {
 
 		// A valid call to each writer passes the authority's dispatch.
 		t.Run(label, func(t *testing.T) {
-			for _, name := range granted {
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
-						t.Helper()
-						return seenClient(t, authorityEndpoint(t, a, origin, settings, adapter, newSMTPPeer(t, "", "").config, exportDir), token, "2026-07-28")
-					})
-				})
-			}
+			requireWriteCalls(t, a, origin, settings, token, granted)
 		})
 	}
 
@@ -256,10 +208,7 @@ func TestSortAndSendGrant(t *testing.T) {
 	requireGrant("Paired", a, token)
 
 	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {refresh}, "resource": {origin + "/mcp"}}
-	r := httptest.NewRequest(http.MethodPost, origin+"/token", strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	a.ServeHTTP(w, r)
+	w := postToken(a, origin, form)
 	var pair struct {
 		Access string `json:"access_token"`
 	}

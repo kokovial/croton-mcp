@@ -48,9 +48,67 @@ func grantAccess(settings owneroauth.Settings) func(string) (owneroauth.BearerAc
 	}
 }
 
+// scopedWriters is every tool some scope other than mail.read grants.
+var scopedWriters = append(slices.Clone(mailWriteTools), listSenderAddressesTool)
+
+// requireWithheld requires every writer but granted to be refused and audited
+// before Bridge or SMTP.
+func requireWithheld(t *testing.T, f *forwardFixture, p *smtpPeer, audit *auditLog, session *mcp.ClientSession, granted []string) {
+	t.Helper()
+	connections := bridgeConnections(f)
+	for _, name := range scopedWriters {
+		if slices.Contains(granted, name) {
+			continue
+		}
+		audit.Reset()
+		requireRefused(t, session, name)
+		if want := `{"event":"tool_call","tool":"` + name + `","outcome":"error","code":"access_denied","client_id":"n","client_name":""}` + "\n"; audit.String() != want {
+			t.Fatalf("audit = %q, want %q", audit.String(), want)
+		}
+	}
+	f.requireNoBridge(t, "a refused writer")
+	if bridgeConnections(f) != connections || p.connections.Load() != 0 {
+		t.Fatal("a refused writer connected to Bridge or SMTP")
+	}
+}
+
+// requireNarrowed requires the narrower scopes of group to be exactly want, and
+// both they and group to grant exactly tools.
+func requireNarrowed(t *testing.T, group string, want map[string][]string, tools []string) {
+	t.Helper()
+	scopes := 0
+	var covered []string
+	for _, narrow := range owneroauth.NarrowScopes {
+		if narrow.Group != group {
+			continue
+		}
+		scopes++
+		if !slices.Equal(slices.Sorted(slices.Values(narrow.Tools)), slices.Sorted(slices.Values(want[narrow.Scope]))) {
+			t.Fatalf("%s grants %v, want %v", narrow.Scope, narrow.Tools, want[narrow.Scope])
+		}
+		covered = append(covered, narrow.Tools...)
+	}
+	if scopes != len(want) {
+		t.Fatalf("%d narrow scopes, want %d", scopes, len(want))
+	}
+	slices.Sort(covered)
+	covered = slices.Compact(covered)
+
+	var granted []string
+	for name, scope := range mailGroups {
+		if scope == group {
+			granted = append(granted, name)
+		}
+	}
+	slices.Sort(granted)
+	tools = slices.Sorted(slices.Values(tools))
+	if !slices.Equal(granted, tools) || !slices.Equal(covered, tools) {
+		t.Fatalf("%s grants %v and its narrow scopes %v, want %v", group, granted, covered, tools)
+	}
+}
+
 func TestOrganizeScopes(t *testing.T) {
 	full := grantAccess(owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true})
-	writers := append(slices.Clone(mailWriteTools), listSenderAddressesTool)
 
 	// mail.read with one narrower scope offers the reads and that scope's
 	// tools, less those the settings leave out, whichever others are on.
@@ -81,7 +139,7 @@ func TestOrganizeScopes(t *testing.T) {
 							absent = append(absent, "archive_mail", "trash_mail")
 						}
 						if !settings.RemoteWrites {
-							absent = writers
+							absent = scopedWriters
 						}
 						export := settings.SetExport(bridge.AttachmentsConfig{ExportDir: dir})
 						endpoints = append(endpoints, endpoint{httpEndpoint(t, adapter, settings, forward, export, nil, nil, grantAccess(settings), 10*time.Second), absent})
@@ -96,7 +154,7 @@ func TestOrganizeScopes(t *testing.T) {
 					want := slices.Concat(readTools, slices.DeleteFunc(slices.Clone(tools), func(name string) bool { return slices.Contains(e.absent, name) }))
 					session := seenClient(t, e.server, "mail.read,"+scope, "2026-07-28")
 					requireCatalog(t, session, want...)
-					for _, name := range slices.Concat(readTools, writers) {
+					for _, name := range slices.Concat(readTools, scopedWriters) {
 						// An offered tool's handler refuses this argument.
 						code := errAccessDenied
 						if slices.Contains(want, name) {
@@ -154,21 +212,7 @@ func TestOrganizeScopes(t *testing.T) {
 			server, p := fullDraftEndpoint(t, f, audit.Auditor(), full)
 			for scope, tools := range narrowTools {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
-				connections := bridgeConnections(f)
-				for _, name := range writers {
-					if slices.Contains(tools, name) {
-						continue
-					}
-					audit.Reset()
-					requireRefused(t, session, name)
-					if want := `{"event":"tool_call","tool":"` + name + `","outcome":"error","code":"access_denied","client_id":"n","client_name":""}` + "\n"; audit.String() != want {
-						t.Fatalf("%s: audit = %q, want %q", scope, audit.String(), want)
-					}
-				}
-				f.requireNoBridge(t, "a refused writer")
-				if bridgeConnections(f) != connections || p.connections.Load() != 0 {
-					t.Fatal("a refused writer connected to Bridge or SMTP")
-				}
+				requireWithheld(t, f, p, &audit, session, tools)
 			}
 		})
 
@@ -245,33 +289,6 @@ func TestOrganizeScopes(t *testing.T) {
 	t.Run("Complete", func(t *testing.T) {
 		want := maps.Clone(narrowTools)
 		want[owneroauth.ScopeDraft] = []string{"create_draft", "list_sender_addresses"}
-		scopes := 0
-		var covered []string
-		for _, narrow := range owneroauth.NarrowScopes {
-			if narrow.Group != owneroauth.ScopeOrganize {
-				continue
-			}
-			scopes++
-			if !slices.Equal(slices.Sorted(slices.Values(narrow.Tools)), slices.Sorted(slices.Values(want[narrow.Scope]))) {
-				t.Fatalf("%s grants %v, want %v", narrow.Scope, narrow.Tools, want[narrow.Scope])
-			}
-			covered = append(covered, narrow.Tools...)
-		}
-		if scopes != len(want) {
-			t.Fatalf("%d narrow scopes, want %d", scopes, len(want))
-		}
-		slices.Sort(covered)
-		covered = slices.Compact(covered)
-
-		var group []string
-		for name, granted := range mailGroups {
-			if granted == bridge.WriteGroupOrganize {
-				group = append(group, name)
-			}
-		}
-		slices.Sort(group)
-		if len(organizeGroup) != 22 || !slices.Equal(group, slices.Sorted(slices.Values(organizeGroup))) || !slices.Equal(group, covered) {
-			t.Fatalf("mail.organize grants %v and the narrow scopes %v, want %v", group, covered, organizeGroup)
-		}
+		requireNarrowed(t, owneroauth.ScopeOrganize, want, organizeGroup)
 	})
 }

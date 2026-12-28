@@ -90,6 +90,30 @@ func authorityEndpoint(t *testing.T, a *owneroauth.Authority, origin string, set
 	return server
 }
 
+// requireWriteCalls makes a valid call to each writer with token, which must
+// pass a's dispatch.
+func requireWriteCalls(t *testing.T, a *owneroauth.Authority, origin string, settings owneroauth.Settings, token string, writers []string) {
+	t.Helper()
+	for _, name := range writers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
+				t.Helper()
+				return seenClient(t, authorityEndpoint(t, a, origin, settings, adapter, newSMTPPeer(t, "", "").config, exportDir), token, "2026-07-28")
+			})
+		})
+	}
+}
+
+// postToken sends form to a's token endpoint.
+func postToken(a *owneroauth.Authority, origin string, form url.Values) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, origin+"/token", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, r)
+	return w
+}
+
 // Grants an earlier build stored keep their scopes and tools across an
 // upgrade, a refresh and a restart, and none gains a narrower scope.
 func TestStoredGrantsUnchanged(t *testing.T) {
@@ -161,13 +185,6 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 			}
 		}
 	}
-	exchange := func(form url.Values) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, origin+"/token", strings.NewReader(form.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		w := httptest.NewRecorder()
-		a.ServeHTTP(w, r)
-		return w
-	}
 	// issue exchanges form for tokens with scope, once every narrower scope
 	// is refused.
 	issue := func(form url.Values, scope string) (access, refresh string) {
@@ -175,13 +192,13 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		for _, narrow := range narrower {
 			for _, wider := range []string{narrow, scope + " " + narrow} {
 				form.Set("scope", wider)
-				if w := exchange(form); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
+				if w := postToken(a, origin, form); w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"error":"invalid_scope"}` {
 					t.Fatalf("a %q grant asking for %q returned HTTP %d", scope, wider, w.Code)
 				}
 			}
 		}
 		form.Del("scope")
-		w := exchange(form)
+		w := postToken(a, origin, form)
 		var pair struct {
 			Scope   string `json:"scope"`
 			Access  string `json:"access_token"`
@@ -212,18 +229,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		// A valid call to each granted writer passes the authority's dispatch
 		// with the bearer refreshed before the restart.
 		t.Run(c.Scope, func(t *testing.T) {
-			for _, name := range tools[c.Scope] {
-				if slices.Contains(readTools, name) {
-					continue
-				}
-				t.Run(name, func(t *testing.T) {
-					t.Parallel()
-					writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
-						t.Helper()
-						return seenClient(t, authorityEndpoint(t, a, origin, settings, adapter, newSMTPPeer(t, "", "").config, exportDir), c.Access, "2026-07-28")
-					})
-				})
-			}
+			requireWriteCalls(t, a, origin, settings, c.Access, tools[c.Scope][len(readTools):])
 		})
 		access, _ := refresh(c.Client, c.Refresh, c.Scope)
 		requireGrant(access, c.Scope)
