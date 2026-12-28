@@ -535,12 +535,12 @@ Croton grants what the client asked for or nothing, so if the sentences allow
 too much, do not approve: change what the client requests.
 
 Croton never advertises these scopes, so a client that requests the advertised
-ones asks for all of `mail.organize` and `mail.send`. An existing
-grant never changes: to narrow a client, unpair it, then pair it again. The settings for Archive and
-Trash, exports and sender addresses still decide which tools exist. The scopes
-are for HTTP only; `writes.groups` does not take them. A build from
-before these scopes ignores them, so after a rollback such a client keeps only
-its other scopes.
+ones asks for all of `mail.organize` and, with `forward.smtpPort` set, all of
+`mail.send`. An existing grant never changes: to narrow a client, unpair it,
+then pair it again. The settings for Archive and Trash, exports and sender
+addresses still decide which tools exist. The scopes are for HTTP only;
+`writes.groups` does not take them. A build from before these scopes ignores
+them, so after a rollback such a client keeps only its other scopes.
 
 ### Limit local writes by group
 

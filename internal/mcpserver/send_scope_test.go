@@ -46,10 +46,6 @@ func TestSendScopes(t *testing.T) {
 			t.Run(scope, func(t *testing.T) {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
 				requireCatalog(t, session, slices.Concat(readTools, tools)...)
-				for _, name := range tools {
-					// An offered tool's handler refuses this argument.
-					requireToolError(t, callTool(t, session, name, map[string]any{"unknown": true}), errInvalidArgument)
-				}
 				requireWithheld(t, f, p, &audit, session, tools)
 				sends, quota := slices.Contains(tools, sendDraftTool), ""
 				if sends {
@@ -111,24 +107,32 @@ func TestSendScopes(t *testing.T) {
 		t.Run("Unknown", func(t *testing.T) {
 			f := plainForwardFixture(t)
 			p := newSMTPPeer(t, "", "lost final reply")
-			requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+			requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
 			session := seenClient(t, forwardEndpoint(t, f, p.config, nil, full), "mail.send.messages", "2026-07-28")
 			requireRemoteOutcome(t, callTool(t, session, sendMailTool, args), "unknown")
-			// The uncertain send keeps its slot, so Croton cannot resend it.
-			requireToolError(t, callTool(t, session, sendMailTool, args), "quota_reached")
 			if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 1 {
 				t.Fatal("expected one submission attempt and no resend")
 			}
+			// The uncertain send keeps its slot, and a resend had one to spend.
+			if forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin) != nil ||
+				forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin) != forwardpolicy.ErrLimit {
+				t.Fatal("expected the uncertain send to spend one of two slots")
+			}
 		})
 
-		// The grant ends once DATA reached Bridge, so only the check before the
-		// message's last dot remains.
+		// The grant ends once the message's text reached Bridge, so only its
+		// last dot remains. An earlier check holds the text back, so the wait
+		// ends without it and the grant stands.
 		t.Run("Revoked", func(t *testing.T) {
 			f := plainForwardFixture(t)
 			p := newSMTPPeer(t, "", "")
 			access := func(token string) (owneroauth.BearerAccess, bool) {
 				if p.data.Load() != 0 {
-					return owneroauth.BearerAccess{}, false
+					select {
+					case <-p.text:
+						return owneroauth.BearerAccess{}, false
+					case <-time.After(3 * time.Second):
+					}
 				}
 				return full(token)
 			}

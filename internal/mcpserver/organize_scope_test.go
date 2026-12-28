@@ -51,13 +51,15 @@ func grantAccess(settings owneroauth.Settings) func(string) (owneroauth.BearerAc
 // scopedWriters is every tool some scope other than mail.read grants.
 var scopedWriters = append(slices.Clone(mailWriteTools), listSenderAddressesTool)
 
-// requireWithheld requires every writer but granted to be refused and audited
-// before Bridge or SMTP.
+// requireWithheld calls every writer in turn. Those in granted must reach their
+// handler, and every other must be refused and audited before Bridge or SMTP.
 func requireWithheld(t *testing.T, f *forwardFixture, p *smtpPeer, audit *auditLog, session *mcp.ClientSession, granted []string) {
 	t.Helper()
 	connections := bridgeConnections(f)
 	for _, name := range scopedWriters {
 		if slices.Contains(granted, name) {
+			// An offered tool's handler refuses this argument.
+			requireToolError(t, callTool(t, session, name, map[string]any{"unknown": true}), errInvalidArgument)
 			continue
 		}
 		audit.Reset()
