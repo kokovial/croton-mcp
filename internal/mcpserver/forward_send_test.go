@@ -46,6 +46,8 @@ type smtpPeer struct {
 	// text closes at the first line after a message's headers.
 	text     chan struct{}
 	textOnce sync.Once
+	// serving counts the accepted connections the peer is still reading.
+	serving sync.WaitGroup
 }
 
 // to holds every RCPT line of the envelope in order.
@@ -123,9 +125,11 @@ func newSMTPPeer(t *testing.T, mode, fault string) *smtpPeer {
 			if err != nil {
 				return
 			}
+			peer.serving.Add(1)
 			peer.connections.Add(1)
 			peer.serve(conn, policy, mode, fault)
 			conn.Close()
+			peer.serving.Done()
 		}
 	}()
 	t.Cleanup(func() {

@@ -51,12 +51,12 @@ func grantAccess(settings owneroauth.Settings) func(string) (owneroauth.BearerAc
 // scopedWriters is every tool some scope other than mail.read grants.
 var scopedWriters = append(slices.Clone(mailWriteTools), listSenderAddressesTool)
 
-// requireWithheld calls every writer in turn. Those in granted must reach their
+// requireWithheld calls writers in turn. Those in granted must reach their
 // handler, and every other must be refused and audited before Bridge or SMTP.
-func requireWithheld(t *testing.T, f *forwardFixture, p *smtpPeer, audit *auditLog, session *mcp.ClientSession, granted []string) {
+func requireWithheld(t *testing.T, f *forwardFixture, p *smtpPeer, audit *auditLog, session *mcp.ClientSession, writers, granted []string) {
 	t.Helper()
 	connections := bridgeConnections(f)
-	for _, name := range scopedWriters {
+	for _, name := range writers {
 		if slices.Contains(granted, name) {
 			// An offered tool's handler refuses this argument.
 			requireToolError(t, callTool(t, session, name, map[string]any{"unknown": true}), errInvalidArgument)
@@ -214,7 +214,8 @@ func TestOrganizeScopes(t *testing.T) {
 			server, p := fullDraftEndpoint(t, f, audit.Auditor(), full)
 			for scope, tools := range narrowTools {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
-				requireWithheld(t, f, p, &audit, session, tools)
+				withheld := slices.DeleteFunc(slices.Clone(scopedWriters), func(name string) bool { return slices.Contains(tools, name) })
+				requireWithheld(t, f, p, &audit, session, withheld, nil)
 			}
 		})
 

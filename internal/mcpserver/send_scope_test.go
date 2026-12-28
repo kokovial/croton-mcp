@@ -46,7 +46,7 @@ func TestSendScopes(t *testing.T) {
 			t.Run(scope, func(t *testing.T) {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
 				requireCatalog(t, session, slices.Concat(readTools, tools)...)
-				requireWithheld(t, f, p, &audit, session, tools)
+				requireWithheld(t, f, p, &audit, session, scopedWriters, tools)
 				sends, quota := slices.Contains(tools, sendDraftTool), ""
 				if sends {
 					quota = "checked"
@@ -138,6 +138,8 @@ func TestSendScopes(t *testing.T) {
 			}
 			session := seenClient(t, forwardEndpoint(t, f, p.config, nil, access), "mail.send.messages", "2026-07-28")
 			requireToolError(t, callTool(t, session, sendMailTool, args), errAccessDenied)
+			// A dot sent before the refusal counts once the peer has read it.
+			p.serving.Wait()
 			if p.data.Load() != 1 || len(p.deliveries) != 0 {
 				t.Fatal("a revoked bearer completed the message, or never reached DATA")
 			}
