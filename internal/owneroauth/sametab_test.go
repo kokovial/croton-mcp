@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
@@ -632,24 +631,5 @@ func TestSameTab(t *testing.T) {
 // holds the authority lock, and redeems the code.
 func (f *tailnetFixture) collectReceipt(t *testing.T, p *tailnetPending, receipt string) {
 	t.Helper()
-	f.a.mu.Lock()
-	finished := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		finished <- publicRequest(f.a, "POST", "/owner/finish", url.Values{"receipt": {receipt}}, p.cookies, nil)
-	}()
-	var w *httptest.ResponseRecorder
-	select {
-	case w = <-finished:
-	case <-time.After(5 * time.Second):
-	}
-	f.a.mu.Unlock()
-	if w == nil || w.Code != http.StatusSeeOther {
-		t.Fatal("the original browser did not finish")
-	}
-	location, err := url.Parse(w.Header().Get("Location"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := &authorization{grant: grant{Client: p.clientID, Redirect: p.redirect, Resource: issuer + "/mcp"}}
-	requireScope(t, f.a, IssuedPair(t, PostToken(f.a, codeForm(location.Query().Get("code"), req))), ScopeRead)
+	f.exchange(t, p, f.finishDuringWrite(t, p, url.Values{"receipt": {receipt}}))
 }

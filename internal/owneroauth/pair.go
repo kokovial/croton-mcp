@@ -312,9 +312,13 @@ func (a *Authority) privatelyApprovable(client registration, redirect string, sc
 	if scopes.ExactOne(ScopeRead) {
 		return true
 	}
-	callback := a.settings.Tailnet.DraftCallback
-	return callback != "" && a.settings.RemoteWrites && scopes.Matches(ScopeRead, ScopeDraft) &&
-		redirect == callback && slices.Equal(client.Redirects, []string{callback})
+	return a.settings.RemoteWrites && scopes.Matches(ScopeRead, ScopeDraft) && client.returnsOnlyTo(a.settings.Tailnet.DraftCallback, redirect)
+}
+
+// returnsOnlyTo reports whether a request for redirect comes from a client
+// whose only redirect is byte for byte the configured callback, if there is one.
+func (client registration) returnsOnlyTo(callback, redirect string) bool {
+	return callback != "" && redirect == callback && slices.Equal(client.Redirects, []string{callback})
 }
 
 func (a *Authority) authorize(q url.Values) (*authorization, error) {
@@ -404,7 +408,7 @@ func (a *Authority) authorize(q url.Values) (*authorization, error) {
 	}
 	if u != nil {
 		u.request = request
-		if a.sameTabApprovable(client, raw) {
+		if client.returnsOnlyTo(a.settings.Tailnet.SameTabCallback, raw) {
 			request.handoff = secret()
 		}
 	} else {
@@ -690,17 +694,19 @@ func (a *Authority) finish(owner, browser string) (string, error) {
 	if errors.Is(err, errDenied) {
 		d, code, err = a.finishTerminal(owner, browser)
 	}
+	return a.callback(d, code, err)
+}
+
+// callback is the client's redirect with its authorization response, or why
+// a finish path issued no code.
+func (a *Authority) callback(d delivery, code string, err error) (string, error) {
 	if errors.Is(err, errDenied) {
 		return "", errDenied
 	}
 	if err != nil {
 		return "", errState
 	}
-	return a.callback(d, code), nil
-}
 
-// callback is the client's redirect with its authorization response.
-func (a *Authority) callback(d delivery, code string) string {
 	target, _ := url.Parse(d.Redirect)
 	query := url.Values{"code": {code}, "iss": {a.issuer}}
 	if d.State != "" {
@@ -710,7 +716,7 @@ func (a *Authority) callback(d delivery, code string) string {
 		target.RawQuery += "&"
 	}
 	target.RawQuery += query.Encode()
-	return target.String()
+	return target.String(), nil
 }
 
 func (a *Authority) finishTerminal(owner, browser string) (delivery, string, error) {

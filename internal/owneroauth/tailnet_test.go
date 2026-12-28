@@ -288,13 +288,13 @@ func (f *tailnetFixture) finish(t *testing.T, p *tailnetPending, form url.Values
 	return callback
 }
 
-// finishDuringWrite continues after approval while a mail write in flight
-// holds the authority lock, and returns the callback.
-func (f *tailnetFixture) finishDuringWrite(t *testing.T, p *tailnetPending) *url.URL {
+// finishDuringWrite posts the finish form from p's browser while a mail write
+// in flight holds the authority lock, and returns the callback.
+func (f *tailnetFixture) finishDuringWrite(t *testing.T, p *tailnetPending, form url.Values) *url.URL {
 	t.Helper()
 	f.a.mu.Lock()
 	finished := make(chan *httptest.ResponseRecorder, 1)
-	go func() { finished <- publicRequest(f.a, "POST", "/owner/finish", p.finishForm(), p.cookies, nil) }()
+	go func() { finished <- publicRequest(f.a, "POST", "/owner/finish", form, p.cookies, nil) }()
 	var w *httptest.ResponseRecorder
 	select {
 	case w = <-finished:
@@ -736,7 +736,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if pairedCount(t, f.a) != 0 {
 			t.Fatal("registration became durable before the browser handoff")
 		}
-		callback := f.finishDuringWrite(t, p)
+		callback := f.finishDuringWrite(t, p, p.finishForm())
 		if pairedCount(t, f.a) != 1 {
 			t.Fatal("handoff did not record the client")
 		}
@@ -921,7 +921,7 @@ func TestTailnetUnattendedPairing(t *testing.T) {
 		if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", bytes.NewBufferString(p.comparison+"\n")); err != nil {
 			t.Fatal(err)
 		}
-		f.exchange(t, p, f.finishDuringWrite(t, p))
+		f.exchange(t, p, f.finishDuringWrite(t, p, p.finishForm()))
 
 		// Anonymous registrations sent between the connector's registration
 		// and its authorization request fill the window's registration slots,

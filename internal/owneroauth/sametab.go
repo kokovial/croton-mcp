@@ -1,20 +1,10 @@
 package owneroauth
 
 import (
-	"errors"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 )
-
-// sameTabApprovable reports whether the browser that starts an unattended
-// request may carry it to the private review in its own tab: only for a client
-// whose only redirect is byte for byte the configured callback.
-func (a *Authority) sameTabApprovable(client registration, redirect string) bool {
-	callback := a.settings.Tailnet.SameTabCallback
-	return callback != "" && redirect == callback && slices.Equal(client.Redirects, []string{callback})
-}
 
 // callbackOrigin is the configured callback's origin as a CSP source.
 func (a *Authority) callbackOrigin() string {
@@ -119,13 +109,7 @@ func (a *Authority) finishSameTab(r *http.Request, receipt string) (string, erro
 	}
 	d, code, err := a.collect(u, cookie(r, requestCookie(u.request.requestID)))
 	a.dropUnattended(u)
-	if errors.Is(err, errDenied) {
-		return "", errDenied
-	}
-	if err != nil {
-		return "", errState
-	}
-	return a.callback(d, code), nil
+	return a.callback(d, code, err)
 }
 
 // sameTabRequest finds the live unattended request with this proof. Caller
