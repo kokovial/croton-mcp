@@ -267,6 +267,47 @@ func TestSearchRoundTrips(t *testing.T) {
 	})
 }
 
+func TestSearchWindows(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Resume", func(t *testing.T) {
+		t.Parallel()
+		// UIDs 101 to 1100 all match, so a window finds up to 612 and the
+		// walk resumes inside it below the last one kept.
+		const count = 1000
+		messages := structureBatchMessages(count, nil)
+		with, without := true, false
+		for _, failing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("failing %v", failing), func(t *testing.T) {
+				t.Parallel()
+				options := testkit.Options{Messages: messages}
+				if failing {
+					options.StructureResponses = func(responses []string) []string {
+						if len(responses) > 1 && slices.ContainsFunc(responses, func(response string) bool { return strings.Contains(response, "(UID 700 ") }) {
+							return responses[1:]
+						}
+						return responses
+					}
+				}
+				server, adapter := startStructureBatchAdapter(t, options, bridge.BoundsPatch{MaxSearchResults: bridge.Int(250), MaxOutputBytes: bridge.Int(400000)})
+				for _, filter := range []*bool{nil, &with, &without} {
+					before := len(server.Commands())
+					results, pages := walkSearch(t, adapter, bridge.SearchQuery{Mailbox: "INBOX", Attachments: true, HasAttachments: filter})
+					requireStructureFlags(t, results, expectedWalk(count, filter, nil), nil)
+					if pages < 2 {
+						t.Fatalf("%d pages, want several", pages)
+					}
+					// Only a failed batch reads UID 700 more than once.
+					alone := slices.Contains(structureFetches(server.Commands()[before:]), "700")
+					if alone != failing {
+						t.Fatalf("UID 700 read alone %v, want %v", alone, failing)
+					}
+				}
+			})
+		}
+	})
+}
+
 func TestSearchMailPageReadsAtMostLimit(t *testing.T) {
 	t.Parallel()
 

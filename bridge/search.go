@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,6 +18,12 @@ const (
 	maxMessageIDBytes        = 1024
 	maxMessageIDEncodedBytes = 1366
 	maxSenderBytes           = 512
+	// searchReplyReserve is the part of a SEARCH reply budget searchWidth
+	// leaves for unsolicited updates and the tagged line.
+	searchReplyReserve = 1 << 10
+	// maxWindowMatches caps the matches a search page keeps from one window,
+	// and so the UIDs in one metadata FETCH.
+	maxWindowMatches = 100
 )
 
 // DateSource names where MessageMetadata.Date came from. The zero value is
@@ -359,8 +366,8 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 			}
 			began := time.Now()
 			start := uint32(1)
-			if remaining > searchWindowWidth {
-				start = remaining - searchWindowWidth
+			if width := searchWidth(remaining - 1); remaining > width {
+				start = remaining - width
 			}
 			window := uidWindow{Start: start, End: remaining - 1}
 			uids, err := session.UIDSearchWindow(work, query, window, window.width())
@@ -371,7 +378,7 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 				return err
 			}
 
-			selected, err := selectHighestUIDs(uids, window, budget-len(attemptResults))
+			selected, err := selectHighestUIDs(uids, window, min(budget-len(attemptResults), maxWindowMatches))
 			if err != nil {
 				return err
 			}
@@ -573,6 +580,14 @@ func (adapter *Adapter) checkSearch(query SearchQuery) ([]byte, messageIDPayload
 		}
 	}
 	return filters, cursor, nil
+}
+
+// searchWidth is the most UIDs a search window ending at end can span while
+// one SEARCH line listing them all leaves searchReplyReserve of the reply
+// budget free. No UID in the window has more digits than end.
+func searchWidth(end uint32) uint32 {
+	digits := len(strconv.FormatUint(uint64(end), 10))
+	return uint32((maxSearchResponseBytes - searchReplyReserve - len("* SEARCH\r\n")) / (digits + 1))
 }
 
 // selectHighestUIDs validates one decoded window and returns at most budget of

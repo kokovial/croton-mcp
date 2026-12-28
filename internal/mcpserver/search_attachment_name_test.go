@@ -244,13 +244,13 @@ func TestSearchAttachmentName(t *testing.T) {
 	}
 	// Each page selects one message at a time: 107 ends the first page; 106
 	// fills the second; 105 is passed over before 104 fills the third; 103
-	// ends the fourth; 102 is passed over before 101 fills the fifth; the
-	// sixth finds nothing older.
+	// ends the fourth; 102 is passed over before 101 fills the fifth, whose
+	// window reaches UID 1 and ends the search.
 	if len(pages[0].Results) != 0 || pages[0].NextCursor == "" {
 		t.Fatalf("first page = %d results, cursor %q; want none with a cursor", len(pages[0].Results), pages[0].NextCursor)
 	}
-	if !slices.Equal(got, []uint32{106, 104, 101}) || !slices.Equal(flags, []bool{true, false, false, true, false, false}) {
-		t.Fatalf("limit one pages = UIDs %v, incomplete %v; want [106 104 101], [true false false true false false]", got, flags)
+	if !slices.Equal(got, []uint32{106, 104, 101}) || !slices.Equal(flags, []bool{true, false, false, true, false}) {
+		t.Fatalf("limit one pages = UIDs %v, incomplete %v; want [106 104 101], [true false false true false]", got, flags)
 	}
 	requireWire(t, server, 0, false)
 

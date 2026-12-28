@@ -115,10 +115,10 @@ func TestSearchStarSize(t *testing.T) {
 				t.Fatalf("starred %v returned UID %d of %d bytes", tc.starred, item.UID, item.Size)
 			}
 		}
-		// UIDNEXT 105 spans two windows, each searched with every key.
+		// UIDNEXT 105 fits one window, searched with every key.
 		searches := uidSearches(server.Commands()[before:])
-		if len(searches) != 2 {
-			t.Fatalf("starred %v sent %d UID SEARCH commands, want 2", tc.starred, len(searches))
+		if len(searches) != 1 {
+			t.Fatalf("starred %v sent %d UID SEARCH commands, want 1", tc.starred, len(searches))
 		}
 		for _, fields := range searches {
 			search := strings.Join(fields, " ")
