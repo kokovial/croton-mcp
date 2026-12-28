@@ -3,12 +3,9 @@
 package owneroauth
 
 import (
-	"bytes"
 	"encoding/json"
-	"io"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -130,19 +127,7 @@ func (f *tailnetFixture) listed(t *testing.T) review {
 // terminalApprove approves p in the terminal and returns what that displayed.
 func (f *tailnetFixture) terminalApprove(t *testing.T, p *tailnetPending) string {
 	t.Helper()
-	stop, err := f.a.ListenOwner(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	display := new(bytes.Buffer)
-	if err := Terminal(t.Context(), filepath.Dir(f.a.db.Path()), "approve", struct {
-		io.Reader
-		io.Writer
-	}{strings.NewReader(p.comparison + "\n"), display}); err != nil {
-		t.Fatal(err)
-	}
-	return display.String()
+	return terminalApprove(t, f.a, filepath.Dir(f.a.db.Path()), p.comparison)
 }
 
 // The owner chooses the permissions of a request that asks for mail writes on
@@ -411,9 +396,10 @@ func TestPermissionChoice(t *testing.T) {
 	})
 
 	t.Run("Unchanged", func(t *testing.T) {
-		// requireCode requires the comparison code at once, and no choice.
-		requireCode := func(t *testing.T, f *tailnetFixture, w *httptest.ResponseRecorder, p *tailnetPending) {
+		// requireCode requires sign-in to show the comparison code at once, and no choice.
+		requireCode := func(f *tailnetFixture, p *tailnetPending) {
 			t.Helper()
+			w := publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
 			if w.Code != http.StatusOK || !renderedComparison.MatchString(w.Body.String()) || strings.Contains(w.Body.String(), "checkbox") {
 				t.Fatalf("sign-in returned %d without the comparison code alone", w.Code)
 			}
@@ -426,7 +412,7 @@ func TestPermissionChoice(t *testing.T) {
 			for _, window := range []bool{true, false} {
 				f := newDraftFixture(t, draftCallback)
 				p := f.connectDraft(t, window, scope)
-				requireCode(t, f, publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil), p)
+				requireCode(f, p)
 				if window && f.listed(t).Scopes != scope {
 					t.Fatalf("the terminal does not list a request for %q at once", scope)
 				}
@@ -440,7 +426,7 @@ func TestPermissionChoice(t *testing.T) {
 		_, client := f.registerUpload(t, uploadRegistration(uploadCallback, ""), nil)
 		authorized := publicRequest(f.a, "GET", "/authorize?"+f.uploadQuery(client).Encode(), nil, nil, nil)
 		p := &tailnetPending{request: pendingRequest(t, f.a, client).requestID, cookies: authorized.Result().Cookies()}
-		requireCode(t, f, publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil), p)
+		requireCode(f, p)
 		if f.listed(t).Scopes != ScopeUpload {
 			t.Fatal("the terminal does not list the upload client at once")
 		}

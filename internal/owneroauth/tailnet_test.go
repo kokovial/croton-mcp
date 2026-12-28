@@ -250,7 +250,7 @@ func (f *tailnetFixture) signInRequest(t *testing.T, p *tailnetPending) {
 	t.Helper()
 	signin := publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
 	if offered := offeredScope.FindAllStringSubmatch(signin.Body.String(), -1); offered != nil {
-		form := url.Values{"request": {p.request}, "choice": {"on"}}
+		form := p.selection()
 		for _, scope := range offered {
 			form.Set(scope[1], "on")
 		}
