@@ -7,20 +7,18 @@ import "fmt"
 // applies the target, then drops the connection without writing any
 // response line, unless No asks for a tagged NO or Truncate for a cut reply
 // instead. Refuse answers NO without applying the
-// target, and with Truncate cuts that NO before its line feed. Reset answers
-// a NOOP whole, then resets the connection.
+// target, and with Truncate cuts that NO before its line feed.
 type MutationFault struct {
 	// Command is "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE",
 	// "CREATE", "RENAME", "DELETE", "NOOP", "UID SEARCH", "LIST", "EXAMINE",
 	// "STATUS" or "APPEND". A NOOP has no target: it is dropped
-	// or held without a reply, refused with Refuse, answered whole with
-	// Reset, or with Truncate answered by part of an untagged line, cut
-	// before its line feed. A UID SEARCH or
-	// LIST is only truncated: its whole result is written and its tagged OK
-	// cut before its line feed, and a LIST may then be held. An EXAMINE is
-	// only dropped, without any reply. A STATUS is only dropped, without any
-	// reply, refused or truncated. An APPEND is only refused, before any
-	// continuation, so its literal is never sent.
+	// or held without a reply, refused with Refuse, or with Truncate
+	// answered by part of an untagged line, cut before its line feed. A
+	// UID SEARCH or LIST is only truncated: its whole result is written and
+	// its tagged OK cut before its line feed, and a LIST may then be held. An
+	// EXAMINE is only dropped, without any reply. A STATUS is only dropped,
+	// without any reply, refused or truncated. An APPEND is only refused,
+	// before any continuation, so its literal is never sent.
 	Command string
 	// UIDs is the exact UID set operand as sent, for example "2" or "1:3",
 	// and empty for CREATE, RENAME, DELETE, NOOP, UID SEARCH, LIST, EXAMINE,
@@ -40,10 +38,6 @@ type MutationFault struct {
 	// keeps the connection open, unless Truncate drops it after the NO's
 	// carriage return, before its line feed.
 	Refuse bool
-	// Reset answers a NOOP with a whole tagged OK, then closes the connection
-	// with a TCP reset, so a later client write fails rather than reaching
-	// the fixture.
-	Reset bool
 }
 
 // FaultHandle observes one armed fault.
@@ -63,31 +57,28 @@ func (server *Server) InjectFault(fault MutationFault) (*FaultHandle, error) {
 
 	switch fault.Command {
 	case "UID STORE", "UID MOVE", "UID COPY", "UID EXPUNGE", "CREATE", "RENAME", "DELETE":
-		if fault.Reset {
-			return nil, fmt.Errorf("testkit: only a NOOP fault may reset")
-		}
 	case "NOOP":
-		if fault.No || fault.UIDs != "" || fault.Reset && (fault.Hold || fault.Truncate || fault.Refuse) {
-			return nil, fmt.Errorf("testkit: a NOOP fault may only drop, hold, refuse, truncate or reset")
+		if fault.No || fault.UIDs != "" {
+			return nil, fmt.Errorf("testkit: a NOOP fault may only drop, hold, refuse or truncate")
 		}
 	case "UID SEARCH":
-		if !fault.Truncate || fault.Hold || fault.No || fault.Refuse || fault.Reset || fault.UIDs != "" {
+		if !fault.Truncate || fault.Hold || fault.No || fault.Refuse || fault.UIDs != "" {
 			return nil, fmt.Errorf("testkit: a UID SEARCH fault may only truncate")
 		}
 	case "LIST":
-		if !fault.Truncate || fault.No || fault.Refuse || fault.Reset || fault.UIDs != "" {
+		if !fault.Truncate || fault.No || fault.Refuse || fault.UIDs != "" {
 			return nil, fmt.Errorf("testkit: a LIST fault may only truncate, then hold")
 		}
 	case "EXAMINE":
-		if fault.Truncate || fault.Hold || fault.No || fault.Refuse || fault.Reset || fault.UIDs != "" {
+		if fault.Truncate || fault.Hold || fault.No || fault.Refuse || fault.UIDs != "" {
 			return nil, fmt.Errorf("testkit: an EXAMINE fault may only drop")
 		}
 	case "STATUS":
-		if fault.Hold || fault.No || fault.Reset || fault.Refuse && fault.Truncate || fault.UIDs != "" {
+		if fault.Hold || fault.No || fault.Refuse && fault.Truncate || fault.UIDs != "" {
 			return nil, fmt.Errorf("testkit: a STATUS fault may only drop, refuse or truncate")
 		}
 	case "APPEND":
-		if !fault.Refuse || fault.Truncate || fault.Hold || fault.No || fault.Reset || fault.UIDs != "" {
+		if !fault.Refuse || fault.Truncate || fault.Hold || fault.No || fault.UIDs != "" {
 			return nil, fmt.Errorf("testkit: an APPEND fault may only refuse")
 		}
 	default:

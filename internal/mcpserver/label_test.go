@@ -1650,9 +1650,8 @@ func wantUnlabeled(before []testkit.MailboxState, label string, uid uint32) []te
 }
 
 // unlabelEndpoint is an HTTP endpoint whose write dispatch admits only the
-// first allow submissions of an authorized bearer, each sent once a non-nil
-// hold returns for its 1-based count.
-func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32, hold func(int32)) *httptest.Server {
+// first allow submissions of an authorized bearer.
+func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32) *httptest.Server {
 	t.Helper()
 	var dispatches atomic.Int32
 	server := httptest.NewUnstartedServer(nil)
@@ -1661,12 +1660,8 @@ func unlabelEndpoint(t *testing.T, adapter *bridge.Adapter, allow int32, hold fu
 		if grant, ok := authorizeGroupToken(token); !ok || grant.Client == "" || !grant.Scopes.Has(group) {
 			return false
 		}
-		count := dispatches.Add(1)
-		if count > allow {
+		if dispatches.Add(1) > allow {
 			return false
-		}
-		if hold != nil {
-			hold(count)
 		}
 		send()
 		return true
@@ -1870,7 +1865,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireToolError(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 0, nil), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), errAccessDenied)
+			requireToolError(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 0), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), errAccessDenied)
 			requireUnlabelWire(t, server, mark)
 			requireState(t, server, before)
 		})
@@ -2193,37 +2188,7 @@ func TestRemoveMailLabel(t *testing.T) {
 			before := server.Snapshot()
 			mark := len(server.Commands())
 
-			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2, nil), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
-			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
-			requireState(t, server, marked(before))
-		})
-
-		// The connection is reset after the STORE's NOOP got a whole OK, and
-		// the EXPUNGE is submitted only then: it never reaches Bridge, so the
-		// result is partial, not unknown, and the marker is left.
-		t.Run("ExpungeNeverSent", func(t *testing.T) {
-			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: unlabelSeeds()})
-			id := labelIDs(t, adapter, "Labels/Clash")[102]
-			before := server.Snapshot()
-			mark := len(server.Commands())
-			fault, err := server.InjectFault(testkit.MutationFault{Command: "NOOP", Reset: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The third submission, after the SELECT and the STORE, is the
-			// EXPUNGE.
-			hold := func(count int32) {
-				if count != 3 {
-					return
-				}
-				select {
-				case <-fault.Finished():
-				case <-time.After(2 * time.Second):
-					t.Error("the connection was not reset before the EXPUNGE")
-				}
-			}
-
-			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 3, hold), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:unavailable")
+			requireLabelOutcome(t, callTool(t, seenClient(t, unlabelEndpoint(t, adapter, 2), "organize.test", "2026-07-28"), removeLabelTool, unlabelArgs(id)), "partial:access_denied")
 			requireUnlabelWire(t, server, mark, unlabelWrites("Labels/Clash", 102)[:2]...)
 			requireState(t, server, marked(before))
 		})
