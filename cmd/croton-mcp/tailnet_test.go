@@ -234,3 +234,54 @@ func TestTailnetDraftCallback(t *testing.T) {
 		requireError(t, "tailnet TLS unavailable", with(value, others...)...)
 	}
 }
+
+func TestSameTabStartup(t *testing.T) {
+	const (
+		callback = "https://client.test/callback"
+		alone    = "--tailnet-same-tab-callback needs --tailnet-bind, --tailnet-url, --tailnet-id, --tailnet-owner, --tailnet-tls-cert and --tailnet-tls-key"
+		invalid  = "use --tailnet-same-tab-callback with one exact HTTPS redirect URL on a host name"
+		unread   = "cannot read --tailnet-same-tab-callback. Check the flags before it"
+	)
+	config := writeServerConfig(t, fixtureBridge(t))
+	dir := httpStateDir(t)
+	missing := filepath.Join(t.TempDir(), "missing.pem")
+	others := []string{
+		"--tailnet-bind=100.64.0.0:8443", "--tailnet-url=https://node.tail.test:8443", "--tailnet-id=Towner.test",
+		"--tailnet-owner=7", "--tailnet-tls-cert=" + missing, "--tailnet-tls-key=" + missing,
+	}
+	requireError := func(want string, flags ...string) {
+		t.Helper()
+		args := append([]string{"serve", "--config", config, "--authorizer", "owner", "--state-dir", dir}, flags...)
+		if err := run(t.Context(), args, io.Discard, owneroauth.Defaults()); err == nil || err.Error() != want {
+			t.Errorf("%q: startup error = %v, want %s", flags, err, want)
+		}
+	}
+	with := func(value string, flags ...string) []string {
+		return append([]string{"--tailnet-same-tab-callback", value}, flags...)
+	}
+
+	requireError(alone, with(callback)...)
+	requireError(alone, with(callback, "--tailnet-draft-callback", callback)...)
+	for i, other := range others {
+		name, _, _ := strings.Cut(other, "=")
+		rest := slices.Delete(slices.Clone(others), i, i+1)
+		requireError(alone, with(callback, rest...)...)
+		requireError(unread, append([]string{name}, append(with(callback), rest...)...)...)
+	}
+	for _, value := range []string{
+		"", "client.test/callback", "http://client.test/callback", "http://127.0.0.1/callback", callback + "#part", "https://owner@client.test/callback",
+		"https://client.test:0/callback", callback + "?code=1", callback + " https://other.test/callback", callback + "," + callback,
+		"https://127.0.0.1/callback", "https://192.0.2.1/callback", "https://192.0.2.1./callback", "https://[2001:db8::1]/callback", "https://0x7f.1/callback",
+		"https://client.test./callback", "https://client_app.test/callback", "https://*.client.test/callback", "https://client.test;/callback", "https://b\u00fccher.test/callback",
+	} {
+		requireError(invalid, with(value, others...)...)
+		requireError(invalid, with(value, with(callback, others...)...)...)
+	}
+	requireError(invalid, append(slices.Clone(others), "--tailnet-same-tab-callback")...)
+	// An accepted callback leaves startup to the next check, the missing
+	// certificate, with or without a draft callback.
+	for _, value := range []string{callback, callback + "?source=test", "https://Client.test:8443/callback"} {
+		requireError("tailnet TLS unavailable", with(value, others...)...)
+		requireError("tailnet TLS unavailable", with(value, append([]string{"--tailnet-draft-callback=https://other.test/callback"}, others...)...)...)
+	}
+}

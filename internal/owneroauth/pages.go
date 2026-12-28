@@ -12,6 +12,9 @@ type pageData struct {
 	FormOwner      string // the approval form's finish proof
 	TailnetApprove string // private approval URL when the owner opted in
 	TailnetOnly    bool   // sign-in can complete without a terminal window
+	Next           string // the same-tab path's next address, with its proof as the fragment
+	Decision       string // the same-tab review's proof
+	Callback       string // the origin the finishing page may reach through its form
 	Reviews        []review
 	Upload         DraftUpload // the files the upload page kept
 }
@@ -252,6 +255,8 @@ var approvePage = page("Approve Croton client", `
 	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
 </dl>
 {{if .Draft}}`+draftAccess+`
+{{end}}{{with .Next}}<p>If this device is on your tailnet, you can review the request in this tab without a code. If that page does not open, come back here and use the comparison code.</p>
+<p><a class="button" {{href .}}>Review permissions</a></p>
 {{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
 {{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
 {{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
@@ -321,6 +326,64 @@ var privateDeniedPage = page("Request denied", `
 {{if .TailnetOnly}}<p>The request is closed. Start sign-in again from your MCP client to retry.</p>
 {{else}}<p>The pairing window is closed. Run <code>croton-mcp pair</code> in your terminal to start again.</p>
 {{end}}`)
+
+// postFragment takes a proof from the fragment, which browsers send to no
+// server, and clears it from the address before posting it.
+const postFragment = `
+<script nonce="{{.Nonce}}">
+const form = document.forms[0];
+const proof = location.hash.slice(1);
+if (proof) {
+	history.replaceState(null, "", location.pathname);
+	form.elements[0].value = proof;
+	form.submit();
+}
+</script>`
+
+var handoffPage = page("Opening the request", `
+<p>Croton opens the request you selected with <strong>Review permissions</strong>. If this page stays, go back to the sign-in page and use its comparison code, or start sign-in again from your MCP client.</p>
+<form method="post" action="review">
+	<input type="hidden" name="handoff">
+</form>`+postFragment)
+
+// reviewPage sends one decision: a second tap would replace the first answer,
+// which alone carries the receipt.
+var reviewPage = page("Review permissions", `
+<dl>
+	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
+	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
+	<dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd>
+</dl>
+{{if .Draft}}`+draftAccess+`
+{{else}}<p>With your approval, this client can read mail. It cannot create drafts, or send, move or delete mail.</p>
+{{end}}<p>Approve only a request you started yourself. If you did not just connect this app, select Deny.</p>
+<form method="post" action="review">
+	<input type="hidden" name="review" value="{{.Decision}}">
+	<button name="decision" value="approve">Approve</button>
+	<button class="secondary" name="decision" value="deny">Deny</button>
+</form>
+<script nonce="{{.Nonce}}">
+let sent = false;
+document.forms[0].addEventListener("submit", event => {
+	if (sent) event.preventDefault();
+	sent = true;
+});
+// The browser may restore this page on going back.
+addEventListener("pageshow", () => { sent = false; });
+</script>`)
+
+var sameTabApprovedPage = page("Request approved", `
+<p>Croton is returning you to the app. If this page stays, select <strong>Return to the app</strong>.</p>
+<p><a class="button" {{href .Next}}>Return to the app</a></p>
+<script nonce="{{.Nonce}}">
+location.replace(document.querySelector("a").href);
+</script>`)
+
+var returnPage = page("Finishing sign-in", `
+<p>Croton is returning you to the app. If this page stays, start sign-in again from your MCP client.</p>
+<form method="post" action="finish">
+	<input type="hidden" name="receipt">
+</form>`+postFragment)
 
 var uploadPage = page("Share files with one draft", `
 <p>Choose one to ten nonempty files totaling at most 18,000,000 bytes, each named with letters, digits, dots, hyphens and underscores. Croton keeps them in memory only, for one MCP client you authorized to save in one new draft, in the order the next page lists them.</p>
@@ -433,6 +496,10 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	// The approval form posts to /owner/finish, which redirects to the client's origin.
 	if tmpl != approvePage {
 		policy += "; form-action 'self'"
+	}
+	// So does the finishing page's form, to the one configured callback.
+	if tmpl == returnPage {
+		policy += " " + data.Callback
 	}
 
 	w.Header().Set("Content-Security-Policy", policy)

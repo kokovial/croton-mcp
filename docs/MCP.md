@@ -3827,8 +3827,8 @@ client reported none. `redirect_uri` is cut to its scheme and host: its user
 information, path, query and fragment, which can carry credentials, never
 appear, and it is left out when the URI does not parse, has no host or
 exceeds 2,048 bytes. No line holds a client secret, access or refresh token,
-authorization code, PKCE verifier or challenge, finish proof,
-comparison code, `state` or message content.
+authorization code, PKCE verifier or challenge, finish or
+same-tab proof, comparison code, `state` or message content.
 
 | `event` | Written when | Fields |
 | --- | --- | --- |

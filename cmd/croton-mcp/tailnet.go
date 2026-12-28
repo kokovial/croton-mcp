@@ -49,23 +49,36 @@ func parsePrivateOrigin(raw string) (string, error) {
 		if ip.Is6() {
 			host = "[" + host + "]"
 		}
-	} else {
-		// Accept only names already in Origin spelling: lowercase ASCII
-		// (Punycode for IDNs), no trailing dot and no numeric final label.
-		if len(host) > 253 || ipv4Suffix.MatchString(host) {
-			return "", invalid
-		}
-		for label := range strings.SplitSeq(host, ".") {
-			if !nodeDNSLabel.MatchString(label) {
-				return "", invalid
-			}
-		}
+	} else if !originHostName(host) {
+		return "", invalid
 	}
 
 	if port != "" {
 		host += ":" + port
 	}
 	return "https://" + host, nil
+}
+
+// originHostName accepts only names already in Origin spelling: lowercase ASCII
+// (Punycode for IDNs), no trailing dot and no numeric final label.
+func originHostName(host string) bool {
+	if len(host) > 253 || ipv4Suffix.MatchString(host) {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if !nodeDNSLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+// validSameTabCallback reports whether raw is one HTTPS redirect on a host
+// name, not two joined by a comma. The finishing page names its origin in a
+// form-action policy, which cannot name an IP address.
+func validSameTabCallback(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && owneroauth.ValidCallback(raw) && !strings.Contains(raw, ",https://") && originHostName(strings.ToLower(u.Hostname()))
 }
 
 // tailnetApproval validates the opt-in for private owner approval. The

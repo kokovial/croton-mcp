@@ -21,16 +21,17 @@ import (
 // or without a terminal pairing window. Only the dedicated private listener
 // serves its handler.
 type Tailnet struct {
-	Origin        string // HTTPS origin of the private listener
-	CLI           string // Tailscale CLI on the serving node
-	TailnetID     string // stable tailnet ID the local daemon must report
-	Owner         int64  // Tailscale user ID of the owner
-	DraftCallback string // the one redirect that may receive a draft grant approved here, empty for none
+	Origin          string // HTTPS origin of the private listener
+	CLI             string // Tailscale CLI on the serving node
+	TailnetID       string // stable tailnet ID the local daemon must report
+	Owner           int64  // Tailscale user ID of the owner
+	DraftCallback   string // the one redirect that may receive a draft grant approved here, empty for none
+	SameTabCallback string // the one redirect whose sign-in may be approved in its own tab, empty for none
 }
 
-// ValidDraftCallback reports whether raw is one HTTPS redirect that a client
+// ValidCallback reports whether raw is one HTTPS redirect that a client
 // can register. A space, as between two URLs, is refused.
-func ValidDraftCallback(raw string) bool {
+func ValidCallback(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && !strings.Contains(raw, " ") && validRedirect(raw)
 }
@@ -156,13 +157,17 @@ func (a *Authority) registerUpload(w http.ResponseWriter, r *http.Request) error
 }
 
 func (a *Authority) routePrivate(w http.ResponseWriter, r *http.Request) error {
-	approvePath := a.settings.BasePath + "/owner/approve"
-	if r.URL.EscapedPath() != approvePath || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
+	path := r.URL.EscapedPath()
+	reviewing := a.settings.Tailnet.SameTabCallback != "" && path == a.settings.BasePath+"/owner/review"
+	if (path != a.settings.BasePath+"/owner/approve" && !reviewing) || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
 		w.WriteHeader(http.StatusNotFound)
 		return nil
 	}
 	if r.TLS == nil || (r.Method == http.MethodPost && r.Header.Get("Origin") != a.settings.Tailnet.Origin) || !a.tailnetOwner(r.Context(), r.RemoteAddr) {
 		return errDenied
+	}
+	if reviewing {
+		return a.routeReview(w, r)
 	}
 
 	if r.Method == http.MethodGet {
@@ -261,8 +266,6 @@ func (a *Authority) deny(id string) (bool, error) {
 	if u == nil {
 		return false, errDenied
 	}
-	a.audit(AuditEvent{Event: "oauth_deny", ClientID: u.request.Client, ClientName: u.Name, Redirect: u.request.Redirect})
-	delete(a.unattended, u.request.Client)
-	a.forgetPending(u.request.Client)
+	a.denyUnattended(u)
 	return false, nil
 }

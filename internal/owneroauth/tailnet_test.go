@@ -72,7 +72,7 @@ func newTailnetFixture(t *testing.T, settings Settings) *tailnetFixture {
 		}
 		return now
 	}
-	settings.Tailnet = Tailnet{Origin: f.private, CLI: filepath.Join(f.cli, "tailscale"), TailnetID: "Towner.test", Owner: 7, DraftCallback: settings.Tailnet.DraftCallback}
+	settings.Tailnet = Tailnet{Origin: f.private, CLI: filepath.Join(f.cli, "tailscale"), TailnetID: "Towner.test", Owner: 7, DraftCallback: settings.Tailnet.DraftCallback, SameTabCallback: settings.Tailnet.SameTabCallback}
 	f.a = openTest(t, privateDir(t), settings)
 	server.Config.Handler = f.a.PrivateHandler(nil)
 	server.StartTLS()
@@ -120,7 +120,13 @@ func (f *tailnetFixture) lastLocalAddress() string {
 // privateRequest reaches the dedicated listener over TLS.
 func (f *tailnetFixture) privateRequest(t *testing.T, method, rawQuery string, form url.Values, origin string, headers http.Header) (int, string) {
 	t.Helper()
-	r, err := http.NewRequestWithContext(t.Context(), method, f.private+"/owner/approve", strings.NewReader(form.Encode()))
+	resp, body := f.privatePage(t, method, "/owner/approve", rawQuery, form, origin, headers)
+	return resp.StatusCode, body
+}
+
+func (f *tailnetFixture) privatePage(t *testing.T, method, path, rawQuery string, form url.Values, origin string, headers http.Header) (*http.Response, string) {
+	t.Helper()
+	r, err := http.NewRequestWithContext(t.Context(), method, f.private+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +149,7 @@ func (f *tailnetFixture) privateRequest(t *testing.T, method, rawQuery string, f
 	if err != nil {
 		t.Fatal(err)
 	}
-	return resp.StatusCode, string(body)
+	return resp, string(body)
 }
 
 func (f *tailnetFixture) approve(t *testing.T, p *tailnetPending, decision string, status int) string {
