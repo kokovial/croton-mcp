@@ -23,14 +23,15 @@ import (
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
-// statusText is the documented server_status result, with sendQuota only
-// when quota is not empty.
+// statusText is the documented server_status result, with draftUploadLimits
+// only when there are routes and sendQuota only when quota is not empty.
 func statusText(createDraft, sendDraft bool, quota string, routes ...string) string {
-	list := ""
+	list, limits := "", ""
 	if len(routes) > 0 {
 		list = `"` + strings.Join(routes, `","`) + `"`
+		limits = `,"draftUploadLimits":{"maxFiles":10,"maxTotalBytes":18000000}`
 	}
-	text := fmt.Sprintf(`{"version":%q,"createDraft":%t,"draftUploadRoutes":[%s],"sendDraft":%t`, version, createDraft, list, sendDraft)
+	text := fmt.Sprintf(`{"version":%q,"createDraft":%t,"draftUploadRoutes":[%s]%s,"sendDraft":%t`, version, createDraft, list, limits, sendDraft)
 	if quota != "" {
 		text += `,"sendQuota":"` + quota + `"`
 	}
@@ -39,7 +40,8 @@ func statusText(createDraft, sendDraft bool, quota string, routes ...string) str
 
 // requireStatus requires session's tools/list to offer create_draft and
 // send_draft exactly as wanted, server_status to report the same, sendQuota
-// to be quota and draftUploadRoutes to be routes.
+// to be quota and draftUploadRoutes to be routes, with the batch limits beside
+// any.
 func requireStatus(t *testing.T, session *mcp.ClientSession, createDraft, sendDraft bool, quota string, routes ...string) {
 	t.Helper()
 	list, err := session.ListTools(t.Context(), nil)
@@ -233,6 +235,20 @@ func TestServerStatus(t *testing.T) {
 		}
 		if bridgeConnections(f) != connections || p.connections.Load() != 0 {
 			t.Fatal("a status check reached Bridge or SMTP")
+		}
+	})
+
+	// The description says what to do with the batch limits before staging.
+	t.Run("Guidance", func(t *testing.T) {
+		description := listedTool(t, connectTestClient(t, Options{Mail: &fakeMail{}}), serverStatusTool).Description
+		for _, want := range []string{
+			"Before staging any file, compare the whole selection's file count and combined original bytes with both",
+			"stop and explain the overage; never split the selection or omit a file",
+			"create_draft's encoded message limit still applies",
+		} {
+			if !strings.Contains(description, want) {
+				t.Errorf("server_status does not say %q", want)
+			}
 		}
 	})
 
