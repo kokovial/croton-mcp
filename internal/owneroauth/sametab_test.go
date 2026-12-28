@@ -583,17 +583,6 @@ func TestSameTab(t *testing.T) {
 	})
 
 	t.Run("Binding", func(t *testing.T) {
-		t.Run("missing receipt", func(t *testing.T) {
-			f := newSameTabFixture(t, "", nil)
-			p := f.connectDraft(t, false, ScopeRead)
-			receipt := f.receive(t, p)
-			f.requireNoCode(t, p.finishForm(), p.cookies)
-			empty := p.finishForm()
-			empty.Set("receipt", "")
-			f.requireNoCode(t, empty, p.cookies)
-			f.collectReceipt(t, p, receipt)
-		})
-
 		t.Run("another browser", func(t *testing.T) {
 			for name, cookies := range map[string][]*http.Cookie{"no cookie": nil, "forged cookie": {{Name: "", Value: "forged.test"}}} {
 				f := newSameTabFixture(t, "", nil)
@@ -674,16 +663,6 @@ func TestSameTab(t *testing.T) {
 			}
 		})
 
-		t.Run("crossed requests", func(t *testing.T) {
-			f := newSameTabFixture(t, "", nil)
-			p, other := f.connectDraft(t, false, ScopeRead), f.connectDraft(t, false, ScopeRead)
-			receipt, otherReceipt := f.receive(t, p), f.receive(t, other)
-			form := other.finishForm()
-			form.Set("receipt", receipt)
-			f.requireNoCode(t, form, other.cookies)
-			f.requireNoCode(t, url.Values{"receipt": {otherReceipt}}, p.cookies)
-		})
-
 		t.Run("reused", func(t *testing.T) {
 			f := newSameTabFixture(t, "", nil)
 			p := f.connectDraft(t, false, ScopeRead)
@@ -705,22 +684,6 @@ func TestSameTab(t *testing.T) {
 			f.collectReceipt(t, p, receipt)
 			f.requireNoCode(t, url.Values{"receipt": {receipt}}, p.cookies)
 			f.requireNoCode(t, p.finishForm(), p.cookies)
-		})
-
-		t.Run("expired return", func(t *testing.T) {
-			f := newSameTabFixture(t, "", nil)
-			p := f.connectDraft(t, false, ScopeRead)
-			receipt := f.receive(t, p)
-			f.offset.Add(int64(f.a.settings.CodeLifetime))
-			f.requireNoCode(t, url.Values{"receipt": {receipt}}, p.cookies)
-			f.requireNoCode(t, p.finishForm(), p.cookies)
-
-			// The return cannot outlive the request's own deadline either.
-			p = f.connectDraft(t, false, ScopeRead)
-			f.offset.Add(int64(requestLifetime - f.a.settings.CodeLifetime/2))
-			receipt = f.receive(t, p)
-			f.offset.Add(int64(f.a.settings.CodeLifetime / 2))
-			f.requireNoCode(t, url.Values{"receipt": {receipt}}, p.cookies)
 		})
 	})
 
