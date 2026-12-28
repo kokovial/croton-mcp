@@ -227,20 +227,13 @@ func TestPermissionPage(t *testing.T) {
 		if !slices.Equal(buttons, []string{"Deny", "Continue"}) || len(elements(root, "button")) != 2 || len(elements(request, ".actions")) != 0 {
 			t.Errorf("the buttons outside the scrolling list are %q", buttons)
 		}
-		if renderedComparison.MatchString(page) || renderedOwner.MatchString(page) {
-			t.Error("the comparison code or finish proof precedes the choice")
-		}
 	})
 
 	t.Run("Fields", func(t *testing.T) {
 		f := newDraftFixture(t, "")
 		p, page := f.ask(t, broadScopes)
-		action, fields := submission(t, page, "Continue")
-		if want := p.selection(keptScopes...); action != "signin" || !reflect.DeepEqual(fields, want) {
-			t.Fatalf("Continue posts %v to %s, want %v", fields, action, want)
-		}
 		// Flipping every switch proves what each one submits.
-		_, fields = submission(t, page, "Continue", slices.Concat(keptScopes, destructiveScopes)...)
+		_, fields := submission(t, page, "Continue", slices.Concat(keptScopes, destructiveScopes)...)
 		if want := p.selection(destructiveScopes...); !reflect.DeepEqual(fields, want) {
 			t.Fatalf("every switch flipped posts %v, want %v", fields, want)
 		}

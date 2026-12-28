@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -101,6 +102,18 @@ func TestPermissionChoice(t *testing.T) {
 	without := func(scopes []string, dropped ...string) []string {
 		return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return slices.Contains(dropped, scope) })
 	}
+
+	t.Run("Offer", func(t *testing.T) {
+		p, page := newDraftFixture(t, "").ask(t, broadScopes)
+		// The form must post what choose submits by hand elsewhere.
+		action, fields := submission(t, page, "Continue")
+		if want := p.selection(keptScopes...); action != "signin" || !reflect.DeepEqual(fields, want) {
+			t.Fatalf("Continue posts %v to %s, want %v", fields, action, want)
+		}
+		if renderedComparison.MatchString(page) || renderedOwner.MatchString(page) {
+			t.Fatal("the comparison code or finish proof precedes the choice")
+		}
+	})
 
 	t.Run("Refuse", func(t *testing.T) {
 		f := newDraftFixture(t, "")
