@@ -444,6 +444,9 @@ func (a *Authority) route(w http.ResponseWriter, r *http.Request) error {
 			w.WriteHeader(http.StatusNotFound)
 			return nil
 		}
+		if !followedFrom(r, a.settings.Tailnet.Origin) {
+			return errDenied
+		}
 		if path == signinPath {
 			renderPage(w, http.StatusOK, checkPage, pageData{})
 			return nil

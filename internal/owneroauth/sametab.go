@@ -12,11 +12,22 @@ func (a *Authority) callbackOrigin() string {
 	return "https://" + strings.TrimSuffix(u.Host, ":")
 }
 
+// followedFrom reports whether the browser says it opened this page from a link
+// on origin. One opened from a copied address, or from another site's link,
+// says otherwise. So each fragment page takes a proof only from the browser
+// that was shown it, and both origins' cookies belong to one browser.
+func followedFrom(r *http.Request, origin string) bool {
+	return r.Header.Get("Referer") == origin+"/"
+}
+
 // routeReview serves the private side of the same-tab path to a peer that
 // routePrivate verified. GET changes nothing. The handoff and later the entry
 // arrive through the same page, and only the entry opens the review.
 func (a *Authority) routeReview(w http.ResponseWriter, r *http.Request) error {
 	if r.Method == http.MethodGet {
+		if !followedFrom(r, a.origin) {
+			return errDenied
+		}
 		renderPage(w, http.StatusOK, handoffPage, pageData{})
 		return nil
 	}

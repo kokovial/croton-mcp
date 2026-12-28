@@ -114,6 +114,11 @@ func (f *tailnetFixture) open(t *testing.T, p *tailnetPending) string {
 	return f.reach(t, p, "decision").Get("review")
 }
 
+// followed is the header of a request that follows a link on origin.
+func followed(origin string) http.Header {
+	return http.Header{"Referer": {origin + "/"}}
+}
+
 func decided(proof, decision string) url.Values {
 	return url.Values{"review": {proof}, "decision": {decision}}
 }
@@ -194,7 +199,8 @@ func (b *tab) permits(target *url.URL) bool {
 
 // load follows a link, or posts a form from the current page and follows its
 // redirect. No request may carry a fragment, and a cross-origin post would
-// carry the Origin null.
+// carry the Origin null. The page's policy decides the Referer, and a tab
+// without a page sends none, as for an address the user pastes.
 func (b *tab) load(t *testing.T, reference string, form url.Values) {
 	t.Helper()
 	target, err := url.Parse(reference)
@@ -211,6 +217,14 @@ func (b *tab) load(t *testing.T, reference string, form url.Values) {
 	r, err := http.NewRequestWithContext(t.Context(), method, target.String(), strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if b.address != nil {
+		switch policy := b.header.Get("Referrer-Policy"); {
+		case policy == "origin":
+			r.Header.Set("Referer", "https://"+b.address.Host+"/")
+		case policy == "same-origin" && b.address.Host == target.Host:
+			r.Header.Set("Referer", "https://"+b.address.Host+b.address.RequestURI())
+		}
 	}
 	b.client.CheckRedirect = func(next *http.Request, _ []*http.Request) error {
 		if form == nil {
@@ -241,6 +255,38 @@ func (b *tab) load(t *testing.T, reference string, form url.Values) {
 		t.Fatal(err)
 	}
 	b.address, b.header, b.status, b.page = resp.Request.URL, resp.Header, resp.StatusCode, string(body)
+}
+
+// tap follows the page's first link, whose own referrer policy wins.
+func (b *tab) tap(t *testing.T) {
+	t.Helper()
+	link := elements(parsePage(t, b.page), "a")[0]
+	if policy, ok := attribute(link, "referrerpolicy"); ok {
+		b.header.Set("Referrer-Policy", policy)
+	}
+	address, _ := attribute(link, "href")
+	b.load(t, address, nil)
+}
+
+// connect starts a sign-in for an app that returns to draftCallback, reaches
+// the public page and returns the client and its authorization request.
+func (b *tab) connect(t *testing.T, f *tailnetFixture, scope string) (string, url.Values) {
+	t.Helper()
+	id := registerClient(t, f.a, registration{Name: "App\n.test", Redirects: []string{draftCallback}, Grants: []string{"authorization_code", "refresh_token"}})
+	q := authorizationQuery(id, draftCallback)
+	q.Set("scope", scope)
+	b.load(t, issuer+"/authorize?"+q.Encode(), nil)
+	b.load(t, "owner/signin", url.Values{"request": {renderedRequest.FindStringSubmatch(b.page)[1]}})
+	return id, q
+}
+
+// approve selects Approve on the review page.
+func (b *tab) approve(t *testing.T) string {
+	t.Helper()
+	action, form := submission(t, b.page, "Approve")
+	form.Set("decision", "approve")
+	b.load(t, action, form)
+	return form.Get("review")
 }
 
 type scriptCall struct {
@@ -368,11 +414,7 @@ func TestSameTab(t *testing.T) {
 				other := f.connectDraft(t, false, ScopeRead)
 
 				b := newTab(t, f)
-				id := registerClient(t, f.a, registration{Name: "App\n.test", Redirects: []string{draftCallback}, Grants: []string{"authorization_code", "refresh_token"}})
-				q := authorizationQuery(id, draftCallback)
-				q.Set("scope", test.scope)
-				b.load(t, issuer+"/authorize?"+q.Encode(), nil)
-				b.load(t, "owner/signin", url.Values{"request": {renderedRequest.FindStringSubmatch(b.page)[1]}})
+				id, q := b.connect(t, f, test.scope)
 				comparison := renderedComparison.FindStringSubmatch(b.page)
 				if b.status != http.StatusOK || comparison == nil {
 					t.Fatal("the public page lost its comparison steps")
@@ -385,8 +427,7 @@ func TestSameTab(t *testing.T) {
 				if _, targeted := attribute(link, "target"); targeted || visibleText(link) != reviewButton {
 					t.Fatal("the review does not open in the same tab")
 				}
-				address, _ := attribute(link, "href")
-				b.load(t, address, nil)
+				b.tap(t)
 				b.passOn(t, "review", "handoff")
 				b.follow(t, issuer+"/owner/signin")
 				b.passOn(t, "signin", "check")
@@ -409,9 +450,7 @@ func TestSameTab(t *testing.T) {
 				if calls := b.run(t); len(calls) != 1 || calls[0].Call != "block 2" {
 					t.Fatalf("a double tap did %+v", calls)
 				}
-				action, form := submission(t, b.page, "Approve")
-				form.Set("decision", "approve")
-				b.load(t, action, form)
+				decision := b.approve(t)
 				b.follow(t, issuer+"/owner/finish")
 				b.passOn(t, "finish", "receipt")
 
@@ -437,7 +476,7 @@ func TestSameTab(t *testing.T) {
 				if !strings.Contains(events, "oauth_approve") {
 					t.Fatal("the approval was not audited")
 				}
-				for _, proof := range append(b.proofs, form.Get("review")) {
+				for _, proof := range append(b.proofs, decision) {
 					if strings.Contains(events, proof) || strings.Contains(arrived, proof) {
 						t.Fatal("a proof reached the audit log or the callback")
 					}
@@ -506,7 +545,7 @@ func TestSameTab(t *testing.T) {
 		t.Run("opened", func(t *testing.T) {
 			f := newSameTabFixture(t, "", nil)
 			p := f.connectDraft(t, false, ScopeRead)
-			resp, page := f.privatePage(t, "GET", "/owner/review", "", nil, "", nil)
+			resp, page := f.privatePage(t, "GET", "/owner/review", "", nil, "", followed(issuer))
 			if resp.StatusCode != http.StatusOK || strings.Contains(page, p.comparison) || strings.Contains(page, p.request) {
 				t.Fatal("handoff page")
 			}
@@ -565,7 +604,7 @@ func TestSameTab(t *testing.T) {
 				}
 			}
 			f.write(t, "whois", strings.NewReplacer(`"User":7`, `"User":8`, `"ID":7`, `"ID":8`).Replace(tailnetWhois))
-			if resp, _ := f.privatePage(t, "GET", "/owner/review", "", nil, "", nil); resp.StatusCode != http.StatusForbidden {
+			if resp, _ := f.privatePage(t, "GET", "/owner/review", "", nil, "", followed(issuer)); resp.StatusCode != http.StatusForbidden {
 				t.Errorf("handoff page returned %d", resp.StatusCode)
 			}
 			refuse(f.private)
@@ -663,6 +702,58 @@ func TestSameTab(t *testing.T) {
 			}
 		})
 
+		// The private leg runs in a second browser, and every link is copied
+		// between the two, so each origin sees a browser with its own cookie.
+		t.Run("links copied between browsers", func(t *testing.T) {
+			for copied, name := range []string{"handoff", "check", "entry", "receipt"} {
+				t.Run(name, func(t *testing.T) {
+					f := newSameTabFixture(t, "", nil)
+					starter, reviewer := newTab(t, f), newTab(t, f)
+					starter.connect(t, f, ScopeRead)
+					_, ordinary := submission(t, starter.page, "Continue after approval")
+					from := starter
+					for i, leg := range []struct {
+						to            *tab
+						action, field string
+					}{{reviewer, "review", "handoff"}, {starter, "signin", "check"}, {reviewer, "review", "handoff"}, {starter, "finish", "receipt"}} {
+						to := leg.to
+						if i == copied {
+							address, _ := attribute(elements(parsePage(t, from.page), "a")[0], "href")
+							to.address = nil
+							to.load(t, address, nil)
+							if calls := to.run(t); to.status != http.StatusForbidden || len(calls) != 0 {
+								t.Fatalf("the copied link returned %d and did %+v", to.status, calls)
+							}
+							break
+						}
+						// Every earlier leg passes as if its link were followed.
+						to.address, to.header, to.page = from.address, from.header, from.page
+						to.tap(t)
+						to.passOn(t, leg.action, leg.field)
+						if i == 2 {
+							to.approve(t)
+						}
+						from = to
+					}
+					start, _ := url.Parse(issuer + "/owner/finish")
+					f.requireNoCode(t, ordinary, starter.client.Jar.Cookies(start))
+				})
+			}
+
+			// Nor does a link on any other site lead to a page that takes a proof.
+			f := newSameTabFixture(t, "", nil)
+			for _, origin := range []string{"https://other.test", "null", issuer + ".other.test", f.private + ".other.test"} {
+				if resp, _ := f.privatePage(t, "GET", "/owner/review", "", nil, "", followed(origin)); resp.StatusCode != http.StatusForbidden {
+					t.Errorf("review from %s returned %d", origin, resp.StatusCode)
+				}
+				for _, path := range []string{"/owner/signin", "/owner/finish"} {
+					if w := publicRequest(f.a, "GET", path, nil, nil, followed(origin)); w.Code != http.StatusForbidden {
+						t.Errorf("%s from %s returned %d", path, origin, w.Code)
+					}
+				}
+			}
+		})
+
 		t.Run("reused", func(t *testing.T) {
 			f := newSameTabFixture(t, "", nil)
 			p := f.connectDraft(t, false, ScopeRead)
@@ -690,26 +781,31 @@ func TestSameTab(t *testing.T) {
 	t.Run("Policy", func(t *testing.T) {
 		require := func(t *testing.T, name string, header http.Header, want string) {
 			t.Helper()
+			// Only a page that leads to the other origin names its own there.
+			referrer := "same-origin"
+			if strings.HasPrefix(name, "to the ") {
+				referrer = "origin"
+			}
 			_, got, _ := strings.Cut(header.Get("Content-Security-Policy"), "; form-action ")
-			if got != want || header.Get("Referrer-Policy") != "same-origin" || header.Get("Cache-Control") != "no-store" || header.Get("Location") != "" {
+			if got != want || header.Get("Referrer-Policy") != referrer || header.Get("Cache-Control") != "no-store" || header.Get("Location") != "" {
 				t.Errorf("%s: form-action %q, want %q", name, got, want)
 			}
 		}
 		f := newSameTabFixture(t, "", nil)
 		p, denied := f.connectDraft(t, false, ScopeRead), f.connectDraft(t, false, ScopeRead)
 		require(t, "comparison", publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil).Header(), "")
-		resp, _ := f.privatePage(t, "GET", "/owner/review", "", nil, "", nil)
+		resp, _ := f.privatePage(t, "GET", "/owner/review", "", nil, "", followed(issuer))
 		require(t, "handoff", resp.Header, "'self'")
 		resp, page := f.sendReview(t, p, f.reach(t, p, "handoff"), f.private)
 		require(t, "to the public origin", resp.Header, "'self'")
 		p.reviewer = resp.Cookies()
-		require(t, "check", publicRequest(f.a, "GET", "/owner/signin", nil, nil, nil).Header(), "'self'")
+		require(t, "check", publicRequest(f.a, "GET", "/owner/signin", nil, nil, followed(f.private)).Header(), "'self'")
 		w := publicRequest(f.a, "POST", "/owner/signin", url.Values{"check": {passed(t, page, issuer+"/owner/signin")}}, p.cookies, nil)
 		require(t, "to the private origin", w.Header(), "'self'")
 		resp, page = f.sendReview(t, p, url.Values{"handoff": {passed(t, w.Body.String(), f.private+"/owner/review")}}, f.private)
 		require(t, "review", resp.Header, "'self'")
 		resp, _ = f.sendReview(t, p, decided(renderedDecision.FindStringSubmatch(page)[1], "approve"), f.private)
-		require(t, "approved", resp.Header, "'self'")
+		require(t, "to the app", resp.Header, "'self'")
 		resp, _ = f.sendReview(t, denied, decided(f.open(t, denied), "deny"), f.private)
 		require(t, "denied", resp.Header, "'self'")
 		require(t, "refused", publicRequest(f.a, "POST", "/owner/finish", nil, nil, nil).Header(), "'self'")
@@ -720,7 +816,7 @@ func TestSameTab(t *testing.T) {
 			"https://client.test:/callback":         "https://client.test",
 		} {
 			f.a.settings.Tailnet.SameTabCallback = callback
-			require(t, "finishing", publicRequest(f.a, "GET", "/owner/finish", nil, nil, nil).Header(), "'self' "+origin)
+			require(t, "finishing", publicRequest(f.a, "GET", "/owner/finish", nil, nil, followed(f.private)).Header(), "'self' "+origin)
 		}
 	})
 

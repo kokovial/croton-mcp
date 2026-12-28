@@ -256,7 +256,7 @@ var approvePage = page("Approve Croton client", `
 </dl>
 {{if .Draft}}`+draftAccess+`
 {{end}}{{with .Next}}<p>If this device is on your tailnet, you can review the request in this tab without a code. If that page does not open, come back here and use the comparison code.</p>
-<p><a class="button" {{href .}}>Review permissions</a></p>
+<p><a class="button" referrerpolicy="origin" {{href .}}>Review permissions</a></p>
 {{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
 {{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
 {{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
@@ -514,6 +514,11 @@ func renderPage(w http.ResponseWriter, status int, tmpl *template.Template, data
 	// So does the finishing page's form, to the one configured callback.
 	if tmpl == returnPage {
 		policy += " " + data.Callback
+	}
+	// The next page checks which origin's link led there. It learns no more
+	// than the origin, and never the fragment.
+	if tmpl == passPage || tmpl == sameTabApprovedPage {
+		w.Header().Set("Referrer-Policy", "origin")
 	}
 
 	w.Header().Set("Content-Security-Policy", policy)
