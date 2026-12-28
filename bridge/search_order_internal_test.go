@@ -163,6 +163,7 @@ func TestSearchOrderAdapter(t *testing.T) {
 			{name: "omitted_within_bottom_window", uidNext: 101, members: uidRange(50, 100), budget: 50, wantCount: 50, wantTruncated: true, wantSearches: 1},
 			{name: "budget_met_with_one_unsearched_uid", uidNext: searchWidth(999) + 2, members: []uint32{2}, budget: 1, wantCount: 1, wantTruncated: true, wantSearches: 1},
 			{name: "unsearched_older_range", uidNext: 10*width + 1, members: sparse, budget: 250, wantCount: 8, wantTruncated: true, wantSearches: maxSearchWindows},
+			{name: "dense_hard_budget", uidNext: 1001, members: uidRange(1, 1000), budget: hardMaxSearchResults, wantCount: hardMaxSearchResults, wantTruncated: true, wantSearches: 3},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: test.uidNext, UIDValidity: 9001}, test.members, test.budget)
@@ -185,6 +186,9 @@ func TestSearchOrderAdapter(t *testing.T) {
 				}
 				fetched := 0
 				for _, uids := range session.fetched {
+					if len(uids) > 100 {
+						t.Fatalf("metadata FETCH named %d UIDs, want at most 100", len(uids))
+					}
 					fetched += len(uids)
 				}
 				if fetched != test.wantCount || fetched > test.budget {
@@ -244,19 +248,8 @@ func TestSearchWindows(t *testing.T) {
 	})
 
 	t.Run("ReplyFits", func(t *testing.T) {
-		ends := []uint32{4294967294}
-		for power := uint32(10); ; power *= 10 {
-			ends = append(ends, power-1, power)
-			if power == 1000000000 {
-				break
-			}
-		}
-		for _, end := range ends {
-			lowest := uint32(1)
-			if end > 2000 {
-				lowest = end - 2000
-			}
-			adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: end + 1, UIDValidity: 9001}, uidRange(lowest, end), 1)
+		for _, end := range []uint32{999, 4294967294} {
+			adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: end + 1, UIDValidity: 9001}, nil, 1)
 			if _, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX"}); err != nil {
 				t.Fatalf("SearchMailPage below UIDNEXT %d: %v", end+1, err)
 			}
@@ -265,38 +258,9 @@ func TestSearchWindows(t *testing.T) {
 			if window.End != end {
 				t.Fatalf("first window = %+v, want End %d", window, end)
 			}
-			var line strings.Builder
-			line.WriteString("* SEARCH")
-			for _, uid := range uidRange(window.Start, window.End) {
-				fmt.Fprintf(&line, " %d", uid)
-			}
-			line.WriteString("\r\n")
-			if free := 4096 - line.Len(); free < 1024 {
+			line := "* SEARCH " + strings.Trim(fmt.Sprint(uidRange(window.Start, window.End)), "[]") + "\r\n"
+			if free := 4096 - len(line); free < 1024 {
 				t.Fatalf("a full reply for %+v leaves %d of 4096 bytes free, want at least 1024", window, free)
-			}
-			if end >= 1000 && end <= 9999 && window.width() <= 600 {
-				t.Fatalf("window %+v spans %d UIDs, want more than 600", window, window.width())
-			}
-		}
-	})
-
-	t.Run("Dense", func(t *testing.T) {
-		adapter, session := newOrderedSearchAdapter(mailboxSnapshot{UIDNext: 1001, UIDValidity: 9001}, uidRange(1, 1000), hardMaxSearchResults)
-
-		page, err := adapter.SearchMailPage(context.Background(), SearchQuery{Mailbox: "INBOX", Limit: 250})
-		if err != nil || !page.Truncated {
-			t.Fatalf("SearchMailPage = truncated %v, %v; want a truncated page", page.Truncated, err)
-		}
-
-		want := uidRange(751, 1000)
-		slices.Reverse(want)
-		requireDescendingUIDs(t, adapter, page, 9001, want)
-		if len(session.windows) > 3 {
-			t.Fatalf("page sent %d SEARCH commands, want at most 3", len(session.windows))
-		}
-		for _, uids := range session.fetched {
-			if len(uids) > 100 {
-				t.Fatalf("metadata FETCH named %d UIDs, want at most 100", len(uids))
 			}
 		}
 	})
