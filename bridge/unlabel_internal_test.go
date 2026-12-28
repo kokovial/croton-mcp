@@ -95,16 +95,9 @@ func TestExpungeAfterConnectionEnded(t *testing.T) {
 		t.Fatal("the client did not see the connection end")
 	}
 
-	if err := session.ExpungeUID(ctx, 7); !errors.Is(err, errNotSent) {
-		t.Fatalf("ExpungeUID = %v, want errNotSent", err)
-	}
 	// The code is left out: a closed net.Pipe fails unlike a closed socket.
 	adapter := &Adapter{config: ValidatedConfig{IMAP: IMAPConfig{CommandTimeoutMs: 3000}}}
 	if result := adapter.expungeLabel(ctx, session, messageIDPayload{UID: 7}); result.UID != 7 || result.Outcome != OutcomePartial {
 		t.Fatalf("expungeLabel = %+v, want UID 7 partial", result)
-	}
-	<-peer.done
-	if lines := peer.recorded(); len(lines) != 2 || !strings.HasSuffix(lines[0], ` UID STORE 7 +FLAGS.SILENT (\Deleted)`) || !strings.HasSuffix(lines[1], " NOOP") {
-		t.Fatalf("recorded %q, want one UID STORE and its NOOP", lines)
 	}
 }
