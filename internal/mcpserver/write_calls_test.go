@@ -12,7 +12,8 @@ import (
 )
 
 // connectMail connects a client whose grant includes mail.read to an HTTP
-// server on adapter, with SMTP configured and exportDir as the owner's.
+// server on adapter with exportDir as the owner's. Only the send tools need the
+// server to have SMTP configured.
 type connectMail func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession
 
 // writeCalls makes one successful call to each writer, and to

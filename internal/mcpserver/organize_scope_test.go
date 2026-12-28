@@ -66,23 +66,26 @@ func TestOrganizeScopes(t *testing.T) {
 			adapter := listingAdapter(t, f, expose, aliasSender)
 			for _, dir := range []string{exportDir, ""} {
 				for _, writes := range []bridge.WritesConfig{{Enabled: new(true)}, {}, {Enabled: new(false)}} {
-					settings := owneroauth.Settings{RemoteForward: true}
-					settings.SetWrites(writes)
-					var absent []string
-					if !expose {
-						absent = append(absent, "list_sender_addresses")
+					// No narrower scope needs SMTP, so nothing is absent without it.
+					for _, forward := range []*bridge.ForwardConfig{&smtp, nil} {
+						settings := owneroauth.Settings{RemoteForward: forward != nil}
+						settings.SetWrites(writes)
+						var absent []string
+						if !expose {
+							absent = append(absent, "list_sender_addresses")
+						}
+						if dir == "" {
+							absent = append(absent, "save_attachment")
+						}
+						if !settings.ExplicitWrites {
+							absent = append(absent, "archive_mail", "trash_mail")
+						}
+						if !settings.RemoteWrites {
+							absent = writers
+						}
+						export := settings.SetExport(bridge.AttachmentsConfig{ExportDir: dir})
+						endpoints = append(endpoints, endpoint{httpEndpoint(t, adapter, settings, forward, export, nil, nil, grantAccess(settings), 10*time.Second), absent})
 					}
-					if dir == "" {
-						absent = append(absent, "save_attachment")
-					}
-					if !settings.ExplicitWrites {
-						absent = append(absent, "archive_mail", "trash_mail")
-					}
-					if !settings.RemoteWrites {
-						absent = writers
-					}
-					export := settings.SetExport(bridge.AttachmentsConfig{ExportDir: dir})
-					endpoints = append(endpoints, endpoint{httpEndpoint(t, adapter, settings, &smtp, export, nil, nil, grantAccess(settings), 10*time.Second), absent})
 				}
 			}
 		}
@@ -114,25 +117,30 @@ func TestOrganizeScopes(t *testing.T) {
 		}
 
 		// A valid call to each tool passes the write dispatch, which admits only a
-		// write scope the bearer holds. Only Archive and Trash need explicit writes.
+		// write scope the bearer holds. Default omits writes and SMTP, and Set
+		// configures both. Only Archive and Trash need explicit writes.
 		t.Run("Dispatch", func(t *testing.T) {
-			for scope, tools := range narrowTools {
-				for _, name := range tools {
-					t.Run(scope+"/"+name, func(t *testing.T) {
-						t.Parallel()
-						settings := owneroauth.Settings{RemoteForward: true}
-						settings.SetWrites(bridge.WritesConfig{})
-						if name == "archive_mail" || name == "trash_mail" {
-							settings.SetWrites(bridge.WritesConfig{Enabled: new(true)})
+			dispatch := func(label string, writes bridge.WritesConfig, forward *bridge.ForwardConfig, unavailable ...string) {
+				settings := owneroauth.Settings{RemoteForward: forward != nil}
+				settings.SetWrites(writes)
+				for scope, tools := range narrowTools {
+					for _, name := range tools {
+						if slices.Contains(unavailable, name) {
+							continue
 						}
-						writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
-							t.Helper()
-							server := httpEndpoint(t, adapter, settings, &smtp, exportDir, nil, nil, grantAccess(settings), 10*time.Second)
-							return seenClient(t, server, "mail.read,"+scope, "2026-07-28")
+						t.Run(label+"/"+scope+"/"+name, func(t *testing.T) {
+							t.Parallel()
+							writeCalls[name](t, func(t *testing.T, adapter *bridge.Adapter, exportDir string) *mcp.ClientSession {
+								t.Helper()
+								server := httpEndpoint(t, adapter, settings, forward, exportDir, nil, nil, grantAccess(settings), 10*time.Second)
+								return seenClient(t, server, "mail.read,"+scope, "2026-07-28")
+							})
 						})
-					})
+					}
 				}
 			}
+			dispatch("Default", bridge.WritesConfig{}, nil, "archive_mail", "trash_mail")
+			dispatch("Set", bridge.WritesConfig{Enabled: new(true)}, &smtp)
 		})
 	})
 
