@@ -546,7 +546,7 @@ listed for it.
 
 The choice grants nothing until you approve it with `croton-mcp approve`. That
 lists the request only once you have chosen, and prints one sentence for each
-of these scopes in your choice. For `mail.organize` or `mail.send` itself it
+scope in your choice, `mail.read` included. For `mail.organize` or `mail.send` itself it
 prints everything that covers and names the destructive actions. Check them: the
 terminal approves exactly what it shows. To change the choice before you
 approve, go back in that browser, submit the page again and rerun

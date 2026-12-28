@@ -491,7 +491,7 @@ type review struct {
 	Private                                                              bool          `json:"-"`          // the tailnet page may approve the request
 	Draft                                                                bool          `json:"-"`          // its scopes are exactly read and draft, for the pages' wording
 	Offers                                                               []NarrowScope `json:"-"`          // the permissions its owner must choose from first
-	Reads                                                                bool          `json:"-"`          // it asks for mail.read, which stays with any choice
+	Reads                                                                bool          `json:",omitempty"` // its owner chooses its permissions, and mail.read stays with any choice
 }
 
 // reviews lists the terminal requests awaiting approval, oldest first,
@@ -525,7 +525,7 @@ func (r *authorization) details() review {
 		RequestID: r.requestID, Name: r.name, Client: r.Client,
 		Redirect: r.Redirect, Resource: r.Resource, Challenge: r.Challenge, Code: r.comparison, Scopes: strings.Join(r.Scopes, " "),
 		Listing: r.listing, Device: r.Node, Account: r.account,
-		Private: r.private, Draft: r.Scopes.Matches(ScopeRead, ScopeDraft),
+		Private: r.private, Draft: r.Scopes.Matches(ScopeRead, ScopeDraft), Reads: r.asked.Has(ScopeRead),
 	}
 }
 

@@ -227,7 +227,9 @@ func TestPermissionChoice(t *testing.T) {
 			}
 		}
 		f.choose(t, p, "mail.send.messages")
-		f.terminalApprove(t, p)
+		if display := f.terminalApprove(t, p); strings.Contains(display, ScopeRead) {
+			t.Fatalf("the terminal names read for a request without it:\n%s", display)
+		}
 		requireScope(t, f.a, f.collect(t, p), "mail.send.messages")
 	})
 
@@ -244,17 +246,22 @@ func TestPermissionChoice(t *testing.T) {
 			t.Fatalf("the terminal lists %d requests before the choice: %v", len(reviews), err)
 		}
 
-		chosen := []string{"mail.organize.labels", "mail.organize.trash", "mail.send.messages"}
-		f.choose(t, p, chosen...)
-		display := f.terminalApprove(t, p)
-		var allows strings.Builder
-		for _, scope := range chosen {
-			allows.WriteString(scope + " lets this client " + sentences[scope] + ".\n")
+		requireDisplay := func(p *tailnetPending, chosen ...string) {
+			t.Helper()
+			f.choose(t, p, chosen...)
+			display := f.terminalApprove(t, p)
+			allows := "mail.read lets this client read your mail.\n"
+			for _, scope := range chosen {
+				allows += scope + " lets this client " + sentences[scope] + ".\n"
+			}
+			if !strings.HasPrefix(display, allows+"Self-reported client name: ") ||
+				!strings.Contains(display, "\nRequested scopes: "+strings.Join(append([]string{ScopeRead}, chosen...), " ")+"\n") {
+				t.Fatalf("the terminal shows other permissions than the choice:\n%s", display)
+			}
 		}
-		if !strings.HasPrefix(display, allows.String()+"Self-reported client name: ") ||
-			!strings.Contains(display, "\nRequested scopes: mail.read "+strings.Join(chosen, " ")+"\n") {
-			t.Fatalf("the terminal shows other permissions than the choice:\n%s", display)
-		}
+		requireDisplay(p, "mail.organize.labels", "mail.organize.trash", "mail.send.messages")
+		p, _ = f.ask(t, broadScopes)
+		requireDisplay(p)
 	})
 
 	t.Run("Bound", func(t *testing.T) {
@@ -413,8 +420,10 @@ func TestPermissionChoice(t *testing.T) {
 				f := newDraftFixture(t, draftCallback)
 				p := f.connectDraft(t, window, scope)
 				requireCode(f, p)
-				if window && f.listed(t).Scopes != scope {
-					t.Fatalf("the terminal does not list a request for %q at once", scope)
+				if window {
+					if listed := f.listed(t); listed.Scopes != scope || listed.Reads {
+						t.Fatalf("the terminal does not list a request for %q at once, as before", scope)
+					}
 				}
 				f.approve(t, p, "approve", http.StatusOK)
 				requireScope(t, f.a, f.collect(t, p), scope)

@@ -60,12 +60,14 @@ IP. The Bridge connection uses the TLS pin or anchor in the Croton configuration
    window and prints no link, only the time the window closes.
 2. Start authorization in the MCP client, from any browser or in-app view
    with JavaScript enabled. Its client registration and authorization request
-   must arrive while the window is open. The sign-in page shows the
+   must arrive while the window is open. If the client asks for mail writes
+   that need terminal approval, the sign-in page first lets you
+   [choose its permissions](INSTALL.md#limit-an-http-client-to-part-of-mailorganize-or-mailsend);
+   `approve` lists that request only after you select
+   **Continue to the comparison code**. The sign-in page then shows the
    self-reported client name, full redirect URI and comparison code. Select
    **Copy code**. If clipboard access is unavailable, copy the selected code
-   manually. A client that asks for mail writes first gets a choice of
-   [permissions](INSTALL.md#limit-an-http-client-to-part-of-mailorganize-or-mailsend),
-   and `approve` lists its request, with the scopes you chose, only after that.
+   manually.
 3. Run `croton-mcp approve` in the terminal. It lists each pending request's
    self-reported client name, client ID, full redirect URI, exact resource,
    requested scopes and S256 challenge, and waits for one if none is pending.
