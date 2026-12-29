@@ -153,7 +153,11 @@ func TestClientMark(t *testing.T) {
 	tile := func(name string, want clientMark) string {
 		return `<dt class="client"><span class="mark ` + want.Tone + `" aria-hidden="true">` + want.Text + `</span> Self-reported client name</dt><dd class="client"><code>` + template.HTMLEscapeString(strconv.QuoteToASCII(name)) + `</code></dd>`
 	}
-	claims := regexp.MustCompile(`(?i)verified|official|trusted|[✓✔]`)
+	// claim finds words or check marks that vouch for the client, however the
+	// page's markup or styles write them.
+	claim := func(page string) string {
+		return regexp.MustCompile(`(?i)verified|official|trusted|[✓✔☑✅]|\\0*(2713|2714|2611|2705)`).FindString(html.UnescapeString(page))
+	}
 	for name, want := range map[string]clientMark{
 		"Hermes Agent":  {"H", "teal"},
 		" atlas":        {"A", "olive"},
@@ -176,7 +180,7 @@ func TestClientMark(t *testing.T) {
 			if !strings.Contains(page, "\n."+want.Tone+" { background: #") {
 				t.Errorf("no style gives a tile the tone %q", want.Tone)
 			}
-			if claim := claims.FindString(page); claim != "" {
+			if claim := claim(page); claim != "" {
 				t.Errorf("%s claims %q", tmpl.Name(), claim)
 			}
 		}
@@ -210,7 +214,7 @@ func TestClientMark(t *testing.T) {
 			if want := []string{`"` + name + `"`, `"` + draftCallback + `"`, scopes}; !slices.Equal(values, want) || !slices.Equal(buttons, decisions) {
 				t.Errorf("the page shows %q with the buttons %q", values, buttons)
 			}
-			if !strings.Contains(page, tile(name, clientMark{"H", "teal"})) || claims.MatchString(page) {
+			if !strings.Contains(page, tile(name, clientMark{"H", "teal"})) || claim(page) != "" {
 				t.Error("the configured client lacks its ordinary tile, or the page vouches for it")
 			}
 			if image := regexp.MustCompile(`(?i)<(img|image|picture|link)\b|\bsrc=|url\(|image-set\(`).FindString(page); image != "" {
