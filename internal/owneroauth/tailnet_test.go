@@ -535,11 +535,9 @@ func TestTailnetOwnerPairing(t *testing.T) {
 }
 
 func TestApprovalPageLink(t *testing.T) {
-	const back = "return to this tab and select Continue after approval"
-
 	// read parses the page as a browser does and returns each link's
-	// attributes and text, each code element's text and all visible text.
-	read := func(t *testing.T, page string) (links []map[string]string, codes []string, text string) {
+	// attributes and text, and each code element's text.
+	read := func(t *testing.T, page string) (links []map[string]string, codes []string) {
 		t.Helper()
 		doc, err := html.Parse(strings.NewReader(page))
 		if err != nil {
@@ -569,22 +567,19 @@ func TestApprovalPageLink(t *testing.T) {
 				codes = append(codes, visible(n))
 			}
 		}
-		return links, codes, visible(doc)
+		return links, codes
 	}
 
 	t.Run("Offered", func(t *testing.T) {
 		check := func(t *testing.T, page, address string) {
 			t.Helper()
-			links, codes, text := read(t, page)
+			links, codes := read(t, page)
 			want := map[string]string{"text": "Open approval page in new tab", "class": "button", "href": address, "target": "_blank", "rel": "noopener noreferrer"}
 			if len(links) != 1 || !maps.Equal(links[0], want) {
 				t.Errorf("links = %q, want only %q", links, want)
 			}
 			if !slices.Contains(codes, address) {
 				t.Errorf("the page does not show %s as text", address)
-			}
-			if !strings.Contains(text, back) {
-				t.Error("the page does not send the owner back to this tab")
 			}
 		}
 		for name, window := range map[string]bool{"window": true, "unattended": false} {
@@ -615,8 +610,7 @@ func TestApprovalPageLink(t *testing.T) {
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				page := test.f.signIn(t, test.scope).approvePage
-				links, _, text := read(t, page)
-				if len(links) != 0 || strings.Contains(text, back) {
+				if links, _ := read(t, page); len(links) != 0 {
 					t.Errorf("offered the private page with links %q", links)
 				}
 				// The client's redirect is http, so any https address is the private one.

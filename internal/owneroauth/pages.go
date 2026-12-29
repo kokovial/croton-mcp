@@ -130,6 +130,12 @@ button:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); 
 }
 #comparison-code { font-size: 1.5rem; letter-spacing: .06em; }
 #copy-code, .secondary { margin-left: auto; color: var(--accent); background: var(--card); }
+.steps { margin: 0; padding-left: 1.5rem; }
+.steps > li + li { margin-top: 1rem; }
+.steps p, .steps .comparison { margin: 0 0 .5rem; }
+.fallback { border-top: 1px solid var(--border); }
+.fallback summary { padding: .75rem 0; font-weight: 600; cursor: pointer; }
+.fallback summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 label { display: block; font-weight: 600; }
 input[name="code"], input[type="file"] { font: inherit; margin: .25rem 0 1rem; padding: .4rem; width: 100%; }
 .handle { user-select: all; }
@@ -285,31 +291,47 @@ var choiceDeniedPage = page("Request denied", `
 
 const draftAccess = `<p>With your approval, this client can read mail and create drafts. It cannot send, move or delete mail.</p>`
 
+const readAccess = `<p>With your approval, this client can read mail. It cannot create drafts, or send, move or delete mail.</p>`
+
+// approvePage leads with the same-tab review when the request has one, and
+// closes the code steps below it. The page cannot tell whether that review
+// opens in this browser, so the title of those steps stays visible.
 var approvePage = page("Approve Croton client", `
 <dl>
 	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
-	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
+	<dt>Redirect URI (return address)</dt><dd><code>{{quote .Redirect}}</code></dd>
 </dl>
 {{if .Draft}}`+draftAccess+`
-{{end}}{{with .Next}}<p>If this device is on your tailnet, you can review the request in this tab without a code. If that page does not open, come back here and use the comparison code.</p>
-<p><a class="button" {{href .}}>Review permissions</a></p>
-{{end}}{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices. Check the client and redirect, then enter the comparison code.</p>
-{{else}}<p>Run <code>croton-mcp approve</code> in your terminal. Check the client and redirect, then enter this comparison code.</p>
-{{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
-{{end}}{{end}}{{with .TailnetApprove}}<p><a class="button" {{href .}} target="_blank" rel="noopener noreferrer">Open approval page in new tab</a></p>
-<p>After you approve there, return to this tab and select Continue after approval.</p>
-{{end}}
-<div class="comparison">
-	<code id="comparison-code"><strong>{{.Code}}</strong></code>
-	<button type="button" id="copy-code">Copy code</button>
-</div>
-<p role="status" id="copy-status"></p>
-<form method="post" action="finish">
-	<input type="hidden" name="request" value="{{.RequestID}}">
-	<input type="hidden" name="owner" value="{{.FormOwner}}">
-	<button>Continue after approval</button>
-</form>
-<script nonce="{{.Nonce}}">
+{{else if .Next}}`+readAccess+`
+{{end}}{{with .Next}}<p><a class="button" {{href .}}>Review permissions</a></p>
+<details class="fallback">
+<summary>Page didn't open? Use a code</summary>
+{{end}}<ol class="steps">
+	<li>
+		{{if .TailnetOnly}}<p>Open <code>{{.TailnetApprove}}</code> in a browser on another of your tailnet devices.</p>
+		{{else}}<p>Run <code>croton-mcp approve</code> in your terminal.</p>
+		{{with .TailnetApprove}}<p>To approve read {{if $.Draft}}and draft {{end}}access from a browser on your tailnet instead, open <code>{{.}}</code>.</p>
+		{{end}}{{end}}{{with .TailnetApprove}}<a class="button" {{href .}} target="_blank" rel="noopener noreferrer">Open approval page in new tab</a>
+	{{end}}</li>
+	<li>
+		<p>Check the client and return address there, then enter this code.</p>
+		<div class="comparison">
+			<code id="comparison-code"><strong>{{.Code}}</strong></code>
+			<button type="button" id="copy-code">Copy code</button>
+		</div>
+		<p role="status" id="copy-status"></p>
+	</li>
+	<li>
+		<p>Come back to this tab and select <strong>Continue after approval</strong>.</p>
+		<form method="post" action="finish">
+			<input type="hidden" name="request" value="{{.RequestID}}">
+			<input type="hidden" name="owner" value="{{.FormOwner}}">
+			<button>Continue after approval</button>
+		</form>
+	</li>
+</ol>
+{{if .Next}}</details>
+{{end}}<script nonce="{{.Nonce}}">
 document.getElementById("copy-code").addEventListener("click", async () => {
 	const code = document.getElementById("comparison-code");
 	const status = document.getElementById("copy-status");
@@ -391,7 +413,7 @@ var reviewPage = page("Review permissions", `
 	<dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd>
 </dl>
 {{if .Draft}}`+draftAccess+`
-{{else}}<p>With your approval, this client can read mail. It cannot create drafts, or send, move or delete mail.</p>
+{{else}}`+readAccess+`
 {{end}}<p>Approve only a request you started yourself. If you did not just connect this app, select Deny.</p>
 <form method="post" action="review">
 	<input type="hidden" name="review" value="{{.Decision}}">

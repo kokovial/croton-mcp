@@ -310,10 +310,10 @@ others fill the unattended queue, wait for their registrations to expire.
 If five sign-ins are already pending in a terminal window, authorization
 returns `temporarily_unavailable` until one is approved or reaches its three
 minutes. Reopening the window does not free them, so wait, then retry.
-When the public browser shows the comparison code, copy the code. If that
-browser is on another of your tailnet devices, select **Open approval page in
-new tab**; otherwise open the displayed private URL on one that is. Find the request with the
-client, redirect, resource and scopes you expect. Enter the code and select
+The sign-in page shows three numbered steps. If its browser is on another of
+your tailnet devices, select **Open approval page in new tab**; otherwise open
+the displayed private URL on one that is. Copy the code. Find the request with
+the client, redirect, resource and scopes you expect. Enter the code and select
 **Approve read access**, or **Deny** to drop the request. The page shows,
 approves and denies a request made in a terminal window only while that
 window is open and no newer `pair` has replaced it. Approving one closes the
@@ -379,10 +379,11 @@ overwrite this sign-in cookie if the browser opens the same path there, so use
 this option only on a host name whose services you trust. With two host names,
 leave this flag out: approval with the comparison code works there.
 
-When the app connects, the public page shows **Review permissions** beside the
-comparison steps. If that browser is on another of your own tailnet devices,
-select it to open that one request on the private page in the same tab. Check
-the app, the redirect and the scopes, then select **Approve** or **Deny**.
+When the app connects, the sign-in page shows **Review permissions**, with the
+code steps closed under **Page didn't open? Use a code**. If that browser is on
+another of your own tailnet devices, select **Review permissions** to open that
+one request on the private page in the same tab. Check the app, the redirect
+and the scopes, then select **Approve** or **Deny**.
 After you approve, the browser returns to the app by itself, within the same
 deadlines as **Continue after approval**. Each step works once. Denying drops
 only that request.
@@ -398,7 +399,7 @@ private page may approve, from a client whose only registered redirect is that
 URL, byte for byte. Any other sign-in keeps the steps above.
 
 If the private page does not open, check that Tailscale is connected on the
-phone, or go back to the sign-in page and use its comparison code instead. You
+phone, or go back to the sign-in page and follow its code steps instead. You
 can do the same if the private page refuses to open the review. If a later
 page says that sign-in was refused, or the return to the app does not finish,
 start sign-in again from the app: a used or expired step cannot be

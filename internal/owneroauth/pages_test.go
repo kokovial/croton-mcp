@@ -147,6 +147,142 @@ func TestOwnerPages(t *testing.T) {
 	})
 }
 
+// The sign-in page shows one next step: the same-tab review when the request
+// has one, with the code steps closed below it, and those steps otherwise.
+func TestSignInSteps(t *testing.T) {
+	// requireSteps checks that n's one list has the first step, then the code
+	// and the finish.
+	requireSteps := func(t *testing.T, n *html.Node, p *tailnetPending, first string) {
+		t.Helper()
+		var steps []string
+		for _, step := range elements(element(t, n, "ol"), "li") {
+			steps = append(steps, visibleText(step))
+		}
+		want := []string{
+			first,
+			"Check the client and return address there, then enter this code. " + p.comparison + " Copy code",
+			"Come back to this tab and select Continue after approval. Continue after approval",
+		}
+		if !slices.Equal(steps, want) {
+			t.Errorf("the steps are %q, want %q", steps, want)
+		}
+	}
+
+	t.Run("SameTab", func(t *testing.T) {
+		const fallback = "Page didn't open? Use a code"
+		for scope, access := range map[string]string{
+			ScopeRead: "this client can read mail. It cannot create drafts, or send, move or delete mail.",
+			readDraft: "this client can read mail and create drafts. It cannot send, move or delete mail.",
+		} {
+			t.Run(scope, func(t *testing.T) {
+				f := newSameTabFixture(t, draftCallback, nil)
+				root := parsePage(t, f.connectDraft(t, false, scope).approvePage)
+				want := `Self-reported client name"Drafter.test" Redirect URI (return address)"` + draftCallback + `" With your approval, ` + access + " " + reviewButton + " " + fallback + " Open " + f.private + "/owner/approve in a browser"
+				if !strings.Contains(visibleText(root), want) {
+					t.Errorf("the page does not show %q in order", want)
+				}
+				details := element(t, root, "details")
+				if _, open := attribute(details, "open"); open || visibleText(element(t, details, "summary")) != fallback {
+					t.Error("the disclosure starts open or has the wrong title")
+				}
+				details.Parent.RemoveChild(details)
+				if links := elements(root, "a"); len(links) != 1 || visibleText(links[0]) != reviewButton || len(elements(root, "button")) != 0 {
+					t.Errorf("%s is not the only action in view", reviewButton)
+				}
+			})
+		}
+	})
+
+	// The owner finishes with only what the disclosure holds, without script.
+	t.Run("Fallback", func(t *testing.T) {
+		f := newSameTabFixture(t, "", nil)
+		p := f.connectDraft(t, false, ScopeRead)
+		details := element(t, parsePage(t, p.approvePage), "details")
+		address := f.private + "/owner/approve"
+		requireSteps(t, details, p, "Open "+address+" in a browser on another of your tailnet devices. Open approval page in new tab")
+		if href, _ := attribute(element(t, details, "a"), "href"); href != address {
+			t.Errorf("the private link opens %q", href)
+		}
+
+		// Any other attribute or control could stop the button from submitting,
+		// or change what it posts.
+		var finish strings.Builder
+		if err := html.Render(&finish, element(t, details, "form")); err != nil {
+			t.Fatal(err)
+		}
+		want := `<form method="post" action="finish"> <input type="hidden" name="request" value="` + p.request + `"/> <input type="hidden" name="owner" value="` + p.owner + `"/> <button>Continue after approval</button> </form>`
+		if got := strings.Join(strings.Fields(finish.String()), " "); got != want {
+			t.Errorf("the finish form is %q, want %q", got, want)
+		}
+		action, form := submission(t, finish.String(), "Continue after approval")
+		f.approve(t, p, "approve", http.StatusOK)
+		w := publicRequest(f.a, "POST", "/owner/"+action, form, p.cookies, nil)
+		callback, err := url.Parse(w.Header().Get("Location"))
+		if w.Code != http.StatusSeeOther || err != nil {
+			t.Fatalf("the rendered form returned %d", w.Code)
+		}
+		f.exchange(t, p, callback)
+	})
+
+	t.Run("CodeOnly", func(t *testing.T) {
+		const terminal = "Run croton-mcp approve in your terminal."
+		for _, test := range []struct {
+			name, callback string
+			window         bool
+			first          string // with PRIVATE for the private address
+		}{
+			{"tailnet", draftCallback, false, "Open PRIVATE in a browser on another of your tailnet devices. Open approval page in new tab"},
+			{"terminal", "", true, terminal},
+			{"both", draftCallback, true, terminal + " To approve read and draft access from a browser on your tailnet instead, open PRIVATE. Open approval page in new tab"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				f := newDraftFixture(t, test.callback)
+				p := f.connectDraft(t, test.window, readDraft)
+				root := parsePage(t, p.approvePage)
+				if len(elements(root, "details")) != 0 {
+					t.Error("the page has a disclosure")
+				}
+				requireSteps(t, root, p, strings.ReplaceAll(test.first, "PRIVATE", f.private+"/owner/approve"))
+			})
+		}
+	})
+
+	// Each path and scope is checked by itself, since the template branches
+	// between them.
+	t.Run("Checks", func(t *testing.T) {
+		for _, scope := range []string{ScopeRead, readDraft} {
+			// With a tailnet page, a read request is never terminal only.
+			terminal := newDraftFixture(t, "")
+			terminal.a.settings.Tailnet = Tailnet{}
+			for name, p := range map[string]*tailnetPending{
+				"same tab": newSameTabFixture(t, draftCallback, nil).connectDraft(t, false, scope),
+				"tailnet":  newDraftFixture(t, draftCallback).connectDraft(t, false, scope),
+				"terminal": terminal.connectDraft(t, true, scope),
+				"both":     newDraftFixture(t, draftCallback).connectDraft(t, true, scope),
+			} {
+				t.Run(name+" "+scope, func(t *testing.T) {
+					root := parsePage(t, p.approvePage)
+					beside := visibleText(element(t, root, ".comparison").Parent)
+					if want := "Check the client and return address there, then enter this code. " + p.comparison; !strings.HasPrefix(beside, want) {
+						t.Errorf("beside the code the page says %q, want %q", beside, want)
+					}
+					for _, details := range elements(root, "details") {
+						details.Parent.RemoveChild(details)
+					}
+					text := visibleText(root)
+					if want := `Self-reported client name"Drafter.test" Redirect URI (return address)"` + draftCallback + `"`; !strings.Contains(text, want) {
+						t.Errorf("the page does not show %q in view", want)
+					}
+					if strings.Contains(text, "this client can read mail and create drafts.") != (scope == readDraft) ||
+						strings.Contains(text, "this client can read mail. It cannot create drafts") != (scope == ScopeRead && name == "same tab") {
+						t.Error("the page describes the wrong access")
+					}
+				})
+			}
+		}
+	})
+}
+
 // The pages on which the owner decides mark the client's name with a tile that
 // is decoration only.
 func TestClientMark(t *testing.T) {
