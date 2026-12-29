@@ -150,6 +150,24 @@ func TestOwnerPages(t *testing.T) {
 // The sign-in page shows one next step: the same-tab review when the request
 // has one, with the code steps closed below it, and those steps otherwise.
 func TestSignInSteps(t *testing.T) {
+	// requireSteps checks that n's one list has the first step, then the code
+	// and the finish.
+	requireSteps := func(t *testing.T, n *html.Node, p *tailnetPending, first string) {
+		t.Helper()
+		var steps []string
+		for _, step := range elements(element(t, n, "ol"), "li") {
+			steps = append(steps, visibleText(step))
+		}
+		want := []string{
+			first,
+			"Check the client and return address there, then enter this code. " + p.comparison + " Copy code",
+			"Come back to this tab and select Continue after approval. Continue after approval",
+		}
+		if !slices.Equal(steps, want) {
+			t.Errorf("the steps are %q, want %q", steps, want)
+		}
+	}
+
 	t.Run("SameTab", func(t *testing.T) {
 		const fallback = "Page didn't open? Use a code"
 		for scope, access := range map[string]string{
@@ -181,11 +199,9 @@ func TestSignInSteps(t *testing.T) {
 		p := f.connectDraft(t, false, ScopeRead)
 		details := element(t, parsePage(t, p.approvePage), "details")
 		address := f.private + "/owner/approve"
-		if href, _ := attribute(element(t, details, "a"), "href"); href != address || !strings.Contains(visibleText(details), "Open "+address+" in a browser") {
-			t.Errorf("the disclosure does not lead to %s", address)
-		}
-		if code := visibleText(element(t, details, ".comparison")); code != p.comparison+" Copy code" {
-			t.Errorf("the disclosure shows the code as %q", code)
+		requireSteps(t, details, p, "Open "+address+" in a browser on another of your tailnet devices. Open approval page in new tab")
+		if href, _ := attribute(element(t, details, "a"), "href"); href != address {
+			t.Errorf("the private link opens %q", href)
 		}
 
 		var section strings.Builder
@@ -193,6 +209,9 @@ func TestSignInSteps(t *testing.T) {
 			t.Fatal(err)
 		}
 		action, form := submission(t, section.String(), "Continue after approval")
+		if got, want := form.Encode(), p.finishForm().Encode(); got != want {
+			t.Errorf("the rendered form posts %q, want %q", got, want)
+		}
 		f.approve(t, p, "approve", http.StatusOK)
 		w := publicRequest(f.a, "POST", "/owner/"+action, form, p.cookies, nil)
 		callback, err := url.Parse(w.Header().Get("Location"))
@@ -220,44 +239,43 @@ func TestSignInSteps(t *testing.T) {
 				if len(elements(root, "details")) != 0 {
 					t.Error("the page has a disclosure")
 				}
-				var steps []string
-				for _, step := range elements(element(t, root, "ol"), "li") {
-					steps = append(steps, visibleText(step))
-				}
-				want := []string{
-					strings.ReplaceAll(test.first, "PRIVATE", f.private+"/owner/approve"),
-					"Check the client and return address there, then enter this code. " + p.comparison + " Copy code",
-					"Come back to this tab and select Continue after approval. Continue after approval",
-				}
-				if !slices.Equal(steps, want) {
-					t.Errorf("the steps are %q, want %q", steps, want)
-				}
+				requireSteps(t, root, p, strings.ReplaceAll(test.first, "PRIVATE", f.private+"/owner/approve"))
 			})
 		}
 	})
 
-	// Each path is checked by itself, since the template branches between them.
+	// Each path and scope is checked by itself, since the template branches
+	// between them.
 	t.Run("Checks", func(t *testing.T) {
-		for name, p := range map[string]*tailnetPending{
-			"same tab": newSameTabFixture(t, draftCallback, nil).connectDraft(t, false, readDraft),
-			"tailnet":  newDraftFixture(t, draftCallback).connectDraft(t, false, readDraft),
-			"terminal": newDraftFixture(t, "").connectDraft(t, true, readDraft),
-			"both":     newDraftFixture(t, draftCallback).connectDraft(t, true, readDraft),
-		} {
-			t.Run(name, func(t *testing.T) {
-				root := parsePage(t, p.approvePage)
-				beside := visibleText(element(t, root, ".comparison").Parent)
-				if want := "Check the client and return address there, then enter this code. " + p.comparison; !strings.HasPrefix(beside, want) {
-					t.Errorf("beside the code the page says %q, want %q", beside, want)
-				}
-				for _, details := range elements(root, "details") {
-					details.Parent.RemoveChild(details)
-				}
-				want := `Self-reported client name"Drafter.test" Redirect URI (return address)"` + draftCallback + `" With your approval, this client can read mail and create drafts.`
-				if !strings.Contains(visibleText(root), want) {
-					t.Errorf("the page does not show %q in view", want)
-				}
-			})
+		for _, scope := range []string{ScopeRead, readDraft} {
+			// With a tailnet page, a read request is never terminal only.
+			terminal := newDraftFixture(t, "")
+			terminal.a.settings.Tailnet = Tailnet{}
+			for name, p := range map[string]*tailnetPending{
+				"same tab": newSameTabFixture(t, draftCallback, nil).connectDraft(t, false, scope),
+				"tailnet":  newDraftFixture(t, draftCallback).connectDraft(t, false, scope),
+				"terminal": terminal.connectDraft(t, true, scope),
+				"both":     newDraftFixture(t, draftCallback).connectDraft(t, true, scope),
+			} {
+				t.Run(name+" "+scope, func(t *testing.T) {
+					root := parsePage(t, p.approvePage)
+					beside := visibleText(element(t, root, ".comparison").Parent)
+					if want := "Check the client and return address there, then enter this code. " + p.comparison; !strings.HasPrefix(beside, want) {
+						t.Errorf("beside the code the page says %q, want %q", beside, want)
+					}
+					for _, details := range elements(root, "details") {
+						details.Parent.RemoveChild(details)
+					}
+					text := visibleText(root)
+					if want := `Self-reported client name"Drafter.test" Redirect URI (return address)"` + draftCallback + `"`; !strings.Contains(text, want) {
+						t.Errorf("the page does not show %q in view", want)
+					}
+					if strings.Contains(text, "this client can read mail and create drafts.") != (scope == readDraft) ||
+						strings.Contains(text, "this client can read mail. It cannot create drafts") != (scope == ScopeRead && name == "same tab") {
+						t.Error("the page describes the wrong access")
+					}
+				})
+			}
 		}
 	})
 }
