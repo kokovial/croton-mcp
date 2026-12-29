@@ -5,6 +5,7 @@ package owneroauth
 import (
 	"bytes"
 	"encoding/json"
+	"html/template"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -143,6 +144,131 @@ func TestOwnerPages(t *testing.T) {
 		form := url.Values{"request": {detail}, "owner": {owner}}
 		checkRefused(request(a, "POST", base+"/owner/signin", form), owner)
 		checkRefused(request(a, "POST", base+"/owner/finish", form), owner)
+	})
+}
+
+// The pages on which the owner decides mark the client's name with a tile that
+// is decoration only.
+func TestClientMark(t *testing.T) {
+	// mark returns the text and tone of the page's one tile, which stands with
+	// the label and quoted form of name.
+	mark := func(t *testing.T, root *html.Node, name string) (string, string) {
+		t.Helper()
+		client := elements(element(t, root, "dl"), ".client")
+		if len(client) != 2 || client[0].Data != "dt" || client[1] != client[0].NextSibling {
+			t.Fatal("the client's label and name do not stand together")
+		}
+		tile := element(t, client[0], ".mark")
+		if len(elements(root, ".mark")) != 1 {
+			t.Error("a tile stands apart from the client's name")
+		}
+		text := visibleText(tile)
+		if got := visibleText(client[0]); got != text+" Self-reported client name" {
+			t.Errorf("the name is labelled %q", got)
+		}
+		if got := element(t, client[1], "code").FirstChild.Data; got != strconv.QuoteToASCII(name) {
+			t.Errorf("the page shows the name %s, want %q", got, name)
+		}
+
+		class, _ := attribute(tile, "class")
+		if hidden, _ := attribute(tile, "aria-hidden"); hidden != "true" || tile.Data != "span" || len(tile.Attr) != 2 || tile.FirstChild != tile.LastChild {
+			t.Error("the tile is not a hidden span of text alone")
+		}
+		tone := strings.TrimPrefix(class, "mark ")
+		if !strings.Contains(visibleText(element(t, root, "style")), " ."+tone+" { background: #") {
+			t.Errorf("no style gives the tile its tone %q", tone)
+		}
+		return text, tone
+	}
+	// marks returns what both pages show for name, which must agree.
+	marks := func(t *testing.T, name string) (string, string) {
+		t.Helper()
+		var shown [2][2]string
+		for i, tmpl := range []*template.Template{choicePage, reviewPage} {
+			w := httptest.NewRecorder()
+			renderPage(w, http.StatusOK, tmpl, pageData{review: review{Name: name, Offers: []NarrowScope{{Scope: "mail.draft"}}}})
+			root := parsePage(t, w.Body.String())
+			if len(elements(root, "b")) != 0 {
+				t.Error("the client's markup reached the page")
+			}
+			shown[i][0], shown[i][1] = mark(t, root, name)
+		}
+		if shown[0] != shown[1] {
+			t.Errorf("the pages mark %q as %q and %q", name, shown[0], shown[1])
+		}
+		return shown[0][0], shown[0][1]
+	}
+
+	t.Run("Initial", func(t *testing.T) {
+		for name, want := range map[string]string{"Hermes Agent": "H", "  atlas": "A", "zed": "Z"} {
+			if text, tone := marks(t, name); text != want || !slices.Contains(markTones, tone) {
+				t.Errorf("%q is marked %q in %s, want %q", name, text, tone, want)
+			}
+		}
+	})
+
+	t.Run("Fallback", func(t *testing.T) {
+		for _, name := range []string{"", " \t\n", "7zip", "Élan", "\u0410tlas", "\xffatlas", "<b>Hermes</b>", "&amp;", "[atlas", "@atlas", "`atlas", "{atlas"} {
+			if text, tone := marks(t, name); text != "•" || tone != "neutral" {
+				t.Errorf("%q is marked %q in %s", name, text, tone)
+			}
+		}
+	})
+
+	t.Run("Review", func(t *testing.T) {
+		const name = "Hermes Agent"
+		f := newSameTabFixture(t, "", nil)
+		id := registerClient(t, f.a, registration{Name: name, Redirects: []string{draftCallback}})
+		start := func(scope string) (*tailnetPending, *httptest.ResponseRecorder) {
+			t.Helper()
+			q := authorizationQuery(id, draftCallback)
+			q.Set("scope", scope)
+			w := publicRequest(f.a, "GET", "/authorize?"+q.Encode(), nil, nil, nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("authorize returned %d", w.Code)
+			}
+			p := &tailnetPending{cookies: w.Result().Cookies(), request: renderedRequest.FindStringSubmatch(w.Body.String())[1]}
+			return p, publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
+		}
+		check := func(page string, header http.Header, scopes string, decisions ...string) {
+			t.Helper()
+			root := parsePage(t, page)
+			if text, tone := mark(t, root, name); text != "H" || !slices.Contains(markTones, tone) {
+				t.Errorf("the configured client is marked %q in %s", text, tone)
+			}
+			var values, buttons []string
+			for _, value := range elements(root, "dd") {
+				values = append(values, visibleText(value))
+			}
+			for _, button := range elements(root, "button") {
+				buttons = append(buttons, visibleText(button))
+			}
+			if want := []string{`"` + name + `"`, `"` + draftCallback + `"`, scopes}; !slices.Equal(values, want) || !slices.Equal(buttons, decisions) {
+				t.Errorf("the page shows %q with the buttons %q", values, buttons)
+			}
+			if claim := regexp.MustCompile(`(?i)verified|official|trusted|[✓✔]`).FindString(visibleText(element(t, root, "body"))); claim != "" {
+				t.Errorf("the page claims %q", claim)
+			}
+
+			nonce, _ := attribute(element(t, root, "style"), "nonce")
+			if got, want := header.Get("Content-Security-Policy"), "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"; got != want {
+				t.Errorf("CSP = %q, want %q", got, want)
+			}
+			if len(elements(root, "img")) != 0 || regexp.MustCompile(`url\(|<link|<image|src=`).MatchString(page) {
+				t.Error("the page requests an image")
+			}
+		}
+
+		p, w := start(ScopeRead)
+		p.approvePage = w.Body.String()
+		resp, page := f.sendReview(t, p, f.reach(t, p, "handoff"), f.private, nil)
+		check(page, resp.Header, ScopeRead, "Approve", "Deny")
+
+		f.a.start()
+		const scopes = ScopeRead + " " + ScopeOrganize
+		id = registerClient(t, f.a, registration{Name: name, Redirects: []string{draftCallback}})
+		_, w = start(scopes)
+		check(w.Body.String(), w.Header(), scopes, "Deny", "Continue")
 	})
 }
 

@@ -1,9 +1,11 @@
 package owneroauth
 
 import (
+	"hash/crc32"
 	"html/template"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 type pageData struct {
@@ -105,6 +107,16 @@ h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 1rem; }
 main > :last-child { margin-bottom: 0; }
 dt { font-weight: 600; }
 dd { margin: .125rem 0 .75rem; }
+.client { position: relative; padding-left: 3rem; }
+.mark {
+	position: absolute; top: .125rem; left: 0; display: grid; place-items: center; width: 2.25rem; height: 2.25rem;
+	font-size: 1.125rem; line-height: 1; color: #fff; border-radius: .5rem;
+}
+.neutral { background: #5a6560; }
+.violet { background: #6941b0; }
+.magenta { background: #9b2d7f; }
+.teal { background: #17697a; }
+.olive { background: #6a5f12; }
 code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 button, .button {
 	font: inherit; font-weight: 600; cursor: pointer; border-radius: .5rem; padding: .5rem .9rem;
@@ -159,6 +171,28 @@ var signinPage = page("Sign in to Croton", `
 document.forms[0].submit();
 </script>`)
 
+// clientMark is the tile beside a client's name on choicePage and reviewPage.
+// It says no more than that name, which the client reports itself.
+type clientMark struct{ Text, Tone string }
+
+// markTones are the styled tones a name may get, apart from the permission
+// colors.
+var markTones = []string{"violet", "magenta", "teal", "olive"}
+
+// Mark is the first letter of the client's name, in a tone that stays with
+// the name, or a neutral dot when the name starts with anything but an ASCII
+// letter.
+func (r review) Mark() clientMark {
+	name := strings.TrimSpace(r.Name)
+	initial := strings.ToUpper(name[:min(1, len(name))])
+	if initial < "A" || initial > "Z" {
+		return clientMark{Text: "•", Tone: "neutral"}
+	}
+	return clientMark{Text: initial, Tone: markTones[crc32.ChecksumIEEE([]byte(name))%uint32(len(markTones))]}
+}
+
+const clientName = `<dt class="client"><span class="mark {{.Mark.Tone}}" aria-hidden="true">{{.Mark.Text}}</span> Self-reported client name</dt><dd class="client"><code>{{quote .Name}}</code></dd>`
+
 // permissionGroup is one collapsible section of choicePage. Its icon is the
 // path of a 24 by 24 outline.
 type permissionGroup struct {
@@ -206,7 +240,7 @@ var choicePage = page("Choose permissions", `
 	<input type="hidden" name="choice" value="on">
 	<div class="request">
 		<dl>
-			<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
+			`+clientName+`
 			<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
 			<dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd>
 		</dl>
@@ -350,7 +384,7 @@ var handoffPage = page("Opening the request", `
 // which alone carries the receipt.
 var reviewPage = page("Review permissions", `
 <dl>
-	<dt>Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>
+	`+clientName+`
 	<dt>Redirect URI</dt><dd><code>{{quote .Redirect}}</code></dd>
 	<dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd>
 </dl>
