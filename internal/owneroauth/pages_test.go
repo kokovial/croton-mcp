@@ -150,33 +150,89 @@ func TestOwnerPages(t *testing.T) {
 // The pages on which the owner decides mark the client's name with a tile that
 // is decoration only.
 func TestClientMark(t *testing.T) {
+	tile := func(name string, want clientMark) string {
+		return `<dt class="client"><span class="mark ` + want.Tone + `" aria-hidden="true">` + want.Text + `</span> Self-reported client name</dt><dd class="client"><code>` + template.HTMLEscapeString(strconv.QuoteToASCII(name)) + `</code></dd>`
+	}
+	claims := regexp.MustCompile(`(?i)verified|official|trusted|[✓✔]`)
 	for name, want := range map[string]clientMark{
 		"Hermes Agent":  {"H", "teal"},
 		" atlas":        {"A", "olive"},
 		"zoo":           {"Z", "magenta"},
 		"Claude":        {"C", "violet"},
 		" \t\n":         {"•", "neutral"},
+		"7zip":          {"•", "neutral"},
 		"@atlas":        {"•", "neutral"},
 		"[atlas":        {"•", "neutral"},
 		"\u0410tlas":    {"•", "neutral"},
 		"<b>Hermes</b>": {"•", "neutral"},
 	} {
-		tile := `<dt class="client"><span class="mark ` + want.Tone + `" aria-hidden="true">` + want.Text + `</span> Self-reported client name</dt><dd class="client"><code>` + template.HTMLEscapeString(strconv.QuoteToASCII(name)) + `</code></dd>`
 		for _, tmpl := range []*template.Template{choicePage, reviewPage} {
 			w := httptest.NewRecorder()
 			renderPage(w, http.StatusOK, tmpl, pageData{review: review{Name: name}})
 			page := w.Body.String()
-			if !strings.Contains(page, tile) || strings.Count(page, `class="mark`) != 1 {
+			if !strings.Contains(page, tile(name, want)) || strings.Count(page, `class="mark`) != 1 {
 				t.Errorf("%s: %q does not stand with its one tile %q", tmpl.Name(), name, want)
 			}
 			if !strings.Contains(page, "\n."+want.Tone+" { background: #") {
 				t.Errorf("no style gives a tile the tone %q", want.Tone)
 			}
-			if claim := regexp.MustCompile(`(?i)verified|official|trusted|[✓✔]`).FindString(page); claim != "" {
+			if claim := claims.FindString(page); claim != "" {
 				t.Errorf("%s claims %q", tmpl.Name(), claim)
 			}
 		}
 	}
+
+	// A client that returns to the configured address, on each page as served.
+	t.Run("Review", func(t *testing.T) {
+		const name = "Hermes Agent"
+		f := newSameTabFixture(t, "", nil)
+		signin := func(scope string) (*tailnetPending, *httptest.ResponseRecorder) {
+			t.Helper()
+			q := authorizationQuery(registerClient(t, f.a, registration{Name: name, Redirects: []string{draftCallback}}), draftCallback)
+			q.Set("scope", scope)
+			w := publicRequest(f.a, "GET", "/authorize?"+q.Encode(), nil, nil, nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("authorize returned %d", w.Code)
+			}
+			p := &tailnetPending{cookies: w.Result().Cookies(), request: renderedRequest.FindStringSubmatch(w.Body.String())[1]}
+			return p, publicRequest(f.a, "POST", "/owner/signin", url.Values{"request": {p.request}}, p.cookies, nil)
+		}
+		check := func(page string, header http.Header, scopes string, decisions ...string) {
+			t.Helper()
+			root := parsePage(t, page)
+			var values, buttons []string
+			for _, value := range elements(root, "dd") {
+				values = append(values, visibleText(value))
+			}
+			for _, button := range elements(root, "button") {
+				buttons = append(buttons, visibleText(button))
+			}
+			if want := []string{`"` + name + `"`, `"` + draftCallback + `"`, scopes}; !slices.Equal(values, want) || !slices.Equal(buttons, decisions) {
+				t.Errorf("the page shows %q with the buttons %q", values, buttons)
+			}
+			if !strings.Contains(page, tile(name, clientMark{"H", "teal"})) || claims.MatchString(page) {
+				t.Error("the configured client lacks its ordinary tile, or the page vouches for it")
+			}
+			if image := regexp.MustCompile(`(?i)<(img|image|picture|link)\b|\bsrc=|url\(|image-set\(`).FindString(page); image != "" {
+				t.Errorf("the page requests an image with %q", image)
+			}
+			nonce, _ := attribute(element(t, root, "style"), "nonce")
+			source := "'nonce-" + nonce + "'"
+			if policy := header.Get("Content-Security-Policy"); nonce == "" || policy != "default-src 'none'; script-src "+source+"; style-src "+source+"; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" {
+				t.Errorf("the page's policy is %q", policy)
+			}
+		}
+
+		p, w := signin(ScopeRead)
+		p.approvePage = w.Body.String()
+		resp, page := f.sendReview(t, p, f.reach(t, p, "handoff"), f.private, nil)
+		check(page, resp.Header, ScopeRead, "Approve", "Deny")
+
+		f.a.start()
+		const scopes = ScopeRead + " " + ScopeOrganize
+		_, w = signin(scopes)
+		check(w.Body.String(), w.Header(), scopes, "Deny", "Continue")
+	})
 }
 
 func testCopyCode(t *testing.T, body, comparison string) {
