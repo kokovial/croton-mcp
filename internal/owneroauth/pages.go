@@ -107,10 +107,10 @@ h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 1rem; }
 main > :last-child { margin-bottom: 0; }
 dt { font-weight: 600; }
 dd { margin: .125rem 0 .75rem; }
-.client { position: relative; padding-left: 3rem; }
+.client { display: flex; align-items: center; gap: .5rem; }
 .mark {
-	position: absolute; top: .125rem; left: 0; display: grid; place-items: center; width: 2.25rem; height: 2.25rem;
-	font-size: 1.125rem; line-height: 1; color: #fff; border-radius: .5rem;
+	flex: none; display: grid; place-items: center; width: 1.75rem; height: 1.75rem;
+	font-size: 1rem; line-height: 1; color: #fff; border-radius: .4rem;
 }
 .neutral { background: #5a6560; }
 .violet { background: #6941b0; }
@@ -191,7 +191,9 @@ func (r review) Mark() clientMark {
 	return clientMark{Text: initial, Tone: markTones[crc32.ChecksumIEEE([]byte(name))%uint32(len(markTones))]}
 }
 
-const clientName = `<dt class="client"><span class="mark {{.Mark.Tone}}" aria-hidden="true">{{.Mark.Text}}</span> Self-reported client name</dt><dd class="client"><code>{{quote .Name}}</code></dd>`
+// clientName keeps the tile on the label's line. Beside the name it would
+// narrow it, and on choicePage a name that then has to scroll takes a Tab stop.
+const clientName = `<dt class="client"><span class="mark {{.Mark.Tone}}" aria-hidden="true">{{.Mark.Text}}</span> Self-reported client name</dt><dd><code>{{quote .Name}}</code></dd>`
 
 // permissionGroup is one collapsible section of choicePage. Its icon is the
 // path of a 24 by 24 outline.

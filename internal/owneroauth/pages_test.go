@@ -151,12 +151,12 @@ func TestOwnerPages(t *testing.T) {
 // is decoration only.
 func TestClientMark(t *testing.T) {
 	tile := func(name string, want clientMark) string {
-		return `<dt class="client"><span class="mark ` + want.Tone + `" aria-hidden="true">` + want.Text + `</span> Self-reported client name</dt><dd class="client"><code>` + template.HTMLEscapeString(strconv.QuoteToASCII(name)) + `</code></dd>`
+		return `<dt class="client"><span class="mark ` + want.Tone + `" aria-hidden="true">` + want.Text + `</span> Self-reported client name</dt><dd><code>` + template.HTMLEscapeString(strconv.QuoteToASCII(name)) + `</code></dd>`
 	}
 	// claim finds words or check marks that vouch for the client, however the
-	// page's markup or styles write them.
+	// page's markup or styles write them, or in the text the owner reads.
 	claim := func(page string) string {
-		return regexp.MustCompile(`(?i)verified|official|trusted|[✓✔☑✅]|\\0*(2713|2714|2611|2705)`).FindString(html.UnescapeString(page))
+		return regexp.MustCompile(`(?i)verified|official|trusted|[✓✔☑✅]|\\0*(2713|2714|2611|2705)`).FindString(html.UnescapeString(page) + "\n" + visibleText(parsePage(t, page)))
 	}
 	for name, want := range map[string]clientMark{
 		"Hermes Agent":  {"H", "teal"},
@@ -216,6 +216,15 @@ func TestClientMark(t *testing.T) {
 			}
 			if !strings.Contains(page, tile(name, clientMark{"H", "teal"})) || claim(page) != "" {
 				t.Error("the configured client lacks its ordinary tile, or the page vouches for it")
+			}
+			// Only a permission's row has an icon, and the page's own words follow
+			// the summary at once.
+			next := element(t, root, "dl").NextSibling
+			for next.Type == html.TextNode && strings.TrimSpace(next.Data) == "" {
+				next = next.NextSibling
+			}
+			if len(elements(root, "svg")) != len(elements(root, ".row")) || next.Data != "p" || !regexp.MustCompile(`^(With your approval|Choose which)`).MatchString(visibleText(next)) {
+				t.Errorf("an icon or <%s> stands by the client's summary", next.Data)
 			}
 			if image := regexp.MustCompile(`(?i)<(img|image|picture|link)\b|\bsrc=|url\(|image-set\(`).FindString(page); image != "" {
 				t.Errorf("the page requests an image with %q", image)
