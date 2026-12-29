@@ -204,14 +204,17 @@ func TestSignInSteps(t *testing.T) {
 			t.Errorf("the private link opens %q", href)
 		}
 
-		var section strings.Builder
-		if err := html.Render(&section, details); err != nil {
+		// Any other attribute or control could stop the button from submitting,
+		// or change what it posts.
+		var finish strings.Builder
+		if err := html.Render(&finish, element(t, details, "form")); err != nil {
 			t.Fatal(err)
 		}
-		action, form := submission(t, section.String(), "Continue after approval")
-		if got, want := form.Encode(), p.finishForm().Encode(); got != want {
-			t.Errorf("the rendered form posts %q, want %q", got, want)
+		want := `<form method="post" action="finish"> <input type="hidden" name="request" value="` + p.request + `"/> <input type="hidden" name="owner" value="` + p.owner + `"/> <button>Continue after approval</button> </form>`
+		if got := strings.Join(strings.Fields(finish.String()), " "); got != want {
+			t.Errorf("the finish form is %q, want %q", got, want)
 		}
+		action, form := submission(t, finish.String(), "Continue after approval")
 		f.approve(t, p, "approve", http.StatusOK)
 		w := publicRequest(f.a, "POST", "/owner/"+action, form, p.cookies, nil)
 		callback, err := url.Parse(w.Header().Get("Location"))
