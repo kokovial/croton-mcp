@@ -175,6 +175,33 @@ func TestSignInSteps(t *testing.T) {
 		}
 	})
 
+	// The owner finishes with only what the disclosure holds, without script.
+	t.Run("Fallback", func(t *testing.T) {
+		f := newSameTabFixture(t, "", nil)
+		p := f.connectDraft(t, false, ScopeRead)
+		details := element(t, parsePage(t, p.approvePage), "details")
+		address := f.private + "/owner/approve"
+		if href, _ := attribute(element(t, details, "a"), "href"); href != address || !strings.Contains(visibleText(details), "Open "+address+" in a browser") {
+			t.Errorf("the disclosure does not lead to %s", address)
+		}
+		if code := visibleText(element(t, details, ".comparison")); code != p.comparison+" Copy code" {
+			t.Errorf("the disclosure shows the code as %q", code)
+		}
+
+		var section strings.Builder
+		if err := html.Render(&section, details); err != nil {
+			t.Fatal(err)
+		}
+		action, form := submission(t, section.String(), "Continue after approval")
+		f.approve(t, p, "approve", http.StatusOK)
+		w := publicRequest(f.a, "POST", "/owner/"+action, form, p.cookies, nil)
+		callback, err := url.Parse(w.Header().Get("Location"))
+		if w.Code != http.StatusSeeOther || err != nil {
+			t.Fatalf("the rendered form returned %d", w.Code)
+		}
+		f.exchange(t, p, callback)
+	})
+
 	t.Run("CodeOnly", func(t *testing.T) {
 		const terminal = "Run croton-mcp approve in your terminal."
 		for _, test := range []struct {
@@ -204,6 +231,31 @@ func TestSignInSteps(t *testing.T) {
 				}
 				if !slices.Equal(steps, want) {
 					t.Errorf("the steps are %q, want %q", steps, want)
+				}
+			})
+		}
+	})
+
+	// Each path is checked by itself, since the template branches between them.
+	t.Run("Checks", func(t *testing.T) {
+		for name, p := range map[string]*tailnetPending{
+			"same tab": newSameTabFixture(t, draftCallback, nil).connectDraft(t, false, readDraft),
+			"tailnet":  newDraftFixture(t, draftCallback).connectDraft(t, false, readDraft),
+			"terminal": newDraftFixture(t, "").connectDraft(t, true, readDraft),
+			"both":     newDraftFixture(t, draftCallback).connectDraft(t, true, readDraft),
+		} {
+			t.Run(name, func(t *testing.T) {
+				root := parsePage(t, p.approvePage)
+				beside := visibleText(element(t, root, ".comparison").Parent)
+				if want := "Check the client and return address there, then enter this code. " + p.comparison; !strings.HasPrefix(beside, want) {
+					t.Errorf("beside the code the page says %q, want %q", beside, want)
+				}
+				for _, details := range elements(root, "details") {
+					details.Parent.RemoveChild(details)
+				}
+				want := `Self-reported client name"Drafter.test" Redirect URI (return address)"` + draftCallback + `" With your approval, this client can read mail and create drafts.`
+				if !strings.Contains(visibleText(root), want) {
+					t.Errorf("the page does not show %q in view", want)
 				}
 			})
 		}
