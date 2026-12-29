@@ -610,8 +610,7 @@ func TestApprovalPageLink(t *testing.T) {
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				page := test.f.signIn(t, test.scope).approvePage
-				links, _ := read(t, page)
-				if len(links) != 0 {
+				if links, _ := read(t, page); len(links) != 0 {
 					t.Errorf("offered the private page with links %q", links)
 				}
 				// The client's redirect is http, so any https address is the private one.
