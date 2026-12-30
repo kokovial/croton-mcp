@@ -34,11 +34,12 @@ type InboxArrivalsPage struct {
 // the call is not seen; replaying an intact cursor may repeat observations.
 // It runs one EXAMINE, then at most maxSearchWindows ascending UID SEARCH
 // windows of [cursor, UIDNEXT), each followed by a metadata FETCH of the
-// lowest UIDs that fit limit, itself capped by Bounds.MaxSearchResults. No
-// SEARCH is sent when UIDNEXT has not moved or INBOX is empty. A cursor this
-// adapter did not issue, or one issued under another login or generation,
-// is refused as stale; a UIDNEXT below the cursor fails as a protocol
-// error, never as a new baseline.
+// lowest UIDs that fit limit, itself capped by Bounds.MaxSearchResults. A
+// window spans searchWindowWidth UIDs, or searchWidth's when the one before it
+// on the page was empty. No SEARCH is sent when UIDNEXT has not moved or INBOX
+// is empty. A cursor this adapter did not issue, or one issued under another
+// login or generation, is refused as stale; a UIDNEXT below the cursor fails
+// as a protocol error, never as a new baseline.
 func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit int) (InboxArrivalsPage, error) {
 	if limit < 1 || limit > hardMaxSearchResults || adapter.config.Bounds.MaxOutputBytes < 2 {
 		return InboxArrivalsPage{}, errorCode(CodeBoundsExceeded)
@@ -82,8 +83,9 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 		messages := make([]MessageMetadata, 0)
 		resume := make([]string, 0)
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.
+		width := searchWindowWidth
 		for windows := 0; next < snapshot.UIDNext && windows < maxSearchWindows && len(messages) < budget; windows++ {
-			end := min(uint64(next)+uint64(searchWindowWidth)-1, uint64(snapshot.UIDNext)-1)
+			end := min(uint64(next)+uint64(width)-1, uint64(snapshot.UIDNext)-1)
 			window := uidWindow{Start: next, End: uint32(end)}
 			uids, err := session.UIDSearchWindow(operationContext, SearchQuery{}, window, window.width())
 			if err != nil {
@@ -92,6 +94,10 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 			found, err := selectHighestUIDs(uids, window, len(uids))
 			if err != nil {
 				return err
+			}
+			width = searchWindowWidth
+			if len(found) == 0 {
+				width = searchWidth(snapshot.UIDNext-1, maxSearchResponseBytes)
 			}
 			slices.Reverse(found)
 			selected := found[:min(len(found), budget-len(messages))]

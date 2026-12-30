@@ -53,8 +53,8 @@ func verbsSince(server *testkit.Server, mark int) map[string]int {
 
 // TestInboxArrivals pins check_inbox_arrivals' Bridge contract: a cursor
 // baselines at UIDNEXT, pages new INBOX UIDs once in ascending order through
-// at most eight 100-UID windows per call, and resumes only under the login,
-// adapter and INBOX generation that issued it.
+// at most eight windows per call, wider after an empty one, and resumes only
+// under the login, adapter and INBOX generation that issued it.
 func TestInboxArrivals(t *testing.T) {
 	ctx := context.Background()
 
@@ -151,32 +151,58 @@ func TestInboxArrivals(t *testing.T) {
 	})
 
 	t.Run("Windows", func(t *testing.T) {
-		server, adapter := startReadPool(t, BoundsPatch{}, arrivalsInbox(1))
-		baseline, err := adapter.InboxArrivals(ctx, "", 20)
-		if err != nil {
-			t.Fatal(err)
+		// want is one call: its limit, the UIDs it returns, the SEARCH
+		// commands it sends and the UID its cursor resumes at.
+		type want struct {
+			limit    int
+			uids     []uint32
+			searches int
+			next     uint32
 		}
-		// UIDs 2 to 1001 are unused, so the first call scans eight windows
-		// of them and stops; the next finds UID 1002 without a gap.
-		insertArrival(t, server, 1002)
-		mark := len(server.Commands())
-		sparse, err := adapter.InboxArrivals(ctx, baseline.NextCursor, 20)
-		if err != nil || len(sparse.Messages) != 0 || !sparse.Truncated {
-			t.Fatalf("sparse page = %+v, %v; want empty and truncated", sparse, err)
+		var dense []uint32
+		for uid := uint32(250); uid <= 370; uid++ {
+			dense = append(dense, uid)
 		}
-		if searches := verbsSince(server, mark)["UID SEARCH"]; searches != 8 {
-			t.Fatalf("sparse page sent %d UID SEARCH commands, want 8", searches)
+		batches := []want{{1, dense[:1], 2, 251}}
+		for batch := range slices.Chunk(dense[1:], 20) {
+			batches = append(batches, want{20, batch, 1, batch[len(batch)-1] + 1})
 		}
-		if next, ok := adapter.openPayload([]byte(inboxArrivalsDomain), sparse.NextCursor); !ok || next.UID != 802 {
-			t.Fatalf("sparse page resumes at %+v, want UID 802", next)
-		}
-		mark = len(server.Commands())
-		found, err := adapter.InboxArrivals(ctx, sparse.NextCursor, 20)
-		if err != nil || !slices.Equal(arrivalUIDs(found), []uint32{1002}) || found.Truncated {
-			t.Fatalf("resumed page = %v truncated %v, %v; want UID 1002", arrivalUIDs(found), found.Truncated, err)
-		}
-		if searches := verbsSince(server, mark)["UID SEARCH"]; searches != 3 {
-			t.Fatalf("resumed page sent %d UID SEARCH commands, want 3", searches)
+		for _, test := range []struct {
+			name     string
+			uidNext  uint32
+			arrivals []uint32
+			pages    []want
+		}{
+			{"one page", 2, []uint32{1002}, []want{{20, []uint32{1002}, 3, 1003}}},
+			{"two pages", 2, []uint32{7550}, []want{{20, nil, 8, 4386}, {20, []uint32{7550}, 7, 7551}}},
+			{"dense after empty", 2, dense, batches},
+			{"narrow after a match", 2, []uint32{250, 1002}, []want{{20, []uint32{250, 1002}, 4, 1003}}},
+			{"highest UIDs", 4294966294, []uint32{4294967294}, []want{{20, []uint32{4294967294}, 5, 4294967295}}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				server, adapter := startReadPool(t, BoundsPatch{}, arrivalsInbox(test.uidNext-1))
+				page, err := adapter.InboxArrivals(ctx, "", 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, uid := range test.arrivals {
+					insertArrival(t, server, uid)
+				}
+				last := test.arrivals[len(test.arrivals)-1]
+				for index, want := range test.pages {
+					mark := len(server.Commands())
+					page, err = adapter.InboxArrivals(ctx, page.NextCursor, want.limit)
+					if err != nil || !slices.Equal(arrivalUIDs(page), want.uids) || page.Truncated != (want.next <= last) {
+						t.Fatalf("page %d = %v truncated %v, %v; want %v truncated %v", index, arrivalUIDs(page), page.Truncated, err, want.uids, want.next <= last)
+					}
+					if searches := verbsSince(server, mark)["UID SEARCH"]; searches != want.searches {
+						t.Fatalf("page %d sent %d UID SEARCH commands, want %d", index, searches, want.searches)
+					}
+					if next, ok := adapter.openPayload([]byte(inboxArrivalsDomain), page.NextCursor); !ok || next.UID != want.next {
+						t.Fatalf("page %d resumes at %+v, want UID %d", index, next, want.next)
+					}
+				}
+			})
 		}
 	})
 

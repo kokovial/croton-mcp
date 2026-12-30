@@ -3167,9 +3167,11 @@ or restore into INBOX, or any other new UID, counts as an entry, so a result
 is no proof of delivery, and a message that left INBOX before the call is
 skipped. When UIDNEXT has not moved, or INBOX holds no messages, no `SEARCH`
 is sent and the cursor moves to UIDNEXT. Otherwise it walks at most 8
-ascending windows of 100 UIDs with `UID SEARCH`, each followed by the same
-metadata FETCH `search_mail` sends, and never selects INBOX read-write,
-stores a flag, or reads a body or structure.
+ascending windows with `UID SEARCH`, each followed by the same metadata FETCH
+`search_mail` sends, and never selects INBOX read-write, stores a flag, or
+reads a body or structure. A window spans 100 UIDs, or, right after an empty
+one in the same call, as many as a reply can list while leaving 1 KiB of its
+4 KiB limit free: 612 when the highest UID has four digits.
 
 The result is `{"messages": [...], "truncated", "nextCursor"}`. Each message
 has the fields of a `search_mail` result without `hasAttachments`.
