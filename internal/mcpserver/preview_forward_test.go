@@ -135,16 +135,17 @@ func TestPreviewForward(t *testing.T) {
 				f := plainForwardFixture(t)
 				p := newSMTPPeer(t, "", holdGreeting)
 
-				var mu sync.Mutex
-				scopes, checks := previewer, 0
+				var checks atomic.Int32
+				var changed atomic.Bool
 				access := func(token string) (owneroauth.BearerAccess, bool) {
 					if token != "waiting.test" {
 						return full(token)
 					}
-					mu.Lock()
-					defer mu.Unlock()
-					checks++
-					return full(scopes)
+					checks.Add(1)
+					if changed.Load() {
+						return full(tc.scopes)
+					}
+					return full(previewer)
 				}
 				endpoint := httptest.NewUnstartedServer(nil)
 				handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(scope, token string, send func()) bool {
@@ -165,25 +166,15 @@ func TestPreviewForward(t *testing.T) {
 					"the forward did not reach SMTP", "the held forward", "the held forward has no result")
 				f.takeLog()
 
-				mu.Lock()
-				checks = 0
-				mu.Unlock()
+				checks.Store(0)
 				previewed := startPreview(t, waiting, f.arguments(false))
 				// HTTP admission and the tool gate each check the bearer once.
-				for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
-					mu.Lock()
-					gated := checks >= 2
-					if gated {
-						scopes = tc.scopes
-					}
-					mu.Unlock()
-					if gated {
-						break
-					}
+				for deadline := time.Now().Add(2 * time.Second); checks.Load() < 2; time.Sleep(time.Millisecond) {
 					if time.Now().After(deadline) {
 						t.Fatal("the preview was not dispatched")
 					}
 				}
+				changed.Store(true)
 				f.requireNoBridgeCommands(t, "a waiting preview")
 				close(p.hold)
 				requireRemoteOutcome(t, sent(), "accepted")
@@ -193,9 +184,7 @@ func TestPreviewForward(t *testing.T) {
 					t.Fatal("the waiting preview has no result")
 				}
 				if tc.allowed {
-					if result.IsError {
-						t.Fatalf("preview = %s", resultText(t, result))
-					}
+					decodeResult(t, result, new(forwardPreview))
 					return
 				}
 				requireToolError(t, result, errAccessDenied)
@@ -358,20 +347,15 @@ func TestPreviewForward(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
 		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), full), previewer, "2026-07-28")
-		requireLine := func(result string) {
-			t.Helper()
-			if want := `{"event":"tool_call","tool":"preview_forward",` + result + `,"client_id":"n","client_name":""}` + "\n"; audit.String() != want {
-				t.Fatalf("audit = %q, want %q", audit.String(), want)
-			}
-			audit.Reset()
-		}
-
-		var preview forwardPreview
-		callJSON(t, session, previewForwardTool, f.arguments(false), &preview)
-		requireLine(`"outcome":"ok"`)
+		callJSON(t, session, previewForwardTool, f.arguments(false), new(forwardPreview))
 		f.locked(func() { f.generation++ })
 		requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errStaleID)
-		requireLine(`"outcome":"error","code":"stale_id"`)
+		const events = `{"event":"tool_call","tool":"preview_forward","outcome":"ok","client_id":"n","client_name":""}
+{"event":"tool_call","tool":"preview_forward","outcome":"error","code":"stale_id","client_id":"n","client_name":""}
+`
+		if audit.String() != events {
+			t.Fatalf("audit = %q, want %q", audit.String(), events)
+		}
 	})
 
 	t.Run("StdioUnchanged", func(t *testing.T) {
