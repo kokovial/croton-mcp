@@ -13,6 +13,7 @@ import (
 	"net/mail"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,28 @@ func startPreview(t *testing.T, session *mcp.ClientSession, args map[string]any)
 		done <- result
 	}()
 	return done
+}
+
+// requireNoBridgeTraffic requires that, since takeLog, Bridge got no command,
+// NOOP and CAPABILITY included, and no connection past the given count.
+func requireNoBridgeTraffic(t *testing.T, f *forwardFixture, connections int, label string) {
+	t.Helper()
+	f.locked(func() {
+		if len(f.log) != 0 || f.connections != connections {
+			t.Fatalf("%s sent Bridge commands %q and opened %d connections", label, commandLines(f.log), f.connections-connections)
+		}
+	})
+}
+
+// waitingForLease reports whether an operation is blocked waiting for a Bridge
+// worker. One that already holds its worker has left lease.
+func waitingForLease() bool {
+	stacks := make([]byte, 4<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	return slices.ContainsFunc(strings.Split(string(stacks), "\n\n"), func(stack string) bool {
+		state, _, _ := strings.Cut(stack, "\n")
+		return strings.Contains(state, "[select") && strings.Contains(stack, "bridge.(*Adapter).lease(")
+	})
 }
 
 func TestPreviewForward(t *testing.T) {
@@ -93,6 +116,7 @@ func TestPreviewForward(t *testing.T) {
 		}
 
 		f.takeLog()
+		connections := bridgeConnections(f)
 		for _, tc := range []struct {
 			name, token string
 			server      *httptest.Server
@@ -113,7 +137,7 @@ func TestPreviewForward(t *testing.T) {
 					t.Fatal("preview_forward is listed")
 				}
 				requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errAccessDenied)
-				f.requireNoBridgeCommands(t, "a refused preview")
+				requireNoBridgeTraffic(t, f, connections, "a refused preview")
 			})
 		}
 	})
@@ -140,8 +164,6 @@ func TestPreviewForward(t *testing.T) {
 					if token != "waiting.test" {
 						return full(token)
 					}
-					// Counted once the grant is chosen, so a counted check
-					// never sees a later change.
 					scopes := previewer
 					if changed.Load() {
 						scopes = tc.scopes
@@ -163,17 +185,21 @@ func TestPreviewForward(t *testing.T) {
 				sent := startForward(t, sender, f.arguments(false), func() bool { return p.connections.Load() != 0 },
 					"the forward did not reach SMTP", "the held forward", "the held forward has no result")
 				f.takeLog()
+				connections := bridgeConnections(f)
 
 				checks.Store(0)
 				previewed := startPreview(t, waiting, f.arguments(false))
-				// HTTP admission and the tool gate each check the bearer once.
-				for deadline := time.Now().Add(2 * time.Second); checks.Load() < 2; time.Sleep(time.Millisecond) {
+				for deadline := time.Now().Add(2 * time.Second); !waitingForLease(); time.Sleep(time.Millisecond) {
 					if time.Now().After(deadline) {
-						t.Fatal("the preview was not dispatched")
+						t.Fatal("the preview did not wait for a Bridge worker")
 					}
 				}
+				// HTTP admission and the tool gate each check the bearer once.
+				if got := checks.Load(); got != 2 {
+					t.Fatalf("bearer checks before the wait = %d, want 2", got)
+				}
 				changed.Store(true)
-				f.requireNoBridgeCommands(t, "a waiting preview")
+				requireNoBridgeTraffic(t, f, connections, "a waiting preview")
 				close(p.hold)
 				requireRemoteOutcome(t, sent(), "accepted")
 
@@ -189,7 +215,7 @@ func TestPreviewForward(t *testing.T) {
 				if got := checks.Load(); got != 3 {
 					t.Fatalf("bearer checks = %d, want the third, on Bridge admission, to refuse", got)
 				}
-				f.requireNoBridgeCommands(t, "a preview whose bearer changed")
+				requireNoBridgeTraffic(t, f, connections, "a preview whose bearer changed")
 			})
 		}
 	})
@@ -216,11 +242,19 @@ func TestPreviewForward(t *testing.T) {
 		}
 		f.takeLog()
 
+		// The whole result, so an ID or handle outside the text would show. Only
+		// the server's own name and version are left out.
+		const want = `{"content":[{"type":"text","text":"{\"from\":\"owner@bridge.test\",\"to\":\"reviewer@recipient.test\",\"subject\":\"Fwd: Original subject\",` +
+			`\"body\":\"My note\\r\\n\\r\\n---------- Forwarded message ----------\\r\\nFrom: Sender, Original \\u003csource@sender.test\\u003e\\r\\n` +
+			`Date: Thu, 01 Jan 2026 03:04:05 +0530\\r\\nSubject: Original  subject\\r\\n\\r\\nHello\",` +
+			`\"omissions\":{\"htmlAlternatives\":0,\"files\":0,\"attachedMessages\":0}}"}],"resultType":"complete"}`
 		for range 2 {
-			var preview map[string]json.RawMessage
-			callJSON(t, session, previewForwardTool, f.arguments(false), &preview)
-			if keys := slices.Sorted(maps.Keys(preview)); !slices.Equal(keys, []string{"body", "from", "omissions", "subject", "to"}) {
-				t.Fatalf("preview fields = %v", keys)
+			result := callTool(t, session, previewForwardTool, f.arguments(false))
+			delete(result.Meta, "io.modelcontextprotocol/serverInfo")
+			raw, err := json.Marshal(result)
+			requireForwardSetup(t, err)
+			if string(raw) != want {
+				t.Fatalf("preview result = %s, want %s", raw, want)
 			}
 		}
 
