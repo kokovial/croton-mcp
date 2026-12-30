@@ -819,18 +819,8 @@ func TestUploadPNG(t *testing.T) {
 		x := newUploadFixture(t)
 		files := pngBatch(t)
 		x.serveSavedDraft(t, x.saveBatch(t, files))
-		var found wireSearch
-		callJSON(t, x.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
-		if len(found.Results) != 1 {
-			t.Fatal("saved draft not found")
-		}
-		draft := found.Results[0].ID
-		var names, types []string
-		var contents [][]byte
-		for _, file := range files {
-			names, types, contents = append(names, file.filename), append(types, file.contentType), append(contents, file.content)
-		}
-		requireFingerprints(t, x.client, draft, names, types, contents...)
+		draft := x.draftID(t, x.client)
+		requireReopened(t, x.client, draft, files)
 
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
