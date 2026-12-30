@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -96,17 +97,31 @@ func getSelected(t *testing.T, session *mcp.ClientSession, ids ...string) getMes
 }
 
 // findSelected calls get_messages with findText and returns rowStatuses and
-// truncated. It requires the requested IDs in order and no message contents.
+// truncated. It requires the requested IDs in order and exactly the JSON keys
+// each status has, so no field carries message contents and only an ok row
+// has a textMatch.
 func findSelected(t *testing.T, session *mcp.ClientSession, term string, ids ...string) (rows string, truncated bool) {
 	t.Helper()
+	called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, "findText": term})
 	var result getMessagesResult
-	callJSON(t, session, getMessagesTool, map[string]any{"messageIds": ids, "findText": term}, &result)
-	if len(result.Results) != len(ids) {
-		t.Fatalf("get_messages returned %d rows for %d IDs", len(result.Results), len(ids))
+	decodeResult(t, called, &result)
+	var fields map[string]json.RawMessage
+	decodeResult(t, called, &fields)
+	var rowFields []map[string]json.RawMessage
+	if err := json.Unmarshal(fields["results"], &rowFields); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, []string{"results", "truncated"}) || len(rowFields) != len(ids) {
+		t.Fatalf("get_messages returned %q with %d rows for %d IDs", got, len(rowFields), len(ids))
+	}
+	keys := map[string][]string{
+		selectedMessageOK:      {"id", "status", "textMatch"},
+		selectedMessageError:   {"code", "id", "status"},
+		selectedMessageSkipped: {"id", "status"},
 	}
 	for index, row := range result.Results {
-		if row.ID != ids[index] || row.Message != nil {
-			t.Fatalf("row %d = %+v, want id %q and no message", index, row, ids[index])
+		if got := slices.Sorted(maps.Keys(rowFields[index])); row.ID != ids[index] || !slices.Equal(got, keys[row.Status]) {
+			t.Fatalf("row %d = %q with keys %q, want id %q with keys %q", index, row.ID, got, ids[index], keys[row.Status])
 		}
 	}
 	return rowStatuses(result), result.Truncated
@@ -726,7 +741,8 @@ func TestGetMessages(t *testing.T) {
 		f, session, ids := findFixture(t, bridge.BoundsPatch{},
 			encoded("quoted-printable", "Synthetic scout=\r\nmarker body"),
 			encoded("base64", base64.StdEncoding.EncodeToString([]byte("Synthetic SCOUTmarker body"))),
-			selectedBody("Wrapped", "Synthetic budget \r\n\r\n\t\u00a0review body"),
+			selectedBody("Wrapped", "Synthetic budget\r\nreview body"),
+			selectedBody("Indented", "Synthetic budget \r\n\r\n\t\u00a0review body"),
 			selectedBody("Joined", "Synthetic budgetreview body", "joined.bin"))
 		sent := func(before int) (commands []string) {
 			for _, command := range requireWire(t, f.server, before, true) {
@@ -740,8 +756,9 @@ func TestGetMessages(t *testing.T) {
 		getSelected(t, session, ids...)
 		plain := sent(before)
 		for term, want := range map[string]string{
-			"ScoutMarker":        "ok:found ok:found ok:not_found ok:not_found",
-			"budget \t\n REVIEW": "ok:not_found ok:not_found ok:found ok:not_found",
+			"ScoutMarker":        "ok:found ok:found ok:not_found ok:not_found ok:not_found",
+			"Budget review":      "ok:not_found ok:not_found ok:found ok:found ok:not_found",
+			"budget \t\n REVIEW": "ok:not_found ok:not_found ok:found ok:found ok:not_found",
 		} {
 			before := len(f.server.Commands())
 			if rows, truncated := findSelected(t, session, term, ids...); rows != want || truncated {
