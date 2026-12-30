@@ -176,8 +176,8 @@ func TestInboxArrivals(t *testing.T) {
 			{"one page", 2, []uint32{1002}, []want{{20, []uint32{1002}, 3, 1003}}},
 			{"two pages", 2, []uint32{7550}, []want{{20, nil, 8, 4386}, {20, []uint32{7550}, 7, 7551}}},
 			{"dense after empty", 2, dense, batches},
-			{"narrow after a match", 2, []uint32{250, 1002}, []want{{20, []uint32{250}, 4, 802}, {20, []uint32{1002}, 2, 1003}}},
-			{"later stretch", 2, []uint32{1002, 1150, 1300}, []want{{20, []uint32{1002, 1150, 1300}, 3, 1301}}},
+			{"narrow after a match", 2, []uint32{250, 1002}, []want{{20, []uint32{250, 1002}, 4, 1003}}},
+			{"matches past 800 UIDs", 2, []uint32{801, 802}, []want{{20, []uint32{801, 802}, 2, 803}}},
 			{"highest UIDs", 4294966294, []uint32{4294967294}, []want{{20, []uint32{4294967294}, 5, 4294967295}}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
@@ -281,13 +281,14 @@ func TestInboxArrivals(t *testing.T) {
 		}
 	})
 
-	// Widening never fetches a message over the header bound that 100-UID
-	// windows would have left to a later call: one past the output budget's
+	// A message over the header bound costs a page no message that 100-UID
+	// windows would have returned: it is not fetched past the output budget's
 	// cut, whether one widened window holds both or a narrow window after it
-	// straddles spans, or one past the page's 800-UID stretch. One within
-	// them still fails the call, marked by no next UID.
+	// straddles spans, and it ends the page in a later 800-UID stretch than
+	// the first message. In the same stretch it still fails the call, marked
+	// by no next UID.
 	t.Run("Checkpoint", func(t *testing.T) {
-		for _, test := range []struct{ kept, unfit, oversized, next uint32 }{{102, 103, 202, 103}, {650, 801, 802, 651}, {650, 0, 802, 802}, {25, 0, 180, 0}} {
+		for _, test := range []struct{ kept, unfit, oversized, next uint32 }{{102, 103, 202, 103}, {650, 801, 802, 651}, {650, 0, 802, 802}, {25, 0, 180, 0}, {1102, 0, 1250, 0}} {
 			server, adapter := startReadPool(t, BoundsPatch{MaxHeaderBytes: Int(2 << 10), MaxOutputBytes: Int(1 << 10)}, arrivalsInbox(1))
 			baseline, err := adapter.InboxArrivals(ctx, "", 20)
 			if err != nil {
@@ -306,7 +307,7 @@ func TestInboxArrivals(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			insertArrival(t, server, 1002) // Four digits, so a widened window spans 612 UIDs.
+			insertArrival(t, server, 2002) // Four digits, so a widened window spans 612 UIDs.
 			page, err := adapter.InboxArrivals(ctx, baseline.NextCursor, 20)
 			if test.next == 0 {
 				if CodeOf(err) != CodeBoundsExceeded {

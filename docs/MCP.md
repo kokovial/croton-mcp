@@ -3179,16 +3179,18 @@ has the fields of a `search_mail` result without `hasAttachments`.
 `truncated` and `nextCursor` are always present, even when nothing is new;
 pass `nextCursor` back as `cursor` for the next call. `truncated` is true
 when UIDs below UIDNEXT were left unchecked, because `limit`,
-`bounds.maxSearchResults`, the output budget or the 8 windows ended the page,
-or because the next match lies in a later stretch of 800 UIDs, counted from
-the cursor, than the page's first message; a page can be empty and still be
-truncated. A metadata FETCH that fails, for example on a header over
-`bounds.maxHeaderBytes`, fails the call. If the connection is lost while time
-remains, the read is replayed once on a new one, and the call fails only if
-that replay cannot recover. The first message is always kept: when it alone
-exceeds `bounds.maxOutputBytes`, its `subject`, then its `from`, is halved
-until it fits and it is marked `metadataTruncated`; only a bound too small for
-its identity fails, with `bounds_exceeded`.
+`bounds.maxSearchResults`, the output budget, the 8 windows or a failed command
+ended the page; a page can be empty and still be truncated. A `UID SEARCH` or
+metadata FETCH that fails, for example on a header over
+`bounds.maxHeaderBytes`, fails the call, unless the page already has a message
+and the failure lies in a later stretch of 800 UIDs, counted from the cursor,
+than the first one: then the page ends just below the UIDs that command asked
+for. A cancelled call always fails. A call that would fail on a connection lost
+while time remains is replayed once on a new one, and fails only if that cannot
+recover. The first message is always kept: when it alone exceeds
+`bounds.maxOutputBytes`, its `subject`, then its `from`, is halved until it
+fits and it is marked `metadataTruncated`; only a bound too small for its
+identity fails, with `bounds_exceeded`.
 When output shrinking drops messages, `nextCursor` resumes just above the
 last message kept, and a single message keeps at least a halved `subject`
 marked `metadataTruncated`.
