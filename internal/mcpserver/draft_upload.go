@@ -9,8 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"image/png"
-	"path"
-	"strings"
 	"sync"
 	"time"
 
@@ -98,12 +96,9 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		return owneroauth.DraftUpload{}, false
 	}
 	upload := owneroauth.DraftUpload{Files: make([]owneroauth.DraftUploadFile, len(contents))}
-	fields := make([]string, len(contents))
 	total := 0
 	for index, content := range contents {
-		var ok bool
-		fields[index], ok = fileHeaders(filenames[index], "application/octet-stream")
-		if !ok || len(content) == 0 || len(content) > owneroauth.MaxUploadBytes-total {
+		if _, ok := fileHeaders(filenames[index], "application/octet-stream"); !ok || len(content) == 0 || len(content) > owneroauth.MaxUploadBytes-total {
 			return owneroauth.DraftUpload{}, false
 		}
 		sum := sha256.Sum256(content)
@@ -111,6 +106,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		total += len(content)
 	}
 	// Only a batch within every limit is recognized, one file at a time.
+	fields := make([]string, len(contents))
 	for index, content := range contents {
 		fields[index], _ = fileHeaders(filenames[index], uploadType(filenames[index], content))
 	}
@@ -150,13 +146,10 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 	return upload, true
 }
 
-// verifiedPNG reports whether filename ends in .png, in any case, and content
-// is one whole PNG within maxPNGSide and maxPNGPixels with nothing after it.
-// The header's dimensions are checked before any pixel is decoded.
-func verifiedPNG(filename string, content []byte) bool {
-	if !strings.EqualFold(path.Ext(filename), ".png") {
-		return false
-	}
+// verifiedPNG reports whether content is one whole PNG within maxPNGSide and
+// maxPNGPixels with nothing after it. The header's dimensions are checked
+// before any pixel is decoded.
+func verifiedPNG(content []byte) bool {
 	config, err := png.DecodeConfig(bytes.NewReader(content))
 	// Bounded sides cannot overflow their product.
 	if err != nil || config.Width > maxPNGSide || config.Height > maxPNGSide || config.Width*config.Height > maxPNGPixels {

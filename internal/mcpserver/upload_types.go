@@ -17,7 +17,7 @@ var uploadTypes = []struct {
 	suffix, contentType string
 	recognized          func(content []byte) bool
 }{
-	{".png", "image/png", func(content []byte) bool { return verifiedPNG(".png", content) }},
+	{".png", "image/png", verifiedPNG},
 	{".jpg", "image/jpeg", recognizedJPEG},
 	{".jpeg", "image/jpeg", recognizedJPEG},
 	{".pdf", "application/pdf", recognizedPDF},
@@ -141,7 +141,7 @@ func recognizedHEIC(content []byte) bool {
 			return once(&meta, body)
 		}
 		return true
-	}) || brands == nil || string(content[4:8]) != "ftyp" || !heicBrand(brands) || len(meta) < 4 || meta[0] != 0 {
+	}) || !heicBrand(brands) || string(content[4:8]) != "ftyp" || len(meta) < 4 || meta[0] != 0 {
 		return false
 	}
 
