@@ -413,11 +413,7 @@ func registerPreviewForward(server *mcp.Server, options Options) {
 // runPreviewForward renders the forward and refuses one over the size limit
 // of send_forward, as sendRemoteForward does before it submits.
 func runPreviewForward(ctx context.Context, options Options, args json.RawMessage) (any, string) {
-	mail, ok := options.Mail.(*bridge.Adapter)
-	if !ok {
-		return nil, errUnavailable
-	}
-
+	mail, _ := options.Mail.(*bridge.Adapter)
 	preview, _, code := renderForward(ctx, mail, args)
 	if code != "" {
 		return nil, code
