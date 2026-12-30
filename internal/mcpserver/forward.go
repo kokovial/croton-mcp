@@ -45,8 +45,11 @@ type forwardPreview struct {
 	Subject   string                  `json:"subject"`
 	Body      string                  `json:"body"`
 	Omissions bridge.ForwardOmissions `json:"omissions"`
-	// Parent is the replied-to Message-ID, which only reply_mail sets.
+	// Parent is the replied-to Message-ID, which only sendReply sets.
 	Parent string `json:"-"`
+	// Unlinked reports that sendReply left Parent empty because Bridge would
+	// take it for an internal reference.
+	Unlinked bool `json:"-"`
 	// AlsoTo follows To in the one To field and in the envelope. Only
 	// send_mail, send_mail_with_attachments, create_draft,
 	// create_forward_draft, edit_draft and send_draft set it.
@@ -344,6 +347,13 @@ func (store *ForwardPreviews) send(ctx context.Context, cfg bridge.ForwardConfig
 // submitted reports one submission outcome, with any omissions the caller
 // consented to, or a refusal before SMTP, and audits only static codes.
 func submitted(ctx context.Context, tool, outcome string, err error, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
+	return submittedReply(ctx, tool, outcome, err, omissions, false, audit)
+}
+
+// submittedReply is submitted for a message that may be an unlinked reply,
+// which an accepted or unknown outcome reports as threaded false. That
+// describes the composed headers, not whether the message arrived.
+func submittedReply(ctx context.Context, tool, outcome string, err error, omissions *bridge.ForwardOmissions, unlinked bool, audit *Auditor) *mcp.CallToolResult {
 	if err != nil {
 		code := errUnavailable
 		switch {
@@ -362,11 +372,16 @@ func submitted(ctx context.Context, tool, outcome string, err error, omissions *
 	if tool == unsubscribeTool {
 		method = "mailto"
 	}
+	var threaded *bool
+	if unlinked && (outcome == "accepted" || outcome == bridge.OutcomeUnknown) {
+		threaded = new(false)
+	}
 	encoded, _ := json.Marshal(struct {
 		Method    string                   `json:"method,omitempty"`
 		Outcome   string                   `json:"outcome"`
 		Omissions *bridge.ForwardOmissions `json:"omissions,omitempty"`
-	}{method, outcome, omissions})
+		Threaded  *bool                    `json:"threaded,omitempty"`
+	}{method, outcome, omissions, threaded})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
 }
 
@@ -450,14 +465,14 @@ func submitOnce(ctx context.Context, tool string, mail *bridge.Adapter, cfg brid
 // submitFrozen spends the login's slot of the quota both transports share
 // and submits message, frozen from preview, once on the session that closed
 // tracks, from the login or the approved From beside it. A non-nil
-// omissions is reported with the outcome.
+// omissions is reported with the outcome, as is an unlinked reply.
 func submitFrozen(ctx context.Context, tool string, mail *bridge.Adapter, cfg bridge.ForwardConfig, preview forwardPreview, message string, closed <-chan struct{}, omissions *bridge.ForwardOmissions, audit *Auditor) *mcp.CallToolResult {
 	recipients := slices.Concat([]string{preview.To}, preview.AlsoTo, preview.Cc, preview.Bcc)
 	login := cmp.Or(preview.Login, preview.From)
 	outcome, err := mail.SubmitForward(ctx, cfg, login, preview.From, recipients, message, closed, func(ctx context.Context) error {
 		return forwardpolicy.ReserveQuota(ctx, cfg, login)
 	})
-	return submitted(ctx, tool, outcome, err, omissions, audit)
+	return submittedReply(ctx, tool, outcome, err, omissions, preview.Unlinked, audit)
 }
 
 // The SDK handles legacy form round trips. Each challenge belongs to one preview, session and form.

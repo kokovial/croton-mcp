@@ -1332,7 +1332,19 @@ leading `Re:` prefixes removed and one `Re: ` added. It is cut at a UTF-8
 boundary to at most 512 bytes. `In-Reply-To` and `References` each carry
 only the selected `Message-ID`. Croton writes no other thread headers.
 Other clients may use these headers to group the reply, but they do not
-prove that a thread exists. From, the envelope, the fresh `Message-ID`, the
+prove that a thread exists.
+
+When the selected `Message-ID` itself, not a comment beside it, contains
+exactly `protonmail.internalid` in lower case, the reply is sent with neither
+`In-Reply-To` nor `References`. Bridge 3.27.2 takes such a reference for one
+of its internal IDs and may permanently delete a draft it names after
+sending. Legitimate messages can carry such an ID too, so Croton sends the
+reply unlinked rather than refusing it. An `accepted` or `unknown` result
+then adds `threaded`, as in `{"outcome":"accepted","threaded":false}`. It
+describes the headers Croton composed, not whether the message arrived. Every
+other result omits `threaded`. No reply result carries the `Message-ID`.
+
+From, the envelope, the fresh `Message-ID`, the
 MIME and the handling of a refused recipient are those of `send_mail` with
 the same `format`: with `format` omitted or `normal`, one
 `multipart/alternative` of the text and its HTML, every line literal text,
@@ -1403,7 +1415,9 @@ but it stops before the final dot, so Bridge receives no complete message.
 A slot already reserved stays spent.
 
 The header is that of `reply_mail`: From, the envelope, the subject,
-`In-Reply-To` and `References`. The body is the
+`In-Reply-To` and `References`, both omitted and reported by
+`"threaded":false` for the same selected `Message-ID`s as in
+[`reply_mail`](#reply_mail). The body is the
 `send_mail_with_attachments` `multipart/mixed` MIME of the same `format`:
 with `format` omitted or `normal`, the text and its HTML alternative under
 their own boundary first, and with `plain`, the text alone, as the tool
@@ -1626,7 +1640,9 @@ The envelope and MIME are those of [`reply_mail`](#reply_mail) with the
 caller's `to`, `cc` and `format`: with `format` omitted or `normal`, the
 text and its literal HTML alternative, and with `plain`, the text alone, as
 the tool sent every reply before. Subject, `In-Reply-To`, `References`, the
-login, the session and their failures are those of `reply_mail`. With
+login, the session and their failures are those of `reply_mail`, including
+sending unlinked, with `"threaded":false` in the result, when the selected
+`Message-ID` contains `protonmail.internalid`. With
 `partIds`, the header is the same, but the body is instead the
 [`reply_mail_with_attachments`](#reply_mail_with_attachments)
 `multipart/mixed` MIME of the same `format`, the text, or its alternative,

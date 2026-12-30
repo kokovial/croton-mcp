@@ -1,9 +1,9 @@
 package mcpserver
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/tls"
-	"encoding/json"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -340,14 +341,19 @@ func TestReplyMail(t *testing.T) {
 	})
 }
 
-// requireUnlinkedReply replies by tool to a parent whose Message-ID Bridge
-// takes for an internal reference, and requires one submission with no thread
-// link whose result reports outcome and that omission.
-func requireUnlinkedReply(t *testing.T, tool, fault, outcome string) {
+// internalParent is a Message-ID that Bridge takes for an internal reference.
+const internalParent = "<fixture@protonmail.internalid>"
+
+// requireReplyLinks replies by tool to a parent with the Message-ID field
+// value parentField, and requires one submission of the approved envelope,
+// subject, text and any file whose result is outcome. link is the one thread
+// link in each header; empty, both are absent and the result says so.
+func requireReplyLinks(t *testing.T, tool, parentField, link, fault, outcome string) {
 	t.Helper()
 	f := plainForwardFixture(t)
-	f.setParts([]byte("file"))
-	f.setHeader(strings.Replace(replyAllSimple, replyParent, "<fixture@protonmail.internalid>", 1))
+	file := []byte("file")
+	f.setParts(file)
+	f.setHeader(strings.Replace(replyAllSimple, replyParent, parentField, 1))
 	const to = "source@sender.test"
 	args := replyArgs(f.id, to, "Thanks")
 	switch tool {
@@ -359,33 +365,82 @@ func requireUnlinkedReply(t *testing.T, tool, fault, outcome string) {
 	p := newSMTPPeer(t, "", fault)
 	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 
-	text := resultText(t, callTool(t, session, tool, args))
-	if p.data.Load() != 1 {
-		t.Fatalf("%d submissions, want 1; result = %s", p.data.Load(), text)
+	// The caller learns of an unlinked reply before approving the call.
+	if description := listedTool(t, session, tool).Description; !strings.Contains(description, "protonmail.internalid") || !strings.Contains(description, `"threaded":false`) {
+		t.Errorf("%s does not describe unlinked replies", tool)
 	}
-	msg, err := mail.ReadMessage(strings.NewReader((<-p.deliveries).message))
+
+	text := resultText(t, callTool(t, session, tool, args))
+	if fault != "" {
+		time.Sleep(100 * time.Millisecond) // a resend would arrive by now
+	}
+	if p.connections.Load() != 1 || p.data.Load() != 1 {
+		t.Fatalf("%d connections and %d submissions, want 1; result = %s", p.connections.Load(), p.data.Load(), text)
+	}
+	got := <-p.deliveries
+	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(to) {
+		t.Errorf("SMTP envelope = %q, %q, want the login and approved recipient", got.from, got.to)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(got.message))
 	requireForwardSetup(t, err)
+	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+	requireForwardSetup(t, err)
+	if subject != "Re: Hello" || msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != to {
+		t.Errorf("reply header = %v, want the approved sender, recipient and subject", msg.Header)
+	}
+	if tool == replyAttachmentsTool {
+		if sent := decodeAttached(t, got.message); sent.text != "Thanks" || len(sent.attachments) != 1 || !bytes.Equal(sent.attachments[0], file) {
+			t.Error("reply differs from the approved text and file")
+		}
+	} else if body, err := io.ReadAll(quotedprintable.NewReader(msg.Body)); err != nil || string(body) != "Thanks" {
+		t.Errorf("reply text = %q, %v", body, err)
+	}
+
+	var links []string
+	want := `{"outcome":"` + outcome + `","threaded":false}`
+	if link != "" {
+		links = []string{link}
+		want = `{"outcome":"` + outcome + `"}`
+	}
 	for _, field := range []string{"In-Reply-To", "References"} {
-		if got := msg.Header[field]; len(got) != 0 {
-			t.Errorf("%s = %q, want none", field, got)
+		if got := msg.Header[field]; !slices.Equal(got, links) {
+			t.Errorf("%s = %q, want %q", field, got, links)
 		}
 	}
-	var result struct {
-		Outcome  string
-		Threaded *bool
-	}
-	requireForwardSetup(t, json.Unmarshal([]byte(text), &result))
-	if result.Outcome != outcome || result.Threaded == nil || *result.Threaded {
-		t.Errorf("result = %s, want outcome %q with threaded false", text, outcome)
+	if text != want {
+		t.Errorf("result = %s, want %s", text, want)
 	}
 }
 
 func TestReplyInternalReference(t *testing.T) {
+	const upper = "<fixture@PROTONMAIL.INTERNALID>"
 	for _, tool := range []string{replyMailTool, replyAllMailTool, replyAttachmentsTool} {
-		t.Run(tool, func(t *testing.T) { requireUnlinkedReply(t, tool, "", "accepted") })
+		for _, tc := range []struct{ name, field, link string }{
+			{"marked", internalParent, ""},
+			{"ordinary", replyParent, replyParent},
+			{"longer", "<a.protonmail.internalid.b@mail.protonmail.internalid.test>", ""},
+			{"comments", "(protonmail.internalid) " + replyParent + " (" + internalParent + ")", replyParent},
+			{"case", upper, upper},
+		} {
+			t.Run(tool+"/"+tc.name, func(t *testing.T) { requireReplyLinks(t, tool, tc.field, tc.link, "", "accepted") })
+		}
 	}
+
+	// A reply that was not submitted reports only that.
+	t.Run("not submitted", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		f.setHeader(strings.Replace(replyAllSimple, replyParent, internalParent, 1))
+		p := newSMTPPeer(t, "", refuseMail)
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, session, replyMailTool, replyArgs(f.id, forwardTo, "Thanks")), "not_submitted")
+	})
 }
 
 func TestReplyInternalUnknown(t *testing.T) {
-	requireUnlinkedReply(t, replyAttachmentsTool, "lost final reply", "unknown")
+	t.Run("marked", func(t *testing.T) {
+		requireReplyLinks(t, replyAttachmentsTool, internalParent, "", "lost final reply", "unknown")
+	})
+	t.Run("ordinary", func(t *testing.T) {
+		requireReplyLinks(t, replyAttachmentsTool, replyParent, replyParent, "lost final reply", "unknown")
+	})
 }
