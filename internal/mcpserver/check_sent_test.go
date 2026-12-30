@@ -33,8 +33,9 @@ type checkSentPage struct {
 		ID   string `json:"id"`
 		Date string `json:"date"`
 	} `json:"matches"`
-	Inspected int  `json:"inspected"`
-	Truncated bool `json:"truncated"`
+	Inspected         int      `json:"inspected"`
+	Truncated         bool     `json:"truncated"`
+	TruncationReasons []string `json:"truncationReasons"`
 }
 
 func TestCheckSentMessage(t *testing.T) {
@@ -83,6 +84,34 @@ func TestCheckSentMessage(t *testing.T) {
 		}
 		if connections := smtp.connections.Load(); connections != 0 {
 			t.Fatalf("check sent opened %d SMTP connections", connections)
+		}
+	})
+
+	// Of four matches the three newest are returned, each opening its own
+	// message, with the one reason the check was incomplete.
+	t.Run("Coverage", func(t *testing.T) {
+		t.Parallel()
+		fixture := sentFixture()
+		sent := &fixture.Stateful.Mailboxes[1]
+		for range 3 {
+			sent.Messages = append(sent.Messages, sent.Messages[1])
+		}
+		_, adapter := startIntegrationAdapter(t, fixture)
+		session := connectTestClient(t, Options{Mail: adapter})
+
+		var page checkSentPage
+		decodeResult(t, callTool(t, session, checkSentMessageTool, report), &page)
+		if page.Status != "ambiguous" || page.Inspected != 6 || !page.Truncated || !slices.Equal(page.TruncationReasons, []string{"more_matches"}) {
+			t.Fatalf("check = %+v, want ambiguous among 6 for more_matches only", page)
+		}
+		var uids []uint32
+		for _, match := range page.Matches {
+			var message getMessageResult
+			decodeResult(t, callTool(t, session, "get_message", map[string]any{"messageId": match.ID}), &message)
+			uids = append(uids, message.UID)
+		}
+		if !slices.Equal(uids, []uint32{6, 5, 4}) {
+			t.Fatalf("matched UIDs = %v, want the three newest", uids)
 		}
 	})
 

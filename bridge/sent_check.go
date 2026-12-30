@@ -31,6 +31,20 @@ const (
 	SentAmbiguous SentStatus = "ambiguous"
 )
 
+// SentTruncation is one reason a SentCheckResult may miss a copy.
+type SentTruncation string
+
+const (
+	// SentOlderRange reports a lower UID range left unexamined, whether or
+	// not it holds a message.
+	SentOlderRange SentTruncation = "older_range"
+	// SentUncertainHeader reports an inspected header that could not be
+	// compared with certainty.
+	SentUncertainHeader SentTruncation = "uncertain_header"
+	// SentMoreMatches reports matches beyond the maxSentMatches returned.
+	SentMoreMatches SentTruncation = "more_matches"
+)
+
 // SentCheck names the message a caller looks for in Sent. Subject is
 // compared whole with the decoded Subject header and To, in order, with the
 // To header's mailboxes. A nil Cc is not compared, while an empty one
@@ -51,14 +65,14 @@ type SentMatch struct {
 
 // SentCheckResult holds the newest matches, highest UID first, at most
 // maxSentMatches. Status counts every match among the Inspected messages and
-// says nothing of any other. Truncated reports an older UID range left
-// unexamined, a header that could not be compared with certainty, or matches
-// left out.
+// says nothing of any other. TruncationReasons holds each reason that applies
+// once, in the order declared above, and Truncated reports that one does.
 type SentCheckResult struct {
-	Status    SentStatus
-	Matches   []SentMatch
-	Inspected int
-	Truncated bool
+	Status            SentStatus
+	Matches           []SentMatch
+	Inspected         int
+	Truncated         bool
+	TruncationReasons []SentTruncation
 }
 
 // CheckSentMessage looks for check among the newest Sent messages under one
@@ -124,21 +138,20 @@ func (adapter *Adapter) CheckSentMessage(ctx context.Context, check SentCheck) (
 			remaining = start
 		}
 
-		result = SentCheckResult{Status: SentNotSeen, Inspected: len(uids), Truncated: remaining > 1}
-		matched := 0
+		result = SentCheckResult{Status: SentNotSeen, Inspected: len(uids)}
+		matched, uncertain := 0, false
 		for _, uid := range uids {
 			raw, err := session.fetchHeaderPrefix(operationContext, uid, limit)
 			if err != nil {
 				return err
 			}
 			match, certain := want.compare(raw, limit)
-			result.Truncated = result.Truncated || !certain
+			uncertain = uncertain || !certain
 			if !match {
 				continue
 			}
 			matched++
 			if len(result.Matches) == maxSentMatches {
-				result.Truncated = true
 				continue
 			}
 			identifier, err := adapter.encodeMessageID(messageIDPayload{Mailbox: holder.Name, UIDValidity: snapshot.UIDValidity, UID: uid, Account: worker.account})
@@ -153,6 +166,16 @@ func (adapter *Adapter) CheckSentMessage(ctx context.Context, check SentCheck) (
 		case matched > 1:
 			result.Status = SentAmbiguous
 		}
+		if remaining > 1 {
+			result.TruncationReasons = append(result.TruncationReasons, SentOlderRange)
+		}
+		if uncertain {
+			result.TruncationReasons = append(result.TruncationReasons, SentUncertainHeader)
+		}
+		if matched > maxSentMatches {
+			result.TruncationReasons = append(result.TruncationReasons, SentMoreMatches)
+		}
+		result.Truncated = len(result.TruncationReasons) > 0
 		// go-imap completes a command before it reads the tagged line's line
 		// feed, so a last reply cut there would pass; a NOOP read to its own
 		// line feed shows every earlier reply was whole.
