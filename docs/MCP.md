@@ -327,9 +327,23 @@ and a file or attached message without `text_only: true` returns
 The tool is annotated as a destructive, non-idempotent, open-world write.
 There is no preview handle, form or other follow-up question from Croton.
 The client's approval prompt is the only one. If the owner chooses
-**Always allow**, later forwards send without the owner seeing them. Croton
-does not deduplicate independently initiated calls, so two identical calls
-send two forwards.
+**Always allow**, later forwards send without the owner seeing them.
+
+Croton does not deduplicate independently initiated calls: two identical
+calls that both return `accepted` are two SMTP submissions that Bridge
+acknowledged. How many forwards Proton then sends or files in Sent is unknown
+to Croton. Bridge v3.27.2 can acknowledge a submission without sending it when
+it recently sent one with the same sender, recipients, subject and content. It
+does not compare `Message-ID` or Date, so a fresh `Message-ID` alone does not
+guarantee another copy. It can also process both, for example once its record
+of the first has expired or Bridge has restarted. This is how that version
+behaves, not a guarantee that makes a retry safe. Never automatically repeat an
+`accepted` call, even if delivery is unconfirmed.
+
+A copy missing from Sent does not settle an uncertain submission. Check
+separately, for example by asking the recipient whether it arrived. Never
+resend after an uncertain send, automatically or by hand, even if that check
+finds no copy: the first may still arrive later.
 
 The bearer is checked at tool dispatch, again immediately before the quota
 reservation, again immediately before `MAIL FROM` and again immediately
@@ -1141,9 +1155,20 @@ diagnostics never name a recipient.
 
 The tool is annotated as a destructive, non-idempotent, open-world write.
 Croton sends no form and keeps no handle, so the client's approval prompt is
-the only one, including **Always allow**. Two identical calls send two
-messages. Over HTTP, the bearer checks, the shared write slot and their
-outcomes are those of [Remote `send_forward`](#remote-send_forward).
+the only one, including **Always allow**. Over HTTP, the bearer checks, the
+shared write slot and their outcomes are those of
+[Remote `send_forward`](#remote-send_forward).
+
+Two identical calls that both return `accepted` are two submissions, each with
+a fresh `Message-ID`, not proof of two messages or of any delivery. As
+described in [Remote `send_forward`](#remote-send_forward), Bridge may suppress
+the repeat or process both, so repeating a call may add no copy or a duplicate.
+Never automatically repeat an `accepted` call, even if delivery is unconfirmed.
+
+A copy missing from Sent does not settle an uncertain submission. Check
+separately, for example by asking a recipient whether it arrived. Never resend
+after an uncertain send, automatically or by hand, even if that check finds no
+copy: the first may still arrive later.
 
 Each call spends one slot, however many recipients it names, of the same
 rolling daily quota as `send_forward` on both transports, for the same Bridge
