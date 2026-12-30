@@ -2266,8 +2266,10 @@ Over HTTP, `returnId` true needs `mail.read` beside the grant that saves the
 draft. A client without it gets `access_denied`, logged as `error`, after
 argument validation and before Croton takes the write slot or an upload or
 sends any Bridge command, so the same call still works without `returnId`.
-Croton checks both grants again before returning the ID. If either is gone by then,
-the draft stays saved and the result is `accepted` alone.
+Croton checks both grants again just before it takes an upload or sends a
+Bridge command, with the same refusal, and once more before returning the ID.
+If either is gone by that last check, the draft stays saved and the result is
+`accepted` alone.
 
 #### Uploaded PNGs
 

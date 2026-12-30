@@ -582,6 +582,16 @@ func TestCreateDraft(t *testing.T) {
 		requireToolError(t, callTool(t, drafter, createDraftTool, receiptArgs("Hello", "Text")), errAccessDenied)
 		f.requireNoBridge(t, "returnId without mail.read")
 
+		// A bearer that lapses once the middleware has admitted the call is
+		// refused before the upload is taken too.
+		encoded, err := json.Marshal(args)
+		requireForwardSetup(t, err)
+		lapsed := context.WithValue(t.Context(), callerToolsKey{}, func() func(string) bool {
+			return func(string) bool { return false }
+		})
+		requireToolError(t, createDraft(lapsed, f.store.adapter, uploads, encoded, nil), errAccessDenied)
+		f.requireNoBridge(t, "returnId with a lapsed bearer")
+
 		// The refusal does not wait on the write slot, which another client's
 		// save holds here until Bridge replies.
 		entered, reply := make(chan struct{}), make(chan struct{})

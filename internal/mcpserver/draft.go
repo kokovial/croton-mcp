@@ -115,10 +115,14 @@ func registerCreateDraft(server *mcp.Server, options Options, mail *bridge.Adapt
 // address from names that the owner approved for it, reads the selected
 // files, if any, freezes its MIME and appends it once on that login's
 // session. With uploads, an uploadId instead takes the owner's files and the
-// login and session they were bound to. returnId adds the ID only while the
-// caller may still read; scopedTools has already refused one that may not.
+// login and session they were bound to. scopedTools has already refused a
+// returnId caller that may not read; one that has lost either grant since is
+// refused here before any of that, and gets no ID if it loses one later.
 func createDraft(ctx context.Context, mail *bridge.Adapter, uploads *DraftUploads, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	in, message, approved, code := checkDraft(args, uploads != nil)
+	if code == "" && in.ReturnID && !mayReopenDraft(ctx) {
+		code = errAccessDenied
+	}
 	var wire, login string
 	var closed <-chan struct{}
 	switch {
