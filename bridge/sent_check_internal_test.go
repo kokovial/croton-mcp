@@ -68,8 +68,6 @@ func sentUIDs(t *testing.T, adapter *Adapter, result SentCheckResult) []uint32 {
 	return uids
 }
 
-// truncatedFor reports whether result is truncated for exactly reasons, in
-// order, or not at all without any.
 func truncatedFor(result SentCheckResult, reasons ...SentTruncation) bool {
 	return result.Truncated == (len(reasons) > 0) && slices.Equal(result.TruncationReasons, reasons)
 }
