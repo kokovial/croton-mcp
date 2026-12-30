@@ -79,9 +79,10 @@ type forwardFixture struct {
 	// listing answers LIST "" "*". log keeps every authenticated command
 	// line on receipt, with its connection, and ended each connection the
 	// client closed. appended keeps only complete APPEND literals, each
-	// answered by appendReply: a tagged OK when empty, "NO", "drop" to close
-	// the connection, or "hang" to keep it open without a reply. "early"
-	// refuses the APPEND with NO instead of a continuation.
+	// answered by appendReply: a tagged OK with an APPENDUID when empty, "NO",
+	// "drop" to close the connection, "hang" to keep it open without a reply,
+	// or any other completion as given. "early" refuses the APPEND with NO
+	// instead of a continuation.
 	listing, appendReply string
 	connections          int
 	log                  []sessionCommand
@@ -446,9 +447,11 @@ func (f *forwardFixture) append(conn net.Conn, reader *bufio.Reader, session int
 		return true
 	case "NO":
 		_, err = fmt.Fprintf(conn, "%s NO [TRYCREATE] refused\r\n", tag)
-	default:
-		// Bridge's UIDPLUS data must not become a reported ID.
+	case "":
+		// Only returnId may turn Bridge's UIDPLUS data into a reported ID.
 		_, err = fmt.Fprintf(conn, "%s OK [APPENDUID %d 9] done\r\n", tag, generation)
+	default:
+		_, err = fmt.Fprintf(conn, "%s %s\r\n", tag, reply)
 	}
 	return err == nil
 }
