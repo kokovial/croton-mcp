@@ -3168,10 +3168,11 @@ is no proof of delivery, and a message that left INBOX before the call is
 skipped. When UIDNEXT has not moved, or INBOX holds no messages, no `SEARCH`
 is sent and the cursor moves to UIDNEXT. Otherwise it walks at most 8
 ascending windows with `UID SEARCH`, each followed by the same metadata FETCH
-`search_mail` sends, and never selects INBOX read-write, stores a flag, or
-reads a body or structure. A window spans 100 UIDs, or, right after an empty
-one in the same call, as many as a reply can list while leaving 1 KiB of its
-4 KiB limit free: 612 when the highest UID has four digits.
+`search_mail` sends, one for each 100 UIDs from the cursor that hold a match,
+and never selects INBOX read-write, stores a flag, or reads a body or
+structure. A window spans 100 UIDs, or, right after an empty one in the same
+call, as many as a reply can list while leaving 1 KiB of its 4 KiB limit free:
+612 when the highest UID has four digits.
 
 The result is `{"messages": [...], "truncated", "nextCursor"}`. Each message
 has the fields of a `search_mail` result without `hasAttachments`.
@@ -3179,10 +3180,14 @@ has the fields of a `search_mail` result without `hasAttachments`.
 pass `nextCursor` back as `cursor` for the next call. `truncated` is true
 when UIDs below UIDNEXT were left unchecked, because `limit`,
 `bounds.maxSearchResults`, the output budget or the 8 windows ended the page;
-a page can be empty and still be truncated. The first message is always
-kept: when it alone exceeds `bounds.maxOutputBytes`, its `subject`, then its
-`from`, is halved until it fits and it is marked `metadataTruncated`; only a
-bound too small for its identity fails, with `bounds_exceeded`.
+a page can be empty and still be truncated. Once the page kept a message, a
+metadata FETCH that Bridge refuses, or whose reply is malformed or over its
+bound, such as a header over `bounds.maxHeaderBytes`, also ends the page just
+below the UIDs it asked for; before that it fails the call, as a timeout or
+lost connection always does. The first message is always kept: when it alone
+exceeds `bounds.maxOutputBytes`, its `subject`, then its `from`, is halved
+until it fits and it is marked `metadataTruncated`; only a bound too small for
+its identity fails, with `bounds_exceeded`.
 When output shrinking drops messages, `nextCursor` resumes just above the
 last message kept, and a single message keeps at least a halved `subject`
 marked `metadataTruncated`.

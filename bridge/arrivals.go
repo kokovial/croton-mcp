@@ -33,7 +33,7 @@ type InboxArrivalsPage struct {
 // so a result is not proof of delivery, and a message that left INBOX before
 // the call is not seen; replaying an intact cursor may repeat observations.
 // It runs one EXAMINE, then at most maxSearchWindows ascending UID SEARCH
-// windows of [cursor, UIDNEXT), each followed by a metadata FETCH of the
+// windows of [cursor, UIDNEXT), each followed by metadata FETCHes of the
 // lowest UIDs that fit limit, itself capped by Bounds.MaxSearchResults. A
 // window spans searchWindowWidth UIDs, or searchWidth's when the one before it
 // on the page was empty. No SEARCH is sent when UIDNEXT has not moved or INBOX
@@ -83,8 +83,8 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 		messages := make([]MessageMetadata, 0)
 		resume := make([]string, 0)
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.
-		width := searchWindowWidth
-		for windows := 0; next < snapshot.UIDNext && windows < maxSearchWindows && len(messages) < budget; windows++ {
+		first, width, full := next, searchWindowWidth, false
+		for windows := 0; next < snapshot.UIDNext && windows < maxSearchWindows && len(messages) < budget && !full; windows++ {
 			end := min(uint64(next)+uint64(width)-1, uint64(snapshot.UIDNext)-1)
 			window := uidWindow{Start: next, End: uint32(end)}
 			uids, err := session.UIDSearchWindow(operationContext, SearchQuery{}, window, window.width())
@@ -106,61 +106,76 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 				next = selected[len(selected)-1] + 1
 			}
 
-			metadata, err := session.UIDFetchMetadata(operationContext, arrivalsMailbox, selected, adapter.config.Bounds.MaxHeaderBytes)
-			if err != nil {
-				return err
-			}
-			if err := validateFetchedMetadataUIDs(selected, metadata); err != nil {
-				return err
-			}
-			sort.Slice(metadata, func(i, j int) bool { return metadata[i].uid < metadata[j].uid })
-
-			full := false
-			for _, item := range metadata {
-				payload := messageIDPayload{Mailbox: arrivalsMailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid, Account: worker.account}
-				identifier, err := adapter.encodeMessageID(payload)
-				if err != nil {
-					return err
+			// Each FETCH stays within one searchWindowWidth span counted from
+			// the page's first UID, however wide the window, so a message that
+			// fails its FETCH cannot cost the page an earlier span.
+			for len(selected) > 0 && !full {
+				count := 1
+				for count < len(selected) && (selected[count]-first)/searchWindowWidth == (selected[0]-first)/searchWindowWidth {
+					count++
 				}
-				item.setIdentity(identifier, payload)
+				batch := selected[:count]
+				selected = selected[count:]
 
-				size, err := encodedSize(item, len(messages) > 0)
-				if err != nil {
-					return err
-				}
-				if size > bytesLeft && len(messages) > 0 {
-					// The page ends just above the last message that fits.
-					next, full = messages[len(messages)-1].uid+1, true
+				metadata, err := session.UIDFetchMetadata(operationContext, arrivalsMailbox, batch, adapter.config.Bounds.MaxHeaderBytes)
+				if code := CodeOf(err); len(messages) > 0 && (code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand) {
+					// The failed FETCH leaves the session unusable. The page
+					// ends below its UIDs, and the next call reports it.
+					adapter.invalidate(session)
+					next, full = batch[0], true
 					break
 				}
-				// The first message is kept with its subject, then its
-				// sender, halved until it fits, so a sender cannot hold the
-				// cursor in place.
-				for size > bytesLeft {
-					switch {
-					case item.Subject != "":
-						item.Subject, _ = truncateUTF8(item.Subject, len(item.Subject)/2)
-					case item.From != "":
-						item.From, _ = truncateUTF8(item.From, len(item.From)/2)
-					default:
-						return errorCode(CodeBoundsExceeded)
-					}
-					item.MetadataTruncated = true
-					if size, err = encodedSize(item, false); err != nil {
-						return err
-					}
-				}
-				bytesLeft -= size
-				messages = append(messages, item)
-
-				after, err := seal(item.uid + 1)
 				if err != nil {
 					return err
 				}
-				resume = append(resume, after)
-			}
-			if full {
-				break
+				if err := validateFetchedMetadataUIDs(batch, metadata); err != nil {
+					return err
+				}
+				sort.Slice(metadata, func(i, j int) bool { return metadata[i].uid < metadata[j].uid })
+
+				for _, item := range metadata {
+					payload := messageIDPayload{Mailbox: arrivalsMailbox, UIDValidity: snapshot.UIDValidity, UID: item.uid, Account: worker.account}
+					identifier, err := adapter.encodeMessageID(payload)
+					if err != nil {
+						return err
+					}
+					item.setIdentity(identifier, payload)
+
+					size, err := encodedSize(item, len(messages) > 0)
+					if err != nil {
+						return err
+					}
+					if size > bytesLeft && len(messages) > 0 {
+						// The page ends just above the last message that fits.
+						next, full = messages[len(messages)-1].uid+1, true
+						break
+					}
+					// The first message is kept with its subject, then its
+					// sender, halved until it fits, so a sender cannot hold the
+					// cursor in place.
+					for size > bytesLeft {
+						switch {
+						case item.Subject != "":
+							item.Subject, _ = truncateUTF8(item.Subject, len(item.Subject)/2)
+						case item.From != "":
+							item.From, _ = truncateUTF8(item.From, len(item.From)/2)
+						default:
+							return errorCode(CodeBoundsExceeded)
+						}
+						item.MetadataTruncated = true
+						if size, err = encodedSize(item, false); err != nil {
+							return err
+						}
+					}
+					bytesLeft -= size
+					messages = append(messages, item)
+
+					after, err := seal(item.uid + 1)
+					if err != nil {
+						return err
+					}
+					resume = append(resume, after)
+				}
 			}
 		}
 
