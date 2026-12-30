@@ -882,11 +882,6 @@ type heicItem struct {
 	kind string
 }
 
-// heicEntry is the infe box of item.
-func heicEntry(item heicItem) []byte {
-	return isoBox("infe", []byte{2, 0, 0, 0}, binary.BigEndian.AppendUint16(nil, item.id), []byte{0, 0}, []byte(item.kind+"\x00"))
-}
-
 // heicReference is the iref entry of kind from one item to others.
 func heicReference(kind string, from uint16, to ...uint16) []byte {
 	body := binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(nil, from), uint16(len(to)))
@@ -901,7 +896,7 @@ func heicReference(kind string, from uint16, to ...uint16) []byte {
 func heicFile(size int, primary uint16, items []heicItem, references ...[]byte) []byte {
 	entries := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(len(items)))
 	for _, item := range items {
-		entries = append(entries, heicEntry(item)...)
+		entries = append(entries, isoBox("infe", []byte{2, 0, 0, 0}, binary.BigEndian.AppendUint16(nil, item.id), []byte{0, 0}, []byte(item.kind+"\x00"))...)
 	}
 	return slices.Concat(isoBox("ftyp", []byte("heic\x00\x00\x00\x00mif1heic")),
 		isoBox("meta", make([]byte, 4), isoBox("hdlr", make([]byte, 8), []byte("pict"), make([]byte, 13)),

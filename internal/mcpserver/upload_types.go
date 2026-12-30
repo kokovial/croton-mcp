@@ -11,29 +11,20 @@ import (
 // per 512-pixel tile and a few more.
 const maxHEICItems = 2048
 
-// uploadTypes pairs each file name suffix, matched in any ASCII case, with
-// the one media type it may label and the check its content must pass for it.
-var uploadTypes = []struct {
-	suffix, contentType string
-	recognized          func(content []byte) bool
-}{
-	{".png", "image/png", verifiedPNG},
-	{".jpg", "image/jpeg", recognizedJPEG},
-	{".jpeg", "image/jpeg", recognizedJPEG},
-	{".pdf", "application/pdf", recognizedPDF},
-	{".heic", "image/heic", recognizedHEIC},
-}
-
-// uploadType returns the media type that filename's last suffix and content
-// agree on in uploadTypes, or application/octet-stream. The type is only a
+// uploadType returns the media type that filename's last suffix, in any ASCII
+// case, and content agree on, or application/octet-stream. The type is only a
 // label: it does not show that the file is valid or safe.
 func uploadType(filename string, content []byte) string {
-	suffix := path.Ext(filename)
-	for _, known := range uploadTypes {
-		// No letter of a known suffix folds to one outside ASCII.
-		if strings.EqualFold(suffix, known.suffix) && known.recognized(content) {
-			return known.contentType
-		}
+	suffix := strings.ToLower(path.Ext(filename))
+	switch {
+	case suffix == ".png" && verifiedPNG(content):
+		return "image/png"
+	case (suffix == ".jpg" || suffix == ".jpeg") && recognizedJPEG(content):
+		return "image/jpeg"
+	case suffix == ".pdf" && recognizedPDF(content):
+		return "application/pdf"
+	case suffix == ".heic" && recognizedHEIC(content):
+		return "image/heic"
 	}
 	return "application/octet-stream"
 }
