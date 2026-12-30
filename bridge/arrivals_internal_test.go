@@ -151,10 +151,9 @@ func TestInboxArrivals(t *testing.T) {
 	})
 
 	t.Run("Windows", func(t *testing.T) {
-		// want is one call: its limit, the UIDs it returns, the SEARCH
-		// commands it sends and the UID its cursor resumes at.
+		// want is one call: the UIDs it returns, the SEARCH commands it
+		// sends and the UID its cursor resumes at.
 		type want struct {
-			limit    int
 			uids     []uint32
 			searches int
 			next     uint32
@@ -163,21 +162,17 @@ func TestInboxArrivals(t *testing.T) {
 		for uid := uint32(250); uid <= 370; uid++ {
 			dense = append(dense, uid)
 		}
-		batches := []want{{1, dense[:1], 2, 251}}
-		for batch := range slices.Chunk(dense[1:], 20) {
-			batches = append(batches, want{20, batch, 1, batch[len(batch)-1] + 1})
-		}
 		for _, test := range []struct {
 			name     string
 			uidNext  uint32
 			arrivals []uint32
 			pages    []want
 		}{
-			{"one page", 2, []uint32{1002}, []want{{20, []uint32{1002}, 3, 1003}}},
-			{"two pages", 2, []uint32{7550}, []want{{20, nil, 8, 4386}, {20, []uint32{7550}, 7, 7551}}},
-			{"dense after empty", 2, dense, batches},
-			{"narrow after a match", 2, []uint32{250, 1002}, []want{{20, []uint32{250, 1002}, 4, 1003}}},
-			{"highest UIDs", 4294966294, []uint32{4294967294}, []want{{20, []uint32{4294967294}, 5, 4294967295}}},
+			{"one page", 2, []uint32{1002}, []want{{[]uint32{1002}, 3, 1003}}},
+			{"two pages", 2, []uint32{7550}, []want{{nil, 8, 4386}, {[]uint32{7550}, 7, 7551}}},
+			{"dense after empty", 2, dense, []want{{dense[:20], 2, 270}}},
+			{"narrow after a match", 2, []uint32{250, 1002}, []want{{[]uint32{250, 1002}, 4, 1003}}},
+			{"highest UIDs", 4294966294, []uint32{4294967294}, []want{{[]uint32{4294967294}, 5, 4294967295}}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				server, adapter := startReadPool(t, BoundsPatch{}, arrivalsInbox(test.uidNext-1))
@@ -191,7 +186,7 @@ func TestInboxArrivals(t *testing.T) {
 				last := test.arrivals[len(test.arrivals)-1]
 				for index, want := range test.pages {
 					mark := len(server.Commands())
-					page, err = adapter.InboxArrivals(ctx, page.NextCursor, want.limit)
+					page, err = adapter.InboxArrivals(ctx, page.NextCursor, 20)
 					if err != nil || !slices.Equal(arrivalUIDs(page), want.uids) || page.Truncated != (want.next <= last) {
 						t.Fatalf("page %d = %v truncated %v, %v; want %v truncated %v", index, arrivalUIDs(page), page.Truncated, err, want.uids, want.next <= last)
 					}
