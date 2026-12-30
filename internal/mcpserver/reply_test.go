@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"cmp"
 	"crypto/tls"
+	"encoding/json"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -337,4 +338,54 @@ func TestReplyMail(t *testing.T) {
 			t.Fatalf("audit carried mail content: %s", audit.String())
 		}
 	})
+}
+
+// requireUnlinkedReply replies by tool to a parent whose Message-ID Bridge
+// takes for an internal reference, and requires one submission with no thread
+// link whose result reports outcome and that omission.
+func requireUnlinkedReply(t *testing.T, tool, fault, outcome string) {
+	t.Helper()
+	f := plainForwardFixture(t)
+	f.setParts([]byte("file"))
+	f.setHeader(strings.Replace(replyAllSimple, replyParent, "<fixture@protonmail.internalid>", 1))
+	const to = "source@sender.test"
+	args := replyArgs(f.id, to, "Thanks")
+	switch tool {
+	case replyAllMailTool:
+		args = replyAllArgs(f.id, to, []string{}, "Thanks")
+	case replyAttachmentsTool:
+		args["partIds"] = f.partIDs(t)
+	}
+	p := newSMTPPeer(t, "", fault)
+	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+
+	text := resultText(t, callTool(t, session, tool, args))
+	if p.data.Load() != 1 {
+		t.Fatalf("%d submissions, want 1; result = %s", p.data.Load(), text)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader((<-p.deliveries).message))
+	requireForwardSetup(t, err)
+	for _, field := range []string{"In-Reply-To", "References"} {
+		if got := msg.Header[field]; len(got) != 0 {
+			t.Errorf("%s = %q, want none", field, got)
+		}
+	}
+	var result struct {
+		Outcome  string
+		Threaded *bool
+	}
+	requireForwardSetup(t, json.Unmarshal([]byte(text), &result))
+	if result.Outcome != outcome || result.Threaded == nil || *result.Threaded {
+		t.Errorf("result = %s, want outcome %q with threaded false", text, outcome)
+	}
+}
+
+func TestReplyInternalReference(t *testing.T) {
+	for _, tool := range []string{replyMailTool, replyAllMailTool, replyAttachmentsTool} {
+		t.Run(tool, func(t *testing.T) { requireUnlinkedReply(t, tool, "", "accepted") })
+	}
+}
+
+func TestReplyInternalUnknown(t *testing.T) {
+	requireUnlinkedReply(t, replyAttachmentsTool, "lost final reply", "unknown")
 }
