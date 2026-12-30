@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/tls"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -337,4 +339,121 @@ func TestReplyMail(t *testing.T) {
 			t.Fatalf("audit carried mail content: %s", audit.String())
 		}
 	})
+}
+
+// internalParent is a Message-ID that Bridge takes for an internal reference.
+const internalParent = "<fixture@protonmail.internalid>"
+
+// requireReplyLinks sends reply in format plain to a parent with the
+// Message-ID field value parentField, and requires one submission, and one
+// spent slot, of exactly the approved envelope, subject, text and any selected
+// file whose result is outcome. link is the one thread link in each header;
+// empty, both are absent and the result says so.
+func requireReplyLinks(t *testing.T, reply normalReply, parentField, link, fault, outcome string) {
+	t.Helper()
+	f := plainForwardFixture(t)
+	file := exportPayload(600)
+	f.setParts([]byte("not selected"), file)
+	f.setHeader(strings.Replace(replyAllHeader, replyParent, parentField, 1))
+	args := reply.args(f.id, f.partIDs(t)[1])
+	args["format"] = "plain"
+	p := newSMTPPeer(t, "", fault)
+	// A second slot leaves quota for a resend.
+	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
+	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+
+	// The caller learns of an unlinked reply before approving the call.
+	if description := listedTool(t, session, reply.tool).Description; !strings.Contains(description, "protonmail.internalid") || !strings.Contains(description, `"threaded":false`) {
+		t.Errorf("%s does not describe unlinked replies", reply.tool)
+	}
+
+	text := resultText(t, callTool(t, session, reply.tool, args))
+	if fault != "" {
+		time.Sleep(100 * time.Millisecond) // a resend would arrive by now
+	}
+	if p.connections.Load() != 1 || p.data.Load() != 1 {
+		t.Fatalf("%d connections and %d submissions, want 1; result = %s", p.connections.Load(), p.data.Load(), text)
+	}
+	if forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin) != nil ||
+		forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin) != forwardpolicy.ErrLimit {
+		t.Error("the reply did not spend exactly one slot")
+	}
+
+	got := <-p.deliveries
+	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat([]string{reply.to}, reply.cc, reply.bcc)...) {
+		t.Errorf("SMTP envelope = %q, %q, want the login and To, Cc then Bcc in order", got.from, got.to)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(got.message))
+	requireForwardSetup(t, err)
+	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+	requireForwardSetup(t, err)
+	if subject != "Re: Status" || msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != reply.to ||
+		msg.Header.Get("Cc") != strings.Join(reply.cc, ", ") || msg.Header.Get("Bcc") != "" {
+		t.Errorf("reply header = %v, want the approved sender, visible recipients and subject", msg.Header)
+	}
+	wantText := strings.ReplaceAll(strings.ReplaceAll(normalReplyText, "\r\n", "\n"), "\n", "\r\n")
+	if _, files := args["partIds"]; files {
+		if sent := decodeAttached(t, got.message); sent.text != wantText || len(sent.attachments) != 1 || !bytes.Equal(sent.attachments[0], file) {
+			t.Error("reply differs from the approved text and selected file")
+		}
+	} else if body, err := io.ReadAll(quotedprintable.NewReader(msg.Body)); err != nil || string(body) != wantText {
+		t.Errorf("reply text = %q, %v, want %q", body, err, wantText)
+	}
+
+	var links []string
+	want := `{"outcome":"` + outcome + `","threaded":false}`
+	if link != "" {
+		links = []string{link}
+		want = `{"outcome":"` + outcome + `"}`
+	}
+	for _, field := range []string{"In-Reply-To", "References"} {
+		if got := msg.Header[field]; !slices.Equal(got, links) {
+			t.Errorf("%s = %q, want %q", field, got, links)
+		}
+	}
+	if text != want {
+		t.Errorf("result = %s, want %s", text, want)
+	}
+}
+
+// TestReplyInternalReference sends every parent ID through every reply tool,
+// and reply_all_mail both without and with files. The parent of the comments
+// case is an ordinary one.
+func TestReplyInternalReference(t *testing.T) {
+	const upper = "<fixture@PROTONMAIL.INTERNALID>"
+	for index, reply := range normalReplies {
+		name := reply.tool
+		if index >= 2 {
+			name += " files"
+		}
+		for _, tc := range []struct{ name, field, link string }{
+			{"marked", internalParent, ""},
+			{"longer", "<a.protonmail.internalid.b@mail.protonmail.internalid.test>", ""},
+			{"comments", "(protonmail.internalid) " + replyParent + " (" + internalParent + ")", replyParent},
+			{"case", upper, upper},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) { requireReplyLinks(t, reply, tc.field, tc.link, "", "accepted") })
+		}
+	}
+
+	// A reply that was not submitted reports only that.
+	t.Run("not submitted", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		f.setHeader(strings.Replace(replyAllSimple, replyParent, internalParent, 1))
+		p := newSMTPPeer(t, "", refuseMail)
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		requireRemoteOutcome(t, callTool(t, session, replyMailTool, replyArgs(f.id, forwardTo, "Thanks")), "not_submitted")
+	})
+}
+
+// TestReplyInternalUnknown loses the final SMTP reply to each reply with files.
+func TestReplyInternalUnknown(t *testing.T) {
+	for _, reply := range normalReplies[2:] {
+		t.Run(reply.tool+"/marked", func(t *testing.T) {
+			requireReplyLinks(t, reply, internalParent, "", "lost final reply", "unknown")
+		})
+		t.Run(reply.tool+"/ordinary", func(t *testing.T) {
+			requireReplyLinks(t, reply, replyParent, replyParent, "lost final reply", "unknown")
+		})
+	}
 }
