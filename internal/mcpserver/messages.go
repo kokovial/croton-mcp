@@ -80,8 +80,7 @@ func getMessagesToolDefinition() toolDefinition {
 // message's stale, missing, oversized or timed-out read fails its row alone;
 // the call's read deadline or budget running out skips every later row. The
 // caller's cancellation, a changed login, a lost grant and any other failure
-// fail the call. With findText a read message's row says only whether its
-// text holds the term.
+// fail the call.
 func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		MessageIDs []string `json:"messageIds"`
@@ -144,8 +143,7 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 }
 
 // matchText reports whether message's text holds term, already folded. A hit
-// wins over any cut; a miss is unknown when there was no text to compare or
-// a limit may have hidden some.
+// wins over any cut.
 func matchText(message *getMessageResult, term string) string {
 	switch {
 	case strings.Contains(foldText(message.Text), term):
