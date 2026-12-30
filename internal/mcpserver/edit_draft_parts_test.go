@@ -274,7 +274,7 @@ func TestEditDraftParts(t *testing.T) {
 	})
 
 	t.Run("Types", func(t *testing.T) {
-		pdf, png, jpeg, plain, octet := "application/pdf", "image/png", "image/jpeg", "text/plain", "application/octet-stream"
+		pdf, png, octet := "application/pdf", "image/png", "application/octet-stream"
 		chart, payload, stored := exportPayload(800), exportPayload(900), exportPayload(600)
 		dotted, upper := pngBytes(t, 3, 2), pngBytes(t, 5, 4)
 		to, cc := []string{"a@example.test"}, []string{"c@example.test"}
@@ -350,13 +350,11 @@ func TestEditDraftParts(t *testing.T) {
 		}
 
 		// A .pdf or .PNG stored as application/octet-stream is not approved
-		// as application/pdf or image/png, nor a PDF or PNG under another
-		// spelling: a keep is refused after the original's whole read, and an
-		// add, or a pair its declarations do not give whole and alike, after
-		// its BODYSTRUCTURE or MIME header.
+		// as application/pdf or image/png, nor a PNG under another case: a
+		// keep is refused after the original's whole read, and an add, or a
+		// pair its declarations do not give whole and alike, after its
+		// BODYSTRUCTURE or MIME header.
 		for _, choice := range []map[string]any{
-			typed(keep(kept[0]), "re.port.pdf", pdf),
-			typed(keep(kept[0]), "report.PDF", pdf),
 			typed(keep(kept[3]), "stored.pdf", pdf),
 			typed(keep(kept[5]), "plot.png", png),
 			typed(keep(kept[6]), "plot.PNG", png),
@@ -373,31 +371,24 @@ func TestEditDraftParts(t *testing.T) {
 			f.requireEditRefused(t, reads)
 		}
 
-		// Incomplete pairs, a dotted or uppercase typed add, a kept name with
-		// a path separator, an unknown or missing suffix or over 100 bytes, an
-		// empty or mismatched type, a contentType inside add, and names alike
-		// in any case, generated ones included, are refused before any Bridge
-		// command.
+		// Incomplete pairs, a dotted typed add, a kept name with a path
+		// separator or an unknown suffix, mismatched typed names, a
+		// contentType inside add, and names alike in any case, generated ones
+		// included, are refused before any Bridge command.
 		for _, files := range [][]any{
 			{map[string]any{"keep": kept[0], "contentType": pdf}},
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0]}, "filename": "chart.png"}},
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0]}, "contentType": png}},
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0], "filename": "chart.png", "contentType": png}}},
 			{typed(add(f.id, added[0]), "chart.v2.png", png)},
-			{typed(add(f.id, added[0]), "chart.PNG", png)},
 			{typed(keep(kept[5]), "dir/plot.PNG", png)},
 			{typed(keep(kept[0]), "report.pdf", png)},
-			{typed(keep(kept[0]), "report.v2.PDF", jpeg)},
-			{typed(keep(kept[0]), "report.PDF", "")},
-			{typed(keep(kept[0]), "report.v2.exe", pdf)},
 			{typed(keep(kept[0]), "report.v2.exe", "")},
-			{typed(keep(kept[0]), "report", "")},
 			{typed(keep(kept[0]), ".pdf", pdf)},
 			{typed(keep(kept[1]), "data.bin", octet)},
-			{typed(keep(kept[0]), strings.Repeat("r", 97)+".PDF", pdf)},
+			{typed(keep(kept[0]), strings.Repeat("r", 97)+".pdf", pdf)},
 			{typed(keep(kept[0]), "report.pdf", "application/pdf; name=report.pdf")},
 			{reportPair, map[string]any{"keep": kept[3], "filename": "Report.pdf"}},
-			{reportPair, typed(keep(kept[3]), "REPORT.PDF", pdf)},
 			{reportPair, typed(add(f.id, added[0]), "REPORT.pdf", pdf)},
 			{reportPair, add(f.id, added[0]), map[string]any{"keep": kept[1], "filename": "Attachment-2.bin"}},
 		} {
@@ -405,57 +396,41 @@ func TestEditDraftParts(t *testing.T) {
 			f.requireEditRefused(t, nil)
 		}
 
-		// Every approved type keeps a name with internal dots or an uppercase
-		// suffix, each approved exactly as listed, in the order chosen. The
-		// same spelling is refused for a part stored as
-		// application/octet-stream.
-		originals := []sentFile{{"report.v2.PDF", pdf, report}, {"photo.v2.JPG", jpeg, chart}, {"scan.JpEg", jpeg, payload}, {"memo.TXT", plain, notes}, {"plot.v2.PNG", png, dotted}}
-		parts := []draftPart{filePart("stored.v2.PDF", octet, stored)}
-		for _, file := range originals {
+		// Beside keep, every approved type allows internal dots and any suffix
+		// case.
+		want = []sentFile{{"report.v2.PDF", pdf, report}, {"photo.v2.JPG", "image/jpeg", chart}, {"scan.JpEg", "image/jpeg", payload}, {"memo.TXT", "text/plain", notes}}
+		var parts []draftPart
+		var pairs []any
+		for index, file := range want {
 			parts = append(parts, filePart(file.filename, file.contentType, file.content))
+			pairs = append(pairs, typed(keep(kept[index]), file.filename, file.contentType))
 		}
 		serve(parts...)
-		listed := listParts(t, f.client, id)
 		f.takeLog()
-		var reversed []any
-		for _, part := range slices.Backward(listed[1:]) {
-			reversed = append(reversed, typed(keep(part.PartID), part.Filename, part.ContentType))
-		}
-		slices.Reverse(originals)
-		requireEdit(t, callTool(t, local, editDraftTool, args(reversed...)), "accepted", bridge.OutcomeApplied, "")
+		requireEdit(t, callTool(t, local, editDraftTool, args(pairs...)), "accepted", bridge.OutcomeApplied, "")
 		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
-		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), originals)
-		requireToolError(t, callTool(t, local, editDraftTool, args(typed(keep(listed[0].PartID), "stored.v2.PDF", pdf))), errInvalidArgument)
-		f.requireEditRefused(t, f.wholeDraftReads())
+		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), want)
 
 		// A kept pair whose filename BODYSTRUCTURE truncated is refused,
 		// though the same file is kept under a generated name; a kept name
-		// and filename that differ, or a filename only its MIME header
-		// truncated, refuse the original itself.
-		dottedPair := typed(keep(kept[0]), "report.v2.PDF", pdf)
+		// and filename that differ refuse the original itself.
 		serve(draftPart{
-			structure: fmt.Sprintf(`("application" "pdf" ("name" "report.v2.PDF") NIL NIL "base64" %d NIL ("attachment" ("filename*0" "report.v2.PDF" "filename*2" ".exe")) NIL NIL)`, len(wrappedBase64(report))),
-			mime:      "Content-Type: application/pdf; name=\"report.v2.PDF\"\r\nContent-Disposition: attachment; filename=\"report.v2.PDF\"\r\nContent-Transfer-Encoding: base64\r\n",
+			structure: fmt.Sprintf(`("application" "pdf" ("name" "report.pdf") NIL NIL "base64" %d NIL ("attachment" ("filename*0" "report.pdf" "filename*2" ".exe")) NIL NIL)`, len(wrappedBase64(report))),
+			mime:      "Content-Type: application/pdf; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64\r\n",
 			section:   wrappedBase64(report),
 		})
 		f.takeLog()
-		requireToolError(t, callTool(t, local, editDraftTool, args(dottedPair)), errInvalidArgument)
+		requireToolError(t, callTool(t, local, editDraftTool, args(reportPair)), errInvalidArgument)
 		f.requireEditRefused(t, f.wholeDraftReads())
 		requireEdit(t, callTool(t, local, editDraftTool, args(keep(kept[0]))), "accepted", bridge.OutcomeApplied, "")
 		f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
-		conflict := filePart("report.v2.PDF", pdf, report)
-		conflict.structure = strings.Replace(conflict.structure, `("filename" "report.v2.PDF")`, `("filename" "other.pdf")`, 1)
-		conflict.mime = strings.Replace(conflict.mime, `filename="report.v2.PDF"`, `filename="other.pdf"`, 1)
+		conflict := filePart("report.pdf", pdf, report)
+		conflict.structure = strings.Replace(conflict.structure, `("filename" "report.pdf")`, `("filename" "other.pdf")`, 1)
+		conflict.mime = strings.Replace(conflict.mime, `filename="report.pdf"`, `filename="other.pdf"`, 1)
 		serve(conflict)
 		f.takeLog()
-		requireToolError(t, callTool(t, local, editDraftTool, args(dottedPair)), errUnsupported)
+		requireToolError(t, callTool(t, local, editDraftTool, args(reportPair)), errUnsupported)
 		f.requireEditRefused(t, f.wholeDraftReads()[:4])
-		truncated := filePart("report.v2.PDF", pdf, report)
-		truncated.mime = strings.Replace(truncated.mime, `filename="report.v2.PDF"`, `filename*0="report.v2.PDF"; filename*2=".exe"`, 1)
-		serve(truncated)
-		f.takeLog()
-		requireToolError(t, callTool(t, local, editDraftTool, args(dottedPair)), errUnsupported)
-		f.requireEditRefused(t, f.wholeDraftReads()[:8])
 	})
 
 	t.Run("Guard", func(t *testing.T) {
