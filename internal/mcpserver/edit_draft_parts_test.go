@@ -350,11 +350,13 @@ func TestEditDraftParts(t *testing.T) {
 		}
 
 		// A .pdf or .PNG stored as application/octet-stream is not approved
-		// as application/pdf or image/png, nor a PNG under another case: a
-		// keep is refused after the original's whole read, and an add, or a
-		// pair its declarations do not give whole and alike, after its
-		// BODYSTRUCTURE or MIME header.
+		// as application/pdf or image/png, nor a PDF or PNG under another
+		// spelling: a keep is refused after the original's whole read, and an
+		// add, or a pair its declarations do not give whole and alike, after
+		// its BODYSTRUCTURE or MIME header.
 		for _, choice := range []map[string]any{
+			typed(keep(kept[0]), "re.port.pdf", pdf),
+			typed(keep(kept[0]), "report.PDF", pdf),
 			typed(keep(kept[3]), "stored.pdf", pdf),
 			typed(keep(kept[5]), "plot.png", png),
 			typed(keep(kept[6]), "plot.PNG", png),
@@ -372,9 +374,9 @@ func TestEditDraftParts(t *testing.T) {
 		}
 
 		// Incomplete pairs, a dotted typed add, a kept name with a path
-		// separator or an unknown suffix, mismatched typed names, a
-		// contentType inside add, and names alike in any case, generated ones
-		// included, are refused before any Bridge command.
+		// separator or an unknown suffix, an empty type, mismatched typed
+		// names, a contentType inside add, and names alike in any case,
+		// generated ones included, are refused before any Bridge command.
 		for _, files := range [][]any{
 			{map[string]any{"keep": kept[0], "contentType": pdf}},
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0]}, "filename": "chart.png"}},
@@ -383,6 +385,8 @@ func TestEditDraftParts(t *testing.T) {
 			{typed(add(f.id, added[0]), "chart.v2.png", png)},
 			{typed(keep(kept[5]), "dir/plot.PNG", png)},
 			{typed(keep(kept[0]), "report.pdf", png)},
+			{typed(keep(kept[0]), "report.PDF", "")},
+			{typed(keep(kept[0]), "report.v2.exe", pdf)},
 			{typed(keep(kept[0]), "report.v2.exe", "")},
 			{typed(keep(kept[0]), ".pdf", pdf)},
 			{typed(keep(kept[1]), "data.bin", octet)},
@@ -397,14 +401,16 @@ func TestEditDraftParts(t *testing.T) {
 		}
 
 		// Beside keep, every approved type allows internal dots and any suffix
-		// case.
-		want = []sentFile{{"report.v2.PDF", pdf, report}, {"photo.v2.JPG", "image/jpeg", chart}, {"scan.JpEg", "image/jpeg", payload}, {"memo.TXT", "text/plain", notes}}
+		// case, here chosen in the reverse of their stored order.
+		want = []sentFile{{"report.v2.PDF", pdf, report}, {"photo.v2.JPG", "image/jpeg", chart}, {"scan.JpEg", "image/jpeg", payload}, {"memo.TXT", "text/plain", notes}, {"plot.v2.PNG", png, dotted}}
 		var parts []draftPart
 		var pairs []any
 		for index, file := range want {
 			parts = append(parts, filePart(file.filename, file.contentType, file.content))
 			pairs = append(pairs, typed(keep(kept[index]), file.filename, file.contentType))
 		}
+		slices.Reverse(want)
+		slices.Reverse(pairs)
 		serve(parts...)
 		f.takeLog()
 		requireEdit(t, callTool(t, local, editDraftTool, args(pairs...)), "accepted", bridge.OutcomeApplied, "")
