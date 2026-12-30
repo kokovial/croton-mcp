@@ -438,6 +438,13 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					access, valid := authorize(dispatch.token)
 					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
+				if name == createDraftTool {
+					// A saved draft's ID goes only to a bearer that may also
+					// read it, rechecked at each use.
+					ctx = context.WithValue(ctx, callerToolsKey{}, func() func(string) bool {
+						return allowedTo(authorize(dispatch.token))
+					})
+				}
 			} else if !allowed(name) {
 				// Any other name here may be the client's own text.
 				if name == previewForwardTool {

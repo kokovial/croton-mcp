@@ -2024,6 +2024,7 @@ unknown tool error and HTTP returns `access_denied`.
 | `partMetadata` (optional) | one to ten `{partId, filename, contentType}` objects for distinct selected parts, each exactly the name and type `list_attachments` listed for that part; only with `messageId` and `partIds` |
 | `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed, or that `croton-mcp upload` on the owner's paired Mac or `croton-mcp upload-local` on the Linux host printed; never with `messageId`, `partIds` or `partMetadata` |
 | `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
+| `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome alone |
 
 `subject` and `text` must be present, but either may be the empty string.
 Malformed arguments return `invalid_argument` and an oversize `subject` or
@@ -2033,6 +2034,7 @@ array, a comma-separated string, a malformed or repeated member, a `from`
 that is not one bare mailbox address, such as an empty string, a display
 name or a list, a scalar or null `cc`, a malformed `cc` member, a nonempty
 `cc` without `to`, an address repeated within `cc` or across `to` and `cc`,
+a `returnId` that is not a boolean, such as null or a string,
 and any other field such as `bcc`, `mailbox` or `To`. More than ten `to`
 addresses, ten `cc` addresses, or more than ten addresses in all return
 `bounds_exceeded`. Field names are case-sensitive. There is no BCC, HTML, inline media or folder input, no
@@ -2224,7 +2226,7 @@ returns `access_denied`, and Bridge receives no complete message.
 
 The result's `outcome` is `accepted`, `not_saved` or `unknown`. `accepted`
 is Bridge's acknowledgment only. It does not mean the draft has synced to
-Proton, and the result carries no message ID, even when Bridge reports one.
+Proton.
 `not_saved` means the `APPEND` ended before Croton began writing the
 message's final byte, for example because Bridge refused it before
 accepting the message, so nothing was stored. `unknown` means Croton began
@@ -2240,6 +2242,32 @@ is omitted or zero, otherwise `imap.commandTimeoutMs`. Over HTTP the whole
 call shares that allowance from request start, and the response may still
 arrive up to two seconds after it. An earlier deadline of the caller still
 ends the call first, and a confirmation that misses either is `unknown`.
+
+With `returnId` true, an `accepted` result also carries `messageId`, the
+opaque [message ID](#message-identity) of the draft just saved, when Bridge's
+own reply to the `APPEND` reports its UIDVALIDITY and UID:
+
+```json
+{"outcome":"accepted","messageId":"opaque"}
+```
+
+Pass it to [`get_message`](#get_message) to reopen exactly that draft, even
+among others with the same subject, and compare the saved content before
+asking for separate approval to send. Croton never searches for the ID or
+guesses it. When Bridge reports none, or a zero UID or UIDVALIDITY, the
+result is `accepted` alone, and `not_saved` and `unknown` never carry an ID;
+a missing ID is not a failure and never a reason to save again. Without
+`returnId`, the result carries no message ID, even when Bridge reports one.
+
+The ID does not show that the draft has synced to Proton, and it can go
+stale after a sync or a restart; then search Drafts afresh.
+
+Over HTTP, `returnId` true needs `mail.read` beside the grant that saves the
+draft. A client without it gets `access_denied`, logged as `error`, after
+argument validation and before Croton takes an upload or sends any Bridge
+command, so the same call still works without `returnId`. Croton
+checks both grants again before returning the ID. If either is gone by then,
+the draft stays saved and the result is `accepted` alone.
 
 #### Uploaded PNGs
 

@@ -14,7 +14,13 @@ import (
 // definitely stored nothing.
 const DraftNotSaved = "not_saved"
 
-// AppendDraft saves one frozen message to the one selectable mailbox that a
+// AppendDraft is SaveDraft without the message ID.
+func (adapter *Adapter) AppendDraft(ctx context.Context, login, sender, message string, closed <-chan struct{}) (string, error) {
+	outcome, _, err := adapter.SaveDraft(ctx, login, sender, message, closed)
+	return outcome, err
+}
+
+// SaveDraft saves one frozen message to the one selectable mailbox that a
 // fresh LIST on the writing session marks \Drafts, under the rules of
 // resolveAttributeDestination. login and closed are the Bridge login and
 // session lifetime that Sender returned when the message was composed; a
@@ -23,24 +29,25 @@ const DraftNotSaved = "not_saved"
 // LIST, as is a sender other than login or an address DraftSender approves
 // for it. sender is the message's From; Croton does not parse it here. It
 // issues one APPEND with only the \Draft flag and never submits, replays or
-// cleans up. "accepted" is Bridge's tagged OK only: it carries no message ID
-// and does not promise that the draft has synced. Once the final write has
+// cleans up. "accepted" is Bridge's tagged OK only and does not promise that
+// the draft has synced. The message ID beside it comes only from that OK's
+// APPENDUID and is empty without a usable one. Once the final write has
 // begun, any other ending is OutcomeUnknown and drops the session: Bridge can
 // store the draft and still answer NO, for example when a later fetch fails.
-func (adapter *Adapter) AppendDraft(ctx context.Context, login, sender, message string, closed <-chan struct{}) (string, error) {
+func (adapter *Adapter) SaveDraft(ctx context.Context, login, sender, message string, closed <-chan struct{}) (string, string, error) {
 	if closed == nil || !ValidForwardMailbox(login) || !adapter.sendsAs(login, sender) || message == "" ||
 		len(message) > MaxDraftMIMEBytes || !strings.HasSuffix(message, "\r\n") {
-		return "", errorCode(CodeInvalidRequest)
+		return "", "", errorCode(CodeInvalidRequest)
 	}
 
 	worker, release, err := adapter.lease(ctx, "append_draft", true, closed)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer release()
 
 	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
-		return "", errorCode(CodeAuthentication)
+		return "", "", errorCode(CodeAuthentication)
 	}
 	session := worker.session
 
@@ -52,14 +59,20 @@ func (adapter *Adapter) AppendDraft(ctx context.Context, login, sender, message 
 		if adapter.invalidatesSession(err) {
 			adapter.invalidate(session)
 		}
-		return "", err
+		return "", "", err
 	}
 	target, ok := resolveAttributeDestination(listing, `\Drafts`)
 	if !ok {
-		return "", errorCode(CodeUnsupported)
+		return "", "", errorCode(CodeUnsupported)
 	}
 
-	return adapter.appendDraft(ctx, session, closed, target, message)
+	outcome, receipt, err := adapter.appendDraft(ctx, session, closed, target, message)
+	if err != nil || outcome != "accepted" {
+		return outcome, "", err
+	}
+	// The draft is saved whether or not its receipt makes an ID.
+	identifier, _ := adapter.encodeMessageID(messageIDPayload{Mailbox: target, UIDValidity: receipt.UIDValidity, UID: receipt.UID, Account: worker.account})
+	return outcome, identifier, nil
 }
 
 // DraftTimeout is the allowance for one draft APPEND or SMTP submission,
@@ -69,9 +82,9 @@ func (adapter *Adapter) DraftTimeout() time.Duration {
 }
 
 // appendDraft issues the one APPEND of message to target on session for
-// AppendDraft and EditDraft, within DraftTimeout and any earlier deadline of
-// ctx.
-func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, closed <-chan struct{}, target, message string) (string, error) {
+// SaveDraft and EditDraft, within DraftTimeout and any earlier deadline of
+// ctx, and returns the receipt of an accepted one.
+func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, closed <-chan struct{}, target, message string) (string, draftReceipt, error) {
 	appendContext, cancel := context.WithTimeout(ctx, adapter.DraftTimeout())
 	defer cancel()
 	// A remote call starts the APPEND only while its bearer is authorized and
@@ -79,25 +92,25 @@ func (adapter *Adapter) appendDraft(ctx context.Context, session bridgeSession, 
 	// the owner's authority, so check the session again inside it.
 	live := true
 	if !DispatchWrite(appendContext, func() { live = sessionOpen(closed) }) {
-		return "", errorCode(CodeAccessDenied)
+		return "", draftReceipt{}, errorCode(CodeAccessDenied)
 	}
 	if !live {
-		return "", errorCode(CodeAuthentication)
+		return "", draftReceipt{}, errorCode(CodeAuthentication)
 	}
-	final, err := session.AppendDraft(appendContext, target, message, closed)
+	receipt, final, err := session.AppendDraft(appendContext, target, message, closed)
 	if err == nil {
-		return "accepted", nil
+		return "accepted", receipt, nil
 	}
 
 	// Never reuse a session with an APPEND that failed or may be in flight.
 	adapter.invalidate(session)
 	switch {
 	case CodeOf(err) == CodeAccessDenied, CodeOf(err) == CodeAuthentication:
-		return "", err
+		return "", draftReceipt{}, err
 	case !final:
-		return DraftNotSaved, nil
+		return DraftNotSaved, draftReceipt{}, nil
 	default:
-		return OutcomeUnknown, nil
+		return OutcomeUnknown, draftReceipt{}, nil
 	}
 }
 
@@ -508,7 +521,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 		return DraftEdit{}, &Error{Code: CodeBoundsExceeded, EncodedBytes: len(message)}
 	}
 
-	outcome, err := adapter.appendDraft(ctx, session, closed, drafts, message)
+	outcome, _, err := adapter.appendDraft(ctx, session, closed, drafts, message)
 	if err != nil {
 		return DraftEdit{}, err
 	}

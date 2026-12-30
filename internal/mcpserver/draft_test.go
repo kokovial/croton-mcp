@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // draftListing advertises the Drafts role under a localized name beside a
@@ -135,7 +136,30 @@ func (f *forwardFixture) requireNoBridge(t *testing.T, label string) {
 	}
 }
 
+func receiptArgs(subject, text string) map[string]any {
+	args := draftArgs(subject, text)
+	args["returnId"] = true
+	return args
+}
+
+// requireReceipt requires exactly an accepted outcome and a message ID, and
+// returns the ID.
+func requireReceipt(t *testing.T, result *mcp.CallToolResult) string {
+	t.Helper()
+	var receipt struct {
+		MessageID string `json:"messageId"`
+	}
+	text := resultText(t, result)
+	if err := json.Unmarshal([]byte(text), &receipt); err != nil || result.IsError || receipt.MessageID == "" ||
+		text != `{"outcome":"accepted","messageId":"`+receipt.MessageID+`"}` {
+		t.Fatalf("result = %s, want accepted with a message ID", text)
+	}
+	return receipt.MessageID
+}
+
 func TestCreateDraft(t *testing.T) {
+	organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
+
 	t.Run("Access", func(t *testing.T) {
 		f := draftFixture(t)
 		p := newSMTPPeer(t, "", "")
@@ -143,7 +167,6 @@ func TestCreateDraft(t *testing.T) {
 
 		// Under mail.organize, a direct stdio call saves one draft whether
 		// SMTP settings are absent, valid, or enabled for forwarding.
-		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		enabled := p.config
 		enabled.Enabled = true
 		for _, cfg := range []bridge.ForwardConfig{{}, p.config, enabled} {
@@ -452,6 +475,165 @@ func TestCreateDraft(t *testing.T) {
 		if msg, err := mail.ReadMessage(strings.NewReader(literal)); err != nil || msg.Header.Get("From") != "other@bridge.test" {
 			t.Fatal("draft From differs from the authenticated login")
 		}
+	})
+
+	// Two saves alike but for their text each reopen by their own ID, with
+	// no search, from the mailbox that holds \Drafts under a localized name.
+	t.Run("Reopen", func(t *testing.T) {
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX"},
+			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
+			{Name: "Drafts"},
+		}}})
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = server.Close() })
+		// A draft's From needs a login that is a mailbox.
+		config := integrationConfig(t, server, bridge.BoundsPatch{})
+		config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
+		adapter, err := bridge.NewAdapter(config)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		session := connectTestClient(t, Options{Mail: adapter, Forward: NewForwardPreviews(adapter), Writes: true, WriteGroups: &organize})
+
+		texts := []string{"First version", "Second version"}
+		var ids []string
+		for _, text := range texts {
+			ids = append(ids, requireReceipt(t, callTool(t, session, createDraftTool, receiptArgs("Same subject", text))))
+		}
+		if len(server.Appended()) != 2 {
+			t.Fatalf("APPEND count = %d, want 2", len(server.Appended()))
+		}
+		saved := len(server.Commands())
+		for index, id := range ids {
+			var message getMessageResult
+			decodeResult(t, callTool(t, session, "get_message", map[string]any{"messageId": id}), &message)
+			if message.Mailbox != "Entwürfe" || message.UIDValidity != 9100 || message.UID != uint32(index+1) ||
+				message.Headers.Subject != "Same subject" || strings.TrimSpace(message.Text) != texts[index] {
+				t.Fatalf("reopened draft %d = %s UID %d, body %q", index, message.Mailbox, message.UID, message.Text)
+			}
+		}
+		for _, command := range server.Commands()[:saved] {
+			if strings.Contains(command.Raw, "SEARCH") || strings.Contains(command.Raw, "FETCH") {
+				t.Fatalf("create_draft read the mailbox: %s", command.Raw)
+			}
+		}
+
+		// An ID issued after Bridge reopened as another login is that login's.
+		f := draftFixture(t)
+		_, closed, err := f.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+		f.login(t, "other@bridge.test")
+		f.locked(func() {
+			f.appendReply = "OK [APPENDUID 42 1] done"
+			f.conn.Close()
+		})
+		waitFor(t, closed, "the Bridge client closing its session")
+		session = connectTestClient(t, Options{Mail: f.store.adapter, Forward: f.store, Writes: true, WriteGroups: &organize})
+		id := requireReceipt(t, callTool(t, session, createDraftTool, receiptArgs("Hello", "Text")))
+		var message getMessageResult
+		decodeResult(t, callTool(t, session, "get_message", map[string]any{"messageId": id}), &message)
+		if message.Mailbox != "Entwürfe" || message.UIDValidity != 42 || message.UID != 1 {
+			t.Fatalf("reopened draft = %s UID %d", message.Mailbox, message.UID)
+		}
+	})
+
+	// Only a usable APPENDUID on a tagged OK gives an ID. Anything else keeps
+	// its outcome, with one APPEND.
+	t.Run("ReceiptFallback", func(t *testing.T) {
+		f := draftFixture(t)
+		session := connectTestClient(t, Options{Mail: f.store.adapter, Forward: f.store, Writes: true, WriteGroups: &organize})
+		for _, tc := range []struct{ reply, want string }{
+			{"OK done", "accepted"},
+			{"OK [APPENDUID 42 0] done", "accepted"},
+			{"OK [APPENDUID 0 9] done", "accepted"},
+			{"early", bridge.DraftNotSaved},
+			{"NO", bridge.OutcomeUnknown},
+			{"drop", bridge.OutcomeUnknown},
+			{"OK [APPENDUID 42 nine] done", bridge.OutcomeUnknown},
+		} {
+			f.locked(func() { f.appendReply = tc.reply })
+			requireRemoteOutcome(t, callTool(t, session, createDraftTool, receiptArgs("Hello", "Text")), tc.want)
+			if tc.reply == "early" {
+				f.requireIncompleteAppend(t)
+			} else {
+				f.requireOneAppend(t)
+			}
+		}
+	})
+
+	// Over HTTP the ID needs mail.read, before an upload is taken and again
+	// before the ID is returned.
+	t.Run("ReceiptAccess", func(t *testing.T) {
+		f := draftFixture(t)
+		uploads := NewDraftUploads(f.store.adapter, []string{owneroauth.UploadLocalHost})
+		var narrowed atomic.Value
+		narrowed.Store("")
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if left := narrowed.Load().(string); left != "" {
+				token = left
+			}
+			return authorizeGroupToken(token)
+		}
+		var audit auditLog
+		server := httpEndpoint(t, f.store.adapter, owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true}, nil, "", uploads, audit.Auditor(), access, 10*time.Second)
+		drafter := seenClient(t, server, "drafter.test", "2026-07-28")
+		reader := seenClient(t, server, "draft.test", "2026-07-28")
+
+		if !uploads.Reserve() {
+			t.Fatal("the upload slot is taken")
+		}
+		upload, ok := uploads.Keep(t.Context(), []string{"report.pdf"}, [][]byte{[]byte("synthetic report")}, nil)
+		if !ok {
+			t.Fatal("the upload was not kept")
+		}
+		f.takeLog()
+		args := receiptArgs("Hello", "Text")
+		args["uploadId"] = upload.ID
+		requireToolError(t, callTool(t, drafter, createDraftTool, args), errAccessDenied)
+		requireToolError(t, callTool(t, drafter, createDraftTool, receiptArgs("Hello", "Text")), errAccessDenied)
+		f.requireNoBridge(t, "returnId without mail.read")
+		delete(args, "returnId")
+		requireRemoteOutcome(t, callTool(t, drafter, createDraftTool, args), "accepted")
+		if literal, _ := f.requireOneAppend(t); !strings.Contains(literal, "report.pdf") {
+			t.Fatal("the refused call spent the upload")
+		}
+
+		id := requireReceipt(t, callTool(t, reader, createDraftTool, receiptArgs("Hello", "Text")))
+		f.requireOneAppend(t)
+
+		// Losing either grant once Bridge has the draft withholds only the ID.
+		for _, left := range []string{"drafter.test", "reader.test"} {
+			narrowed.Store("")
+			f.locked(func() { f.afterAppend = func() { narrowed.Store(left) } })
+			requireRemoteOutcome(t, callTool(t, reader, createDraftTool, receiptArgs("Hello", "Text")), "accepted")
+			f.requireOneAppend(t)
+		}
+		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), upload.ID) {
+			t.Fatal("audit carried an identifier")
+		}
+	})
+
+	// Absent and false keep the outcome alone though Bridge reports a UID.
+	t.Run("ReceiptInput", func(t *testing.T) {
+		f := draftFixture(t)
+		session := connectTestClient(t, Options{Mail: f.store.adapter, Forward: f.store, Writes: true, WriteGroups: &organize})
+		args := draftArgs("Hello", "Text")
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
+		f.requireOneAppend(t)
+		args["returnId"] = false
+		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
+		f.requireOneAppend(t)
+		for _, value := range []any{nil, "true"} {
+			args["returnId"] = value
+			requireToolError(t, callTool(t, session, createDraftTool, args), errInvalidArgument)
+		}
+		f.requireNoBridge(t, "a returnId that is not a boolean")
+
+		// true stands beside a file selection too.
+		f.setParts([]byte("synthetic report"))
+		args = partsDraftArgs(f.id, f.partIDs(t)...)
+		args["returnId"] = true
+		requireReceipt(t, callTool(t, session, createDraftTool, args))
 	})
 }
 

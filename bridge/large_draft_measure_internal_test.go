@@ -165,7 +165,7 @@ func measureLargeDraft(ctx context.Context, b *testing.B, server *testkit.Server
 	var start, appended, end runtime.MemStats
 	runtime.ReadMemStats(&start)
 	began := time.Now()
-	final, err := session.AppendDraft(ctx, largeDraftMailbox, draft.message, make(chan struct{}))
+	_, final, err := session.AppendDraft(ctx, largeDraftMailbox, draft.message, make(chan struct{}))
 	appendTime := time.Since(began)
 	if err != nil {
 		return largeDraftSample{}, fmt.Errorf("%w (final write began: %t): %w", errDraftNotAccepted, final, err)
