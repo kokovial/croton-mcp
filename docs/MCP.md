@@ -3030,6 +3030,8 @@ body fetch. Returns `mailbox`, `candidates` (same shape and order as
 `search_mail` results, without `hasAttachments`), `totalMessages`,
 `unseenCount` and `truncated`. The
 two counters are mailbox STATUS values, not the number of matches examined.
+`truncated` means the limit was reached or older mail was not examined, not
+that more matches exist.
 
 ### `server_status`
 
