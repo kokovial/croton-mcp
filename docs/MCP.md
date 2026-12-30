@@ -2980,8 +2980,12 @@ the target's own `Message-ID`, `In-Reply-To` and `References`, nearest parent
 first, at most eight plain msg-ids of up to 256 bytes each. Croton searches
 the target mailbox, then the one selectable mailbox a fresh `LIST` marks
 `\Sent`, whatever its name, even `Starred` or `All Mail`, each once: one `UID SEARCH` per descending
-window of 100 UIDs, at most eight windows, for messages whose `Message-ID`,
-`In-Reply-To` or `References` header contains a seed. IMAP matches
+window, at most eight windows, for messages whose `Message-ID`,
+`In-Reply-To` or `References` header contains a seed. Each window stops at
+UID 1 and is at most as wide as keeps 1024 bytes of its 4096-byte reply cap
+free even when every UID in it matches: up to 765 UIDs when its highest UID
+has three digits, 612 at four, 278 at ten. UIDs older than the eighth window
+are not searched. IMAP matches
 substrings regardless of case, so each candidate's header is then read and
 kept only when one of its exact ID tokens is a seed. IDs a candidate adds are
 not searched for. Sender-controlled headers only claim a link: they establish
@@ -3049,6 +3053,8 @@ body fetch. Returns `mailbox`, `candidates` (same shape and order as
 `search_mail` results, without `hasAttachments`), `totalMessages`,
 `unseenCount` and `truncated`. The
 two counters are mailbox STATUS values, not the number of matches examined.
+`truncated` means the limit was reached or older mail was not examined, not
+that more matches exist.
 
 ### `server_status`
 

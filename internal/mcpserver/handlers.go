@@ -1186,6 +1186,7 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 		Since:         now.Add(-time.Duration(sinceHours) * time.Hour),
 		Before:        upperDate,
 		Unread:        unreadOnly,
+		Limit:         limit,
 		NarrowWindows: true,
 	})
 	if err != nil {
