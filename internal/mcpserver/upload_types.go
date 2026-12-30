@@ -107,14 +107,23 @@ func scanSize(data []byte) int {
 	size := 0
 	for {
 		next := bytes.IndexByte(data[size:], 0xFF)
-		if next < 0 || size+next+1 == len(data) {
+		if next < 0 {
 			return len(data)
 		}
 		size += next
-		if after := data[size+1]; after != 0 && (after < 0xD0 || after > 0xD7) {
+		// Fill bytes may come before a restart marker, but not a stuffed zero.
+		code := size + 1
+		for code < len(data) && data[code] == 0xFF {
+			code++
+		}
+		if code == len(data) {
+			return len(data)
+		}
+		stuffed := data[code] == 0 && code == size+1
+		if !stuffed && (data[code] < 0xD0 || data[code] > 0xD7) {
 			return size
 		}
-		size += 2
+		size = code + 1
 	}
 }
 

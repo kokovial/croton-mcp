@@ -1052,7 +1052,8 @@ func TestUploadTypes(t *testing.T) {
 			{"jpeg.png", photo}, {"jpeg.heic", photo}, {"jpeg.jpg.bin", photo}, {"jpeg", photo},
 			{"heic.jpg", direct}, {"heic.heif", direct}, {"pdf.jpeg", report}, {"pdf.txt", report}, {"png.jpg", pngBytes(t, 3, 2)}, {"text.pdf", []byte("synthetic notes\n")},
 			// JPEG: no EOI, scan, frame or SOI at byte zero, an unsupported or
-			// empty frame, and segments that are too long or too short.
+			// empty frame, segments that are too long or too short, and a fill
+			// byte before a stuffed one, which is no marker.
 			{"eoi.jpg", photo[:len(photo)-2]}, {"cut.jpg", photo[:len(photo)-1]}, {"soi.jpg", photo[:2]}, {"late.jpg", append([]byte{0}, photo...)},
 			{"unscanned.jpg", slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), []byte{0xFF, 0xD9})},
 			{"frameless.jpg", slices.Concat(photo[:2], jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), []byte{0x5A, 0xFF, 0xD9})},
@@ -1064,6 +1065,7 @@ func TestUploadTypes(t *testing.T) {
 			{"components.jpg", edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x02\x02")},
 			{"long.jpg", edit(scan, frame, "\xFF\xC2\xFF\xFF\x08\x00\x03\x00\x02\x01")},
 			{"short.jpg", edit(scan, frame, "\xFF\xC2\x00\x01\x08\x00\x03\x00\x02\x01")},
+			{"filled-stuffing.jpg", scannedJPEG(0xC2, []byte{0xFF, 0xFF, 0x00, 0x5A})},
 			{"two-frames.jpg", edit(scan, frame, string(jpegSegment(0xC2, 8, 0, 3, 0, 2, 1, 1, 0x11, 0))+frame)},
 			// PDF: no end, more after it, and no version at byte zero.
 			{"cut.pdf", bytes.TrimSuffix(report, []byte("%%EOF\r\n"))}, {"trailing.pdf", append(slices.Clone(report), 'x')},
@@ -1095,7 +1097,8 @@ func TestUploadTypes(t *testing.T) {
 			requireRecognized(t, []sentFile{{file.name, "application/octet-stream", file.content}})
 		}
 		// The unedited layouts are recognized, so only each edit excludes one.
-		requireRecognized(t, []sentFile{{"a.jpg", "image/jpeg", scan}, {"a.pdf", "application/pdf", report}, {"a.heic", "image/heic", grid},
+		// Fill bytes may come before a restart marker as before any other.
+		requireRecognized(t, []sentFile{{"a.jpg", "image/jpeg", scan}, {"b.jpg", "image/jpeg", scannedJPEG(0xC2, []byte{0x5A, 0xFF, 0xFF, 0xD1, 0x5A, 0xFF, 0xFF, 0xFF, 0xD2, 0x5A})}, {"a.pdf", "application/pdf", report}, {"a.heic", "image/heic", grid},
 			{"b.heic", "image/heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2))}})
 	})
 
