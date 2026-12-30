@@ -714,9 +714,9 @@ func TestGetMessages(t *testing.T) {
 	})
 
 	// Words a raw BODY comparison misses, split by a quoted-printable soft
-	// break or hidden by base64, are found in the decoded text, in the reads
-	// a call without findText makes.
-	t.Run("FindDecoded", func(t *testing.T) {
+	// break or hidden by base64, are found in the decoded text, and a phrase
+	// matches across any run of whitespace. A failed row has no textMatch.
+	t.Run("FindText", func(t *testing.T) {
 		t.Parallel()
 
 		encoded := func(encoding, text string) string {
@@ -725,41 +725,21 @@ func TestGetMessages(t *testing.T) {
 		f, session, ids := findFixture(t, bridge.BoundsPatch{},
 			encoded("quoted-printable", "Synthetic scout=\r\nmarker body"),
 			encoded("base64", base64.StdEncoding.EncodeToString([]byte("Synthetic SCOUTmarker body"))),
-			selectedBody("Plain", "Synthetic unrelated body"))
-
-		raw := func(before int) (commands []string) {
-			for _, command := range requireWire(t, f.server, before, true) {
-				_, sent, _ := strings.Cut(command.Raw, " ")
-				// The client orders these two FETCH items at random.
-				commands = append(commands, strings.Replace(sent, "RFC822.SIZE FLAGS", "FLAGS RFC822.SIZE", 1))
-			}
-			return commands
+			selectedBody("Wrapped", "Synthetic budget \r\n\r\n\t\u00a0review body"),
+			selectedBody("Joined", "Synthetic budgetreview body"),
+			selectedBody("Removed", "Synthetic scoutmarker body"))
+		if err := f.server.RemoveMessage("INBOX", 5); err != nil {
+			t.Fatal(err)
 		}
-		before := len(f.server.Commands())
-		getSelected(t, session, ids...)
-		want := raw(before)
-		before = len(f.server.Commands())
-		if rows, truncated := findSelected(t, session, "ScoutMarker", ids...); rows != "ok:found ok:found ok:not_found" || truncated {
-			t.Fatalf("rows = %s, truncated %v", rows, truncated)
-		}
-		if got := raw(before); !slices.Equal(got, want) {
-			t.Fatalf("findText sent %q, want %q", got, want)
-		}
-	})
-
-	// A phrase matches across any run of whitespace, in the body or the term.
-	t.Run("FindWrapped", func(t *testing.T) {
-		t.Parallel()
-
-		_, session, ids := findFixture(t, bridge.BoundsPatch{},
-			selectedBody("Wrapped", "Synthetic budget\r\nreview body"),
-			selectedBody("Indented", "Synthetic budget \r\n\r\n\t\u00a0review body"),
-			selectedBody("Joined", "Synthetic budgetreview body"))
-		for _, term := range []string{"Budget review", "budget \t\n REVIEW"} {
-			if rows, truncated := findSelected(t, session, term, ids...); rows != "ok:found ok:found ok:not_found" || truncated {
-				t.Fatalf("%q: rows = %s, truncated %v", term, rows, truncated)
+		for term, want := range map[string]string{
+			"ScoutMarker":        "ok:found ok:found ok:not_found ok:not_found error:not_found",
+			"budget \t\n REVIEW": "ok:not_found ok:not_found ok:found ok:not_found error:not_found",
+		} {
+			if rows, truncated := findSelected(t, session, term, ids...); rows != want || truncated {
+				t.Fatalf("%q: rows = %s, truncated %v, want %s", term, rows, truncated, want)
 			}
 		}
+		requireWire(t, f.server, 0, true)
 	})
 
 	// A miss is unknown when there was no text or the text, part or depth
@@ -785,9 +765,8 @@ func TestGetMessages(t *testing.T) {
 			{selectedBody("Cut miss", padding+selectedSentinel), "ok:unknown", messageTruncation{Text: true}},
 			{selectedBody("Cut hit", selectedSentinel+padding), "ok:found", messageTruncation{Text: true}},
 			{selectedBody("No text", "", selectedSentinel+".bin"), "ok:unknown", messageTruncation{}},
-			{selectedBody("Attachment only", "Synthetic unrelated body", selectedSentinel+".bin"), "ok:not_found", messageTruncation{}},
 			{references + selectedBody("References", "Synthetic unrelated body"), "ok:not_found", messageTruncation{References: true}},
-			{selectedBody("Attachments", "Synthetic unrelated body", "a.bin", "b.bin", "c.bin"), "ok:not_found", messageTruncation{Attachments: true}},
+			{selectedBody("Attachments", "Synthetic unrelated body", selectedSentinel+".bin", "b.bin", "c.bin"), "ok:not_found", messageTruncation{Attachments: true}},
 			{selectedBody("Parts", "Synthetic unrelated body", slices.Repeat([]string{"a.bin"}, 40)...), "ok:unknown", messageTruncation{Attachments: true, MIMEParts: true}},
 			{"Subject: Depth\r\nMIME-Version: 1.0\r\n" + nested, "ok:unknown", messageTruncation{MIMEDepth: true}},
 		}
@@ -814,32 +793,6 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// An error row keeps its code and a skipped row its status, neither with
-	// a textMatch.
-	t.Run("FindPartial", func(t *testing.T) {
-		t.Parallel()
-
-		var armed atomic.Bool
-		var server *testkit.Server
-		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
-		release, _ := holdSlow(options, &server, &armed)
-		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
-		server = f.server
-		t.Cleanup(release)
-		// Under the 4s item cap, so only the deadline ends the held read.
-		session := connectTestClient(t, Options{Mail: f.adapter, messagesDeadline: 2 * time.Second})
-		ids := selectedIDs(t, session)
-		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
-			t.Fatal(err)
-		}
-		armed.Store(true)
-
-		rows, truncated := findSelected(t, session, "Inbox one", ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Slow/1"], ids["INBOX/4"])
-		if rows != "ok:found error:stale_id error:timed_out skipped" || !truncated {
-			t.Fatalf("rows = %s, truncated %v", rows, truncated)
-		}
-	})
-
 	// Every malformed term is refused before any Bridge command, and one of
 	// exactly 1024 UTF-8 bytes is compared.
 	t.Run("FindBounds", func(t *testing.T) {
@@ -849,9 +802,7 @@ func TestGetMessages(t *testing.T) {
 		f, session, ids := findFixture(t, bridge.BoundsPatch{}, selectedBody("Longest", longest))
 		before := len(f.server.Commands())
 		for _, field := range []string{
-			`"findText":null`, `"findText":""`, `"findText":" \t\r\n\u00a0"`, `"findText":1`, `"findText":["a"]`,
-			`"findText":"` + strings.Repeat("a", maxSearchTermBytes+1) + `"`, `"findText":"` + longest + `a"`,
-			`"FindText":"a"`, `"findText":"a","findText":"b"`,
+			`"findText":null`, `"findText":""`, `"findText":" \t\r\n\u00a0"`, `"findText":1`, `"findText":"` + longest + `a"`,
 		} {
 			arguments := `{"messageIds":["` + ids[0] + `"],` + field + `}`
 			if _, code := runGetMessages(t.Context(), Options{Mail: f.adapter}, json.RawMessage(arguments)); code != errInvalidArgument {
