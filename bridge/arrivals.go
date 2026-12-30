@@ -36,10 +36,12 @@ type InboxArrivalsPage struct {
 // windows of [cursor, UIDNEXT), each followed by metadata FETCHes of the
 // lowest UIDs that fit limit, itself capped by Bounds.MaxSearchResults. A
 // window spans searchWindowWidth UIDs, or searchWidth's when the one before it
-// on the page was empty. No SEARCH is sent when UIDNEXT has not moved or INBOX
-// is empty. A cursor this adapter did not issue, or one issued under another
-// login or generation, is refused as stale; a UIDNEXT below the cursor fails
-// as a protocol error, never as a new baseline.
+// on the page was empty. Once a page has a message, a match in a later stretch
+// of maxSearchWindows*searchWindowWidth UIDs, counted from the cursor, ends it
+// at the start of that stretch. No SEARCH is sent when UIDNEXT has not moved
+// or INBOX is empty. A cursor this adapter did not issue, or one issued under
+// another login or generation, is refused as stale; a UIDNEXT below the cursor
+// fails as a protocol error, never as a new baseline.
 func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit int) (InboxArrivalsPage, error) {
 	if limit < 1 || limit > hardMaxSearchResults || adapter.config.Bounds.MaxOutputBytes < 2 {
 		return InboxArrivalsPage{}, errorCode(CodeBoundsExceeded)
@@ -83,6 +85,7 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 		messages := make([]MessageMetadata, 0)
 		resume := make([]string, 0)
 		bytesLeft := adapter.config.Bounds.MaxOutputBytes - 2 // JSON array brackets.
+		const stretch = maxSearchWindows * searchWindowWidth
 		first, width, full := next, searchWindowWidth, false
 		for windows := 0; next < snapshot.UIDNext && windows < maxSearchWindows && len(messages) < budget && !full; windows++ {
 			end := min(uint64(next)+uint64(width)-1, uint64(snapshot.UIDNext)-1)
@@ -107,9 +110,15 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 			}
 
 			// Each FETCH stays within one searchWindowWidth span counted from
-			// the page's first UID, however wide the window, so a message that
-			// fails its FETCH cannot cost the page an earlier span.
+			// the page's first UID, and the page within the stretch of
+			// maxSearchWindows spans that holds its first message, so widening
+			// adds no FETCH whose failure could cost the page its messages. A
+			// page cut here resumes where that match's stretch starts.
 			for len(selected) > 0 && !full {
+				if len(messages) > 0 && (selected[0]-first)/stretch != (messages[0].uid-first)/stretch {
+					next, full = first+(selected[0]-first)/stretch*stretch, true
+					break
+				}
 				count := 1
 				for count < len(selected) && (selected[count]-first)/searchWindowWidth == (selected[0]-first)/searchWindowWidth {
 					count++
@@ -118,13 +127,6 @@ func (adapter *Adapter) InboxArrivals(ctx context.Context, cursor string, limit 
 				selected = selected[count:]
 
 				metadata, err := session.UIDFetchMetadata(operationContext, arrivalsMailbox, batch, adapter.config.Bounds.MaxHeaderBytes)
-				if code := CodeOf(err); len(messages) > 0 && (code == CodeBoundsExceeded || code == CodeIMAPProtocol || code == CodeIMAPCommand) {
-					// The failed FETCH leaves the session unusable. The page
-					// ends below its UIDs, and the next call reports it.
-					adapter.invalidate(session)
-					next, full = batch[0], true
-					break
-				}
 				if err != nil {
 					return err
 				}

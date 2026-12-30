@@ -3179,12 +3179,13 @@ has the fields of a `search_mail` result without `hasAttachments`.
 `truncated` and `nextCursor` are always present, even when nothing is new;
 pass `nextCursor` back as `cursor` for the next call. `truncated` is true
 when UIDs below UIDNEXT were left unchecked, because `limit`,
-`bounds.maxSearchResults`, the output budget or the 8 windows ended the page;
-a page can be empty and still be truncated. Once the page kept a message, a
-metadata FETCH that Bridge refuses, or whose reply is malformed or over its
-bound, such as a header over `bounds.maxHeaderBytes`, also ends the page just
-below the UIDs it asked for; before that it fails the call, as a timeout or
-lost connection always does. The first message is always kept: when it alone
+`bounds.maxSearchResults`, the output budget or the 8 windows ended the page,
+or because the next match lies in a later stretch of 800 UIDs, counted from
+the cursor, than the page's first message; a page can be empty and still be
+truncated. A metadata FETCH that fails, for example on a header over
+`bounds.maxHeaderBytes`, fails the call. If the connection is lost while time
+remains, the read is replayed once on a new one, and the call fails only if
+that replay cannot recover. The first message is always kept: when it alone
 exceeds `bounds.maxOutputBytes`, its `subject`, then its `from`, is halved
 until it fits and it is marked `metadataTruncated`; only a bound too small for
 its identity fails, with `bounds_exceeded`.
