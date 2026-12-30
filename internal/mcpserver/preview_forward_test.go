@@ -37,14 +37,6 @@ func startPreview(t *testing.T, session *mcp.ClientSession, args map[string]any)
 	return done
 }
 
-// setFile serves text followed by a PDF, which a forward omits.
-func (f *forwardFixture) setFile(text string) {
-	const file = `("application" "pdf" NIL NIL NIL "base64" 7000 NIL ("attachment" ("filename" "file.pdf")) NIL NIL)`
-	f.set(multiStructure("mixed", plainStructure(text), file), "1", text)
-	f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n", "1.MIME": plainMIME,
-		"2.MIME": "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=file.pdf\r\nContent-Transfer-Encoding: base64\r\n"})
-}
-
 func TestPreviewForward(t *testing.T) {
 	const previewer = "mail.read,mail.send.messages"
 	settings := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}
@@ -333,7 +325,7 @@ func TestPreviewForward(t *testing.T) {
 				f.locked(func() { f.generation++ })
 				t.Cleanup(func() { f.locked(func() { f.generation-- }) })
 			}, f.arguments(false), errStaleID},
-			{"file without text_only", func(*testing.T) { f.setFile("Hello") }, f.arguments(false), errUnsupported},
+			{"file without text_only", func(*testing.T) { f.setForward([]byte("file")) }, f.arguments(false), errUnsupported},
 			// Quoted-printable triples this text, so only the message is over
 			// its limit and the result would fit.
 			{"oversize message", func(*testing.T) {
@@ -388,8 +380,6 @@ func TestPreviewForward(t *testing.T) {
 		forward.Submission = newSMTPPeer(t, "", "").config
 		session := connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Forward: forward, Writes: true, ExportDir: t.TempDir()})
 		requireCatalog(t, session, slices.Concat(stdioReads, mailWriteTools)...)
-		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: previewForwardTool, Arguments: f.arguments(false)}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
-			t.Fatalf("stdio dispatched preview_forward: %v", err)
-		}
+		requireUnknownWriters(t, session, previewForwardTool)
 	})
 }
