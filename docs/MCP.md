@@ -2461,9 +2461,8 @@ inside `add`, in one of two ways:
   Beside `keep`, the name follows the `filename` alone rule above, so
   internal dots are allowed, and its suffix may be in any ASCII case, such as
   `report.v2.PDF`, `scan.JpEg` or `plot.PNG`, still spelled exactly as
-  listed. Beside `add`, the name follows the `partMetadata` rules: at most
-  100 bytes, an ASCII letter or digit, then only ASCII letters, digits, `-`
-  and `_`, so no dot in the stem, then the suffix in lowercase.
+  listed. Beside `add`, the name follows the `partMetadata` rules, so no dot
+  in the stem and a lowercase suffix.
 
 No two names of the replacement, generated names included, may be alike in
 any case. Croton never infers a name or type from mail: an entry without

@@ -8,10 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"maps"
 	"mime"
-	"mime/multipart"
 	"net/mail"
 	"slices"
 	"strconv"
@@ -285,7 +283,7 @@ func TestEditDraftParts(t *testing.T) {
 		// serve serves parts as the files of a draft from the approved
 		// alternate, to one To and one Cc mailbox.
 		serve := func(parts ...draftPart) {
-			f.setDraftParts("Hello", parts...)
+			f.setDraftParts("Original", parts...)
 			f.locked(func() {
 				from := "From: " + forwardLogin + "\r\n"
 				alias := "From: " + draftAlias + "\r\nTo: " + to[0] + "\r\nCc: " + cc[0] + "\r\n"
@@ -322,28 +320,8 @@ func TestEditDraftParts(t *testing.T) {
 		}
 		args := func(files ...any) map[string]any {
 			args := editPartsArgs(id, files...)
-			args["from"], args["to"], args["cc"] = draftAlias, to, cc
+			args["from"], args["to"], args["cc"], args["text"] = draftAlias, to, cc, partsText
 			return args
-		}
-		// requireReplacement requires literal to be from the alternate to the
-		// one To and one Cc mailbox, with the edited text and exactly want.
-		requireReplacement := func(literal string, want []sentFile) {
-			t.Helper()
-			requireCc(t, requireAlias(t, literal), to, cc)
-			msg, err := mail.ReadMessage(strings.NewReader(literal))
-			requireForwardSetup(t, err)
-			_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
-			requireForwardSetup(t, err)
-			text, err := multipart.NewReader(msg.Body, params["boundary"]).NextPart()
-			requireForwardSetup(t, err)
-			if body, err := io.ReadAll(text); err != nil || string(body) != "New text" {
-				t.Fatalf("the replacement's text = %q, want the edited text", body)
-			}
-			if saved := savedFiles(t, literal); !slices.EqualFunc(saved, want, func(got savedFile, want sentFile) bool {
-				return got.kind == want.contentType && got.name == want.filename && bytes.Equal(got.content, want.content)
-			}) {
-				t.Fatal("the saved files differ from the approved names, types, order or bytes")
-			}
 		}
 		reportPair, chartPair := typed(keep(kept[0]), "report.pdf", pdf), typed(add(f.id, added[0]), "chart.png", png)
 
@@ -356,7 +334,7 @@ func TestEditDraftParts(t *testing.T) {
 		literal := f.requireEditParts(t, slices.Concat(filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0]))), f.wholeDraftReads()), f.editMoved()...)
 		want := []sentFile{{"report.pdf", pdf, report}, {"chart.png", png, chart}, {"data.v2.bin", octet, payload}, {"attachment-4.bin", octet, notes},
 			{"plot.PNG", png, upper}, {"plot.v2.png", png, dotted}}
-		requireReplacement(literal, want)
+		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), want)
 		g := draftFixture(t)
 		g.useDraftSenders(t, aliasSender)
 		g.serveSavedDraft(t, literal)
@@ -445,7 +423,8 @@ func TestEditDraftParts(t *testing.T) {
 		}
 		slices.Reverse(originals)
 		requireEdit(t, callTool(t, local, editDraftTool, args(reversed...)), "accepted", bridge.OutcomeApplied, "")
-		requireReplacement(f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...), originals)
+		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
+		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), originals)
 		requireToolError(t, callTool(t, local, editDraftTool, args(typed(keep(listed[0].PartID), "stored.v2.PDF", pdf))), errInvalidArgument)
 		f.requireEditRefused(t, f.wholeDraftReads())
 
