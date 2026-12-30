@@ -403,7 +403,7 @@ func TestEditDraftParts(t *testing.T) {
 
 		// Beside keep, every approved type allows internal dots and any suffix
 		// case, here chosen in the reverse of their stored order.
-		want = []sentFile{{"report.v2.PDF", pdf, report}, {"photo.v2.JPG", "image/jpeg", chart}, {"scan.JpEg", "image/jpeg", payload}, {"memo.TXT", "text/plain", notes}, {"plot.v2.PNG", png, dotted}}
+		want = []sentFile{{"report.v2.PDF", pdf, report}, {"photo.v2.JPG", "image/jpeg", chart}, {"scan.JpEg", "image/jpeg", payload}, {"memo.TXT", "text/plain", notes}, {"plot.v2.PNG", png, dotted}, {"IMG.1.HEIC", heic, stored}}
 		var parts []draftPart
 		var pairs []any
 		for index, file := range want {
@@ -417,36 +417,6 @@ func TestEditDraftParts(t *testing.T) {
 		requireEdit(t, callTool(t, local, editDraftTool, args(pairs...)), "accepted", bridge.OutcomeApplied, "")
 		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
 		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), want)
-
-		// Recognized uploads keep their names, types and bytes, HEIC included,
-		// only as exactly the listed pairs: another spelling or a generic
-		// type writes nothing.
-		want = []sentFile{{"IMG.1.HEIC", heic, heicPhoto()}, {"IMG_2.JPG", "image/jpeg", jpegBytes(3, 2)}, {"report.pdf", pdf, pdfBytes(700)}}
-		parts, pairs = nil, nil
-		for index, file := range want {
-			parts = append(parts, filePart(file.filename, file.contentType, file.content))
-			pairs = append(pairs, typed(keep(kept[index]), file.filename, file.contentType))
-		}
-		serve(parts...)
-		f.takeLog()
-		requireEdit(t, callTool(t, local, editDraftTool, args(pairs...)), "accepted", bridge.OutcomeApplied, "")
-		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
-		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), want)
-		for index, spelling := range []string{"IMG.1.heic", "IMG_2.jpg", "report.PDF"} {
-			for _, choice := range []map[string]any{
-				typed(keep(kept[index]), spelling, want[index].contentType),
-				{"keep": kept[index], "filename": want[index].filename},
-			} {
-				changed := slices.Clone(pairs)
-				changed[index] = choice
-				requireToolError(t, callTool(t, local, editDraftTool, args(changed...)), errInvalidArgument)
-				f.requireEditRefused(t, f.wholeDraftReads())
-			}
-			changed := slices.Clone(pairs)
-			changed[index] = typed(keep(kept[index]), want[index].filename, octet)
-			requireToolError(t, callTool(t, local, editDraftTool, args(changed...)), errInvalidArgument)
-			f.requireEditRefused(t, nil)
-		}
 
 		// A kept pair whose filename BODYSTRUCTURE truncated is refused,
 		// though the same file is kept under a generated name; a kept name

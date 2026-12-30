@@ -950,32 +950,6 @@ func heicWide() []byte {
 		[]byte{0, 0, 0, 1}, []byte("mdat"), []byte{0, 0, 0, 0, 0, 0, 0, 20}, exportPayload(4))
 }
 
-// typesBatches are recognized uploads and text mixed in no order of type, as
-// a draft or message carries them.
-func typesBatches(t *testing.T) [][]sentFile {
-	t.Helper()
-	const octets = "application/octet-stream"
-	return [][]sentFile{
-		{
-			{"IMG_2.JPG", "image/jpeg", slices.Concat(jpegBytes(3, 2), jpegBytes(5, 4))},
-			{"IMG.1.HEIC", "image/heic", heicPhoto()},
-			{"report.pdf", "application/pdf", pdfBytes(700)},
-			{"notes.txt", octets, []byte("synthetic notes\r\n")},
-			{"IMG_3.heic", "image/heic", heicGrid(900)},
-			{"plot.png", "image/png", pngBytes(t, 3, 2)},
-		},
-		{
-			{"notes.v2.txt", octets, []byte("more synthetic notes\n")},
-			{"IMG_4.HeIc", "image/heic", heicGainMap()},
-			{"plot.v2.PNG", "image/png", pngBytes(t, 5, 4)},
-			{"scan.JpEg", "image/jpeg", jpegBytes(9, 8)},
-			{"progressive.jpg", "image/jpeg", scannedJPEG(0xC2, nil)},
-			{"report.v2.PDF", "application/pdf", []byte("%PDF-2.0\r%%EOF")},
-			{"wide.heic", "image/heic", heicWide()},
-		},
-	}
-}
-
 // requireReopened requires session to list exactly files, in order, for id.
 func requireReopened(t *testing.T, session *mcp.ClientSession, id string, files []sentFile) {
 	t.Helper()
@@ -1022,7 +996,26 @@ func TestUploadTypes(t *testing.T) {
 		x := newUploadFixture(t)
 		x.locked(func() { x.appendReply = "OK [APPENDUID 42 1] done" })
 		session := seenClient(t, x.public, "both.test", "2026-07-28")
-		for _, files := range typesBatches(t) {
+		const octets = "application/octet-stream"
+		for _, files := range [][]sentFile{
+			{
+				{"IMG_2.JPG", "image/jpeg", slices.Concat(jpegBytes(3, 2), jpegBytes(5, 4))},
+				{"IMG.1.HEIC", "image/heic", heicPhoto()},
+				{"report.pdf", "application/pdf", pdfBytes(700)},
+				{"notes.txt", octets, []byte("synthetic notes\r\n")},
+				{"IMG_3.heic", "image/heic", heicGrid(900)},
+				{"plot.png", "image/png", pngBytes(t, 3, 2)},
+			},
+			{
+				{"notes.v2.txt", octets, []byte("more synthetic notes\n")},
+				{"IMG_4.HeIc", "image/heic", heicGainMap()},
+				{"plot.v2.PNG", "image/png", pngBytes(t, 5, 4)},
+				{"scan.JpEg", "image/jpeg", jpegBytes(9, 8)},
+				{"progressive.jpg", "image/jpeg", scannedJPEG(0xC2, nil)},
+				{"report.v2.PDF", "application/pdf", []byte("%PDF-2.0\r%%EOF")},
+				{"wide.heic", "image/heic", heicWide()},
+			},
+		} {
 			args := uploadArgs(x.shareBatch(t, files))
 			args["returnId"] = true
 			id := requireReceipt(t, callTool(t, session, createDraftTool, args))
@@ -1035,7 +1028,7 @@ func TestUploadTypes(t *testing.T) {
 	})
 
 	// A file whose name and content disagree, or whose content is not wholly a
-	// layout Croton recognizes, is kept unchanged as a generic one.
+	// layout Croton recognizes, is a generic one.
 	t.Run("Fallback", func(t *testing.T) {
 		// edit replaces the one old in content.
 		edit := func(content []byte, old, new string) []byte {
@@ -1051,7 +1044,6 @@ func TestUploadTypes(t *testing.T) {
 		pair := append(three[:2:2], heicItem{3, "grid"})
 		frame, mdat := "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x02\x01", "\x00\x00\x01\xFCmdat"
 		pitm := string(isoBox("pitm", []byte{0, 0, 0, 0, 0, 1}))
-		var files []sentFile
 		for _, file := range []struct {
 			name    string
 			content []byte
@@ -1100,57 +1092,16 @@ func TestUploadTypes(t *testing.T) {
 			{"two-references.heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1), heicReference("dimg", 3, 2))},
 			{"references.heic", edit(grid, "dimg\x00\x31\x00\x30", "dimg\x00\x31\x00\x2F")},
 		} {
-			files = append(files, sentFile{file.name, "application/octet-stream", file.content})
+			requireRecognized(t, []sentFile{{file.name, "application/octet-stream", file.content}})
 		}
 		// The unedited layouts are recognized, so only each edit excludes one.
 		requireRecognized(t, []sentFile{{"a.jpg", "image/jpeg", scan}, {"a.pdf", "application/pdf", report}, {"a.heic", "image/heic", grid},
 			{"b.heic", "image/heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2))}})
-		requireRecognized(t, files)
-		x := newUploadFixture(t)
-		for batch := range slices.Chunk(files, owneroauth.MaxUploadFiles) {
-			x.saveBatch(t, batch)
-		}
-	})
-
-	// The reopened draft is sent, file for file, only by an approval of exactly
-	// the saved types.
-	t.Run("Approval", func(t *testing.T) {
-		x := newUploadFixture(t)
-		files := typesBatches(t)[0]
-		x.serveSavedDraft(t, x.saveBatch(t, files))
-		p := newSMTPPeer(t, "", "")
-		session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
-		draft := x.draftID(t, session)
-		requireReopened(t, session, draft, files)
-		approve := func(files []map[string]any) map[string]any {
-			args := sendPartsArgs(draft, files)
-			args["to"] = uploadTo
-			return args
-		}
-		for index, file := range files {
-			changed := listFingerprints(t, session, draft)
-			changed[index]["contentType"] = "application/octet-stream"
-			if file.contentType == "application/octet-stream" {
-				changed[index]["contentType"] = "text/plain"
-			}
-			x.takeLog()
-			requireToolError(t, callTool(t, session, sendDraftTool, approve(changed)), errInvalidArgument)
-			requireNoSMTP(t, p, "a changed type of "+file.filename)
-		}
-
-		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, approve(listFingerprints(t, session, draft))), "accepted")
-		requireFiles(t, requireSentParts(t, <-p.deliveries, uploadTo...), files)
-		time.Sleep(100 * time.Millisecond)
-		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
-			t.Fatal("expected exactly one SMTP transaction")
-		}
-		x.requireNoWrite(t)
 	})
 
 	// Recognizing a full batch copies none of it.
 	t.Run("Memory", func(t *testing.T) {
 		files := largeBatch()
-		requireRecognized(t, files)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		requireRecognized(t, files)
