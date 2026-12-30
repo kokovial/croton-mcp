@@ -98,10 +98,13 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 		return nil, errUnavailable
 	}
 	queries := make([]bridge.SearchQuery, 0, len(input.Mailboxes))
-	query.NarrowWindows = true
+	lookup := query.Subject != "" || query.Sender != "" || len(query.SenderAny) > 0
 	for _, mailbox := range input.Mailboxes {
 		folder := query
 		folder.Mailbox, folder.Cursor, folder.Limit, folder.SkipEmptyMailbox, folder.EndBeforeOverflow = mailbox, cursors[mailbox], limit, true, true
+		// Only a sender or subject lookup's first page searches wide
+		// windows, so continuations never repeat a dense wide reply.
+		folder.NarrowWindows = !lookup || folder.Cursor != ""
 		// A forged cursor, or one issued for another mailbox or other
 		// filters, is refused before any folder is searched.
 		if mail.CheckSearch(folder) != nil {

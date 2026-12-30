@@ -888,8 +888,10 @@ or other filters.
 It searches the mailboxes one after another, never concurrently, each as one
 `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows and the metadata
 and structure `UID FETCH`es. As in [`search_mail`](#search_mail), an empty
-`text` result does not prove a word is absent. With or without `text`, its
-SEARCH response cap and window widths are those `search_mail` has with
+`text` result does not prove a word is absent. A mailbox searched without a
+cursor or `text`, and with a nonempty `subject`, `sender` or `senderAny`, has
+the SEARCH response cap and window widths `search_mail` has without `text`;
+any other has those `search_mail` has with
 `text`. It never reads a body or sets `\Seen`, never examines a mailbox it was not given, and holds at
 most one Bridge session, and over a public listener one active read, at a
 time.

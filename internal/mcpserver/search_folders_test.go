@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -127,8 +128,194 @@ func holdStructures(options *testkit.StatefulOptions, server **testkit.Server, a
 	return func() { once.Do(func() { close(gate) }) }
 }
 
+// searchRanges returns the UID range of each UID SEARCH since before, in
+// order, by the mailbox it ran in.
+func searchRanges(server *testkit.Server, before int) map[string][]string {
+	selected := map[int]string{}
+	ranges := map[string][]string{}
+	for _, command := range server.Commands()[before:] {
+		if command.Name == "EXAMINE" {
+			selected[command.ConnectionID] = examinedMailbox(command)
+		}
+		for _, fields := range uidSearches([]testkit.Command{command}) {
+			mailbox := selected[command.ConnectionID]
+			ranges[mailbox] = append(ranges[mailbox], fields[4])
+		}
+	}
+	return ranges
+}
+
 func TestSearchFolders(t *testing.T) {
 	t.Parallel()
+
+	// A sender or subject lookup covers each of two folders ending at UID
+	// 7550 in one wide window, whether nothing matches or only UID 1 does.
+	t.Run("Wide", func(t *testing.T) {
+		t.Parallel()
+
+		messages := []testkit.MessageSeed{
+			{UID: 1, Body: "From: Rare <rare@shop.test>\r\nSubject: Oldest\r\n\r\nSynthetic body.\r\n"},
+			{UID: 7550, Body: selectedBody("Newest", "Synthetic")},
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", UIDValidity: 8701, Messages: messages}, {Name: "Archive", UIDValidity: 8702, Messages: messages},
+		}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		snapshot := f.server.Snapshot()
+
+		for _, test := range []struct {
+			field string
+			value any
+			want  string
+		}{
+			{"subject", "absent", "[]"},
+			{"sender", "rare@shop.test", "[1]"},
+			{"senderAny", []string{"rare@shop.test", "absent.test"}, "[1]"},
+		} {
+			before := len(f.server.Commands())
+			result := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX", "Archive"}, test.field: test.value})
+			commands := requireWire(t, f.server, before, false)
+			for _, row := range result.Folders {
+				if row.Status != threadFolderSearched || fmt.Sprint(folderUIDs(row)) != test.want || row.Truncated || row.NextCursor != "" {
+					t.Fatalf("%s row = %+v, want UIDs %s and no cursor", test.field, row, test.want)
+				}
+			}
+			if got := fmt.Sprint(searchRanges(f.server, before)); got != "map[Archive:[1:7550] INBOX:[1:7550]]" {
+				t.Fatalf("%s searched %s, want one window per folder", test.field, got)
+			}
+			if test.want == "[]" && slices.ContainsFunc(commands, func(command testkit.Command) bool { return strings.Contains(strings.ToUpper(command.Raw), "FETCH") }) {
+				t.Fatalf("%s sent a FETCH with no match", test.field)
+			}
+		}
+		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
+			t.Fatal("search_folders changed mailbox state")
+		}
+	})
+
+	// In one call a resumed folder searches narrow windows and a fresh one
+	// wide, in either order, and paging both from dense into sparse matches
+	// under changing limits returns exactly what one uninterrupted page does.
+	t.Run("ResumeWidths", func(t *testing.T) {
+		t.Parallel()
+
+		// Each folder holds a dense run of receipts from oldest to UID 7550,
+		// sparse ones below it and two other messages. An even UID carries
+		// invoice.pdf.
+		mailbox := func(name string, uidValidity, oldest uint32) testkit.MailboxSeed {
+			seed := testkit.MailboxSeed{Name: name, UIDValidity: uidValidity}
+			add := func(uid uint32, subject string) {
+				var files []string
+				if uid%2 == 0 {
+					files = []string{"invoice.pdf"}
+				}
+				seed.Messages = append(seed.Messages, testkit.MessageSeed{UID: uid, Body: selectedBody(subject, "Synthetic", files...)})
+			}
+			add(2, "Notice")
+			for _, uid := range []uint32{40, 1901, 2600, 5200} {
+				add(uid, "Receipt")
+			}
+			add(7000, "Notice")
+			for uid := oldest; uid <= 7550; uid++ {
+				add(uid, "Receipt")
+			}
+			return seed
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("Resumed", 8801, 7521), mailbox("Fresh", 8802, 7541)}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+
+		// mixed is the wire of the call that resumes Resumed beside Fresh. An
+		// attachment filter runs after SEARCH, so its page takes more windows.
+		for _, test := range []struct {
+			filters   map[string]any
+			mailboxes []string
+			resumed   string
+			fresh     string
+			mixed     string
+		}{
+			{map[string]any{"subject": "receipt"}, []string{"Resumed", "Fresh"},
+				"[7550 7549 7548 7547 7546 7545 7544 7543 7542 7541 7540 7539 7538 7537 7536 7535 7534 7533 7532 7531 7530 7529 7528 7527 7526 7525 7524 7523 7522 7521 5200 2600 1901 40]",
+				"[7550 7549 7548 7547 7546 7545 7544 7543 7542 7541 5200 2600 1901 40]",
+				"map[Fresh:[1:7550] Resumed:[6929:7540]]"},
+			{map[string]any{"subject": "receipt", "attachmentName": "invoice"}, []string{"Fresh", "Resumed"},
+				"[7550 7548 7546 7544 7542 7540 7538 7536 7534 7532 7530 7528 7526 7524 7522 5200 2600 40]",
+				"[7550 7548 7546 7544 7542 5200 2600 40]",
+				"map[Fresh:[1:7550 1:7543 1:7540] Resumed:[6920:7531 6913:7524 6301:6912 5689:6300 5077:5688 4465:5076 3853:4464 3241:3852]]"},
+		} {
+			arguments := maps.Clone(test.filters)
+			arguments["mailboxes"], arguments["limitPerFolder"] = []string{"Resumed", "Fresh"}, 50
+			whole := searchFolders(t, session, arguments)
+			if fmt.Sprint(folderUIDs(whole.Folders[0])) != test.resumed || fmt.Sprint(folderUIDs(whole.Folders[1])) != test.fresh || whole.Folders[0].Truncated || whole.Folders[1].Truncated {
+				t.Fatalf("%v uninterrupted = %+v", test.filters, whole)
+			}
+
+			// reached is the start of each folder's latest window.
+			paged, reached := map[string][]uint32{}, map[string]uint32{"Resumed": 7551, "Fresh": 7551}
+			mailboxes, limits := []string{"Resumed"}, []int{10, 7, 3, 12, 1}
+			for call := 0; len(mailboxes) > 0; call++ {
+				if call == 40 {
+					t.Fatalf("%v pages did not finish: %v", test.filters, paged)
+				}
+				arguments["mailboxes"], arguments["limitPerFolder"] = mailboxes, limits[call%len(limits)]
+				before := len(f.server.Commands())
+				page := searchFolders(t, session, arguments)
+				ranges := searchRanges(f.server, before)
+				if got := fmt.Sprint(ranges); call == 1 && got != test.mixed {
+					t.Fatalf("%v mixed call searched %s, want %s", test.filters, got, test.mixed)
+				}
+				var cursors []map[string]string
+				mailboxes = nil
+				for _, row := range page.Folders {
+					for _, window := range ranges[row.Mailbox] {
+						var start, end uint32
+						if _, err := fmt.Sscanf(window, "%d:%d", &start, &end); err != nil || end+1 < reached[row.Mailbox] {
+							t.Fatalf("%v call %d searched %s %v, leaving a gap below UID %d", test.filters, call, row.Mailbox, ranges[row.Mailbox], reached[row.Mailbox])
+						}
+						reached[row.Mailbox] = start
+					}
+					// Only a row searched down to UID 1 is exhausted, and only
+					// an exhausted row ends without a cursor.
+					if row.Status != threadFolderSearched || row.Truncated != (row.NextCursor != "") || row.NextCursor == "" && reached[row.Mailbox] != 1 {
+						t.Fatalf("%v call %d searched down to UID %d, row = %+v", test.filters, call, reached[row.Mailbox], row)
+					}
+					paged[row.Mailbox] = append(paged[row.Mailbox], folderUIDs(row)...)
+					if row.NextCursor != "" {
+						mailboxes, cursors = append(mailboxes, row.Mailbox), append(cursors, folderCursor(row.Mailbox, row.NextCursor))
+					}
+				}
+				if call == 0 {
+					mailboxes = test.mailboxes
+				}
+				if arguments["cursors"] = cursors; cursors == nil {
+					delete(arguments, "cursors")
+				}
+			}
+			if fmt.Sprint(paged["Resumed"]) != test.resumed || fmt.Sprint(paged["Fresh"]) != test.fresh {
+				t.Fatalf("%v paged = %v, want the uninterrupted UIDs", test.filters, paged)
+			}
+		}
+	})
+
+	// text, even beside a subject, and a filter that names no sender or subject
+	// keep a first page to eight narrow windows, which stop short of UID 1.
+	t.Run("Narrow", func(t *testing.T) {
+		t.Parallel()
+
+		messages := []testkit.MessageSeed{{UID: 1, Body: selectedBody("Receipt", "Synthetic")}, {UID: 7550, Body: selectedBody("Receipt", "Synthetic")}}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 8901, Messages: messages}}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+
+		for _, arguments := range []map[string]any{{}, {"to": "owner"}, {"text": "synthetic"}, {"text": "synthetic", "subject": "receipt"}} {
+			arguments["mailboxes"] = []string{"INBOX"}
+			before := len(f.server.Commands())
+			row := searchFolders(t, session, arguments).Folders[0]
+			if ranges := searchRanges(f.server, before)["INBOX"]; len(ranges) != 8 || ranges[0] != "6939:7550" || ranges[7] != "2655:3266" {
+				t.Fatalf("%v searched %v, want eight 612-UID windows", arguments, ranges)
+			}
+			if fmt.Sprint(folderUIDs(row)) != "[7550]" || !row.Truncated || row.NextCursor == "" {
+				t.Fatalf("%v row = %+v", arguments, row)
+			}
+		}
+	})
 
 	// Two named folders come back in request order, each its own
 	// descending search_mail page; only they are examined, and each
