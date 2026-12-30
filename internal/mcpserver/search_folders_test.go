@@ -248,7 +248,8 @@ func TestSearchFolders(t *testing.T) {
 				t.Fatalf("%v uninterrupted = %+v", test.filters, whole)
 			}
 
-			paged := map[string][]uint32{}
+			// reached is the start of each folder's latest window.
+			paged, reached := map[string][]uint32{}, map[string]uint32{"Resumed": 7551, "Fresh": 7551}
 			mailboxes, limits := []string{"Resumed"}, []int{10, 7, 3, 12, 1}
 			for call := 0; len(mailboxes) > 0; call++ {
 				if call == 40 {
@@ -257,15 +258,24 @@ func TestSearchFolders(t *testing.T) {
 				arguments["mailboxes"], arguments["limitPerFolder"] = mailboxes, limits[call%len(limits)]
 				before := len(f.server.Commands())
 				page := searchFolders(t, session, arguments)
-				if got := fmt.Sprint(searchRanges(f.server, before)); call == 1 && got != test.mixed {
+				ranges := searchRanges(f.server, before)
+				if got := fmt.Sprint(ranges); call == 1 && got != test.mixed {
 					t.Fatalf("%v mixed call searched %s, want %s", test.filters, got, test.mixed)
 				}
 				var cursors []map[string]string
 				mailboxes = nil
 				for _, row := range page.Folders {
-					// Only an exhausted row may end without a cursor.
-					if row.Status != threadFolderSearched || row.Truncated != (row.NextCursor != "") {
-						t.Fatalf("%v call %d row = %+v", test.filters, call, row)
+					for _, window := range ranges[row.Mailbox] {
+						var start, end uint32
+						if _, err := fmt.Sscanf(window, "%d:%d", &start, &end); err != nil || end+1 < reached[row.Mailbox] {
+							t.Fatalf("%v call %d searched %s %v, leaving a gap below UID %d", test.filters, call, row.Mailbox, ranges[row.Mailbox], reached[row.Mailbox])
+						}
+						reached[row.Mailbox] = start
+					}
+					// Only a row searched down to UID 1 is exhausted, and only
+					// an exhausted row ends without a cursor.
+					if row.Status != threadFolderSearched || row.Truncated != (row.NextCursor != "") || row.NextCursor == "" && reached[row.Mailbox] != 1 {
+						t.Fatalf("%v call %d searched down to UID %d, row = %+v", test.filters, call, reached[row.Mailbox], row)
 					}
 					paged[row.Mailbox] = append(paged[row.Mailbox], folderUIDs(row)...)
 					if row.NextCursor != "" {
