@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
@@ -472,52 +473,86 @@ func TestReadToolsEmptyOverTheWire(t *testing.T) {
 	requireWire(t, server, 0, true)
 }
 
+// TestDigestLimit uses the stateful fixture, which applies the date filters,
+// holds UIDs above one narrow window and has a mailbox state to compare.
 func TestDigestLimit(t *testing.T) {
 	t.Parallel()
 
-	// UIDs 101 to 140, all unread but the first.
-	options := testkit.Options{Seen: []bool{true}}
-	for range 40 {
-		options.Messages = append(options.Messages, "From: Fixture <fixture@croton.test>\r\nSubject: Synthetic digest\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n\r\nSynthetic digest body.\r\n")
-	}
-
 	for _, tc := range []struct {
-		name      string
-		arguments map[string]any
-		bounds    bridge.BoundsPatch
-		count     int
-		truncated bool
+		name       string
+		first      uint32 // lowest of the mailbox's 40 UIDs
+		qualifying int    // how many, from first up, are unread and recent
+		arguments  map[string]any
+		bounds     bridge.BoundsPatch
+		newest     uint32
+		count      int
+		unseen     int
+		searches   int
+		truncated  bool
 	}{
-		{"limit", map[string]any{"mailbox": "INBOX", "limit": 3}, bridge.BoundsPatch{}, 3, true},
-		{"default limit", map[string]any{"mailbox": "INBOX"}, bridge.BoundsPatch{}, 20, true},
-		{"result cap below limit", map[string]any{"mailbox": "INBOX", "limit": 30}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(5)}, 5, true},
-		{"matches equal limit", map[string]any{"mailbox": "INBOX", "limit": 39}, bridge.BoundsPatch{}, 39, false},
+		{"Small", 7511, 40, map[string]any{"limit": 3}, bridge.BoundsPatch{}, 7550, 3, 40, 1, true},
+		{"Default", 7511, 40, map[string]any{}, bridge.BoundsPatch{}, 7550, 20, 40, 1, true},
+		{"Bounds/result cap below limit", 7511, 40, map[string]any{"limit": 30}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(5)}, 7550, 5, 40, 1, true},
+		{"Bounds/limit below result cap", 7511, 40, map[string]any{"limit": 4}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(5)}, 7550, 4, 40, 1, true},
+		{"Bounds/matches equal limit", 1, 40, map[string]any{"limit": 40}, bridge.BoundsPatch{}, 40, 40, 40, 1, false},
+		{"Bounds/fewer matches", 1, 6, map[string]any{"limit": 10}, bridge.BoundsPatch{}, 6, 6, 23, 1, false},
+		// Eight narrow windows end the page above UID 1.
+		{"Bounds/fewer matches, older mail unexamined", 7511, 6, map[string]any{"limit": 10}, bridge.BoundsPatch{}, 7516, 6, 23, 8, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			server, adapter := startIntegrationAdapter(t, options, tc.bounds)
+			// Mail that does not qualify is in turn recent but read, and
+			// unread but too old.
+			recent := time.Now().UTC()
+			inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
+			for index := range 40 {
+				message := testkit.MessageSeed{
+					UID:          tc.first + uint32(index),
+					Body:         "From: Fixture <fixture@croton.test>\r\nSubject: Synthetic digest\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n\r\nSynthetic digest body.\r\n",
+					InternalDate: recent,
+				}
+				if index >= tc.qualifying && index%2 == 0 {
+					message.Flags = []string{`\Seen`}
+				} else if index >= tc.qualifying {
+					message.InternalDate = recent.AddDate(0, 0, -30)
+				}
+				inbox.Messages = append(inbox.Messages, message)
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}}, tc.bounds)
+			session := connectTestClient(t, Options{Mail: adapter})
+			snapshot := server.Snapshot()
+
+			tc.arguments["mailbox"] = "INBOX"
 			var digest wireDigest
-			callJSON(t, connectTestClient(t, Options{Mail: adapter}), "select_digest_candidates", tc.arguments, &digest)
+			callJSON(t, session, "select_digest_candidates", tc.arguments, &digest)
+			commands := requireWire(t, server, 0, false)
+			requireNoWrites(t, server, snapshot)
 
 			var want []uint32
 			for index := range tc.count {
-				want = append(want, uint32(140-index))
+				want = append(want, tc.newest-uint32(index))
 			}
 			requireItems(t, "digest", digest.Candidates, want...)
-			if digest.Truncated != tc.truncated {
-				t.Fatalf("truncated = %v, want %v", digest.Truncated, tc.truncated)
+			if digest.TotalMessages != 40 || digest.UnseenCount != tc.unseen || digest.Truncated != tc.truncated {
+				t.Fatalf("counters = %d/%d, truncated %v; want 40/%d, %v", digest.TotalMessages, digest.UnseenCount, digest.Truncated, tc.unseen, tc.truncated)
 			}
 
-			// Headers are read for the candidates alone.
-			var fetched []string
-			for _, recorded := range requireWire(t, server, 0, false) {
-				if command := testkit.ParseTranscriptCommand(recorded); command.Verb == "UID FETCH" {
-					fetched = append(fetched, command.Set)
+			// The newest window is searched, then exactly the candidates'
+			// headers are read, before any older window is searched.
+			var walk []string
+			for _, recorded := range commands {
+				switch command := testkit.ParseTranscriptCommand(recorded); command.Verb {
+				case "UID SEARCH":
+					walk = append(walk, "SEARCH")
+				case "UID FETCH":
+					walk = append(walk, "FETCH "+command.Set)
 				}
 			}
-			if set := fmt.Sprintf("%d:140", want[tc.count-1]); !slices.Equal(fetched, []string{set}) {
-				t.Fatalf("fetched UIDs %v, want %s", fetched, set)
+			wantWalk := []string{"SEARCH", fmt.Sprintf("FETCH %d:%d", want[tc.count-1], tc.newest)}
+			wantWalk = append(wantWalk, slices.Repeat([]string{"SEARCH"}, tc.searches-1)...)
+			if !slices.Equal(walk, wantWalk) {
+				t.Fatalf("walk = %v, want %v", walk, wantWalk)
 			}
 		})
 	}
