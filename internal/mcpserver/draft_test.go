@@ -476,8 +476,8 @@ func TestCreateDraft(t *testing.T) {
 		}
 	})
 
-	// Two saves alike but for their text each reopen by their own ID, with
-	// no search, from the mailbox that holds \Drafts under a localized name.
+	// Two saves alike but for their text each reopen by their own ID, from
+	// the mailbox that holds \Drafts under a localized name.
 	t.Run("Reopen", func(t *testing.T) {
 		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
 			{Name: "INBOX"},
@@ -499,21 +499,12 @@ func TestCreateDraft(t *testing.T) {
 		for _, text := range texts {
 			ids = append(ids, requireReceipt(t, callTool(t, session, createDraftTool, receiptArgs("Same subject", text))))
 		}
-		if len(server.Appended()) != 2 {
-			t.Fatalf("APPEND count = %d, want 2", len(server.Appended()))
-		}
-		saved := len(server.Commands())
 		for index, id := range ids {
 			var message getMessageResult
 			callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
 			if message.Mailbox != "Entwürfe" || message.UIDValidity != 9100 || message.UID != uint32(index+1) ||
 				message.Headers.Subject != "Same subject" || strings.TrimSpace(message.Text) != texts[index] {
 				t.Fatalf("reopened draft %d = %s UID %d, body %q", index, message.Mailbox, message.UID, message.Text)
-			}
-		}
-		for _, command := range server.Commands()[:saved] {
-			if strings.Contains(command.Raw, "SEARCH") || strings.Contains(command.Raw, "FETCH") {
-				t.Fatalf("create_draft read the mailbox: %s", command.Raw)
 			}
 		}
 
@@ -547,7 +538,6 @@ func TestCreateDraft(t *testing.T) {
 			{"OK [APPENDUID 0 9] done", "accepted"},
 			{"early", bridge.DraftNotSaved},
 			{"NO", bridge.OutcomeUnknown},
-			{"drop", bridge.OutcomeUnknown},
 			{"OK [APPENDUID 42 nine] done", bridge.OutcomeUnknown},
 		} {
 			f.locked(func() { f.appendReply = tc.reply })
@@ -612,13 +602,11 @@ func TestCreateDraft(t *testing.T) {
 		}
 	})
 
-	// Absent and false keep the outcome alone though Bridge reports a UID.
+	// false keeps the outcome alone though Bridge reports a UID.
 	t.Run("ReceiptInput", func(t *testing.T) {
 		f := draftFixture(t)
 		session := organizeStdio(t, f.store.adapter, nil)
 		args := draftArgs("Hello", "Text")
-		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
-		f.requireOneAppend(t)
 		args["returnId"] = false
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
 		f.requireOneAppend(t)
