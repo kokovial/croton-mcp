@@ -59,6 +59,25 @@ func waitingForLease() bool {
 	})
 }
 
+// requireWholeResult compares a complete MCP result, so mail content, an ID or
+// a handle outside the text would show. Only the server's own name and version
+// are left out.
+func requireWholeResult(t *testing.T, result *mcp.CallToolResult, want string) {
+	t.Helper()
+	delete(result.Meta, "io.modelcontextprotocol/serverInfo")
+	raw, err := json.Marshal(result)
+	requireForwardSetup(t, err)
+	if string(raw) != want {
+		t.Fatalf("preview result = %s, want %s", raw, want)
+	}
+}
+
+// requirePreviewError requires a refused preview to carry its code and nothing else.
+func requirePreviewError(t *testing.T, result *mcp.CallToolResult, code string) {
+	t.Helper()
+	requireWholeResult(t, result, `{"content":[{"type":"text","text":"{\"error\":{\"code\":\"`+code+`\"}}"}],"isError":true,"resultType":"complete"}`)
+}
+
 func TestPreviewForward(t *testing.T) {
 	const previewer = "mail.read,mail.send.messages"
 	settings := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}
@@ -136,7 +155,7 @@ func TestPreviewForward(t *testing.T) {
 				if slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == previewForwardTool }) {
 					t.Fatal("preview_forward is listed")
 				}
-				requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errAccessDenied)
+				requirePreviewError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errAccessDenied)
 				requireNoBridgeTraffic(t, f, connections, "a refused preview")
 			})
 		}
@@ -211,7 +230,7 @@ func TestPreviewForward(t *testing.T) {
 					decodeResult(t, result, new(forwardPreview))
 					return
 				}
-				requireToolError(t, result, errAccessDenied)
+				requirePreviewError(t, result, errAccessDenied)
 				if got := checks.Load(); got != 3 {
 					t.Fatalf("bearer checks = %d, want the third, on Bridge admission, to refuse", got)
 				}
@@ -242,20 +261,12 @@ func TestPreviewForward(t *testing.T) {
 		}
 		f.takeLog()
 
-		// The whole result, so an ID or handle outside the text would show. Only
-		// the server's own name and version are left out.
 		const want = `{"content":[{"type":"text","text":"{\"from\":\"owner@bridge.test\",\"to\":\"reviewer@recipient.test\",\"subject\":\"Fwd: Original subject\",` +
 			`\"body\":\"My note\\r\\n\\r\\n---------- Forwarded message ----------\\r\\nFrom: Sender, Original \\u003csource@sender.test\\u003e\\r\\n` +
 			`Date: Thu, 01 Jan 2026 03:04:05 +0530\\r\\nSubject: Original  subject\\r\\n\\r\\nHello\",` +
 			`\"omissions\":{\"htmlAlternatives\":0,\"files\":0,\"attachedMessages\":0}}"}],"resultType":"complete"}`
 		for range 2 {
-			result := callTool(t, session, previewForwardTool, f.arguments(false))
-			delete(result.Meta, "io.modelcontextprotocol/serverInfo")
-			raw, err := json.Marshal(result)
-			requireForwardSetup(t, err)
-			if string(raw) != want {
-				t.Fatalf("preview result = %s, want %s", raw, want)
-			}
+			requireWholeResult(t, callTool(t, session, previewForwardTool, f.arguments(false)), want)
 		}
 
 		log, appended := f.takeLog()
@@ -361,9 +372,8 @@ func TestPreviewForward(t *testing.T) {
 				if tc.setup != nil {
 					tc.setup(t)
 				}
-				for _, name := range []string{sendForwardTool, previewForwardTool} {
-					requireToolError(t, callTool(t, session, name, tc.args), tc.want)
-				}
+				requireToolError(t, callTool(t, session, sendForwardTool, tc.args), tc.want)
+				requirePreviewError(t, callTool(t, session, previewForwardTool, tc.args), tc.want)
 			})
 		}
 		if p.connections.Load() != 0 {
@@ -373,7 +383,7 @@ func TestPreviewForward(t *testing.T) {
 		// This text is small enough to send and too large to preview.
 		text := strings.Repeat("Synthetic text\r\n", 7000)
 		f.set(plainStructure(text), "1", text)
-		requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errBoundsExceeded)
+		requirePreviewError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errBoundsExceeded)
 		requireRemoteOutcome(t, callTool(t, session, sendForwardTool, f.arguments(false)), "accepted")
 	})
 
