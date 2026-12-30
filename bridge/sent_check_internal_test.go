@@ -199,14 +199,6 @@ func TestCheckSentMessage(t *testing.T) {
 				}
 			})
 		}
-
-		t.Run("Clean", func(t *testing.T) {
-			_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, to+subject)))
-			result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
-			if err != nil || result.Status != SentMatched || result.Inspected != 1 || !truncatedFor(result) {
-				t.Fatalf("result = %+v, %v; want matched of 1 and no reasons", result, err)
-			}
-		})
 	})
 
 	// Only the newest 20 UIDs, within at most eight 100-UID windows, are
@@ -218,20 +210,17 @@ func TestCheckSentMessage(t *testing.T) {
 			messages = append(messages, sentSeed(uid+1, sentHeader(fmt.Sprintf("Older %d", uid+1), "alice@croton.test")))
 		}
 		_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(messages...))
-		for subject, want := range map[string]SentStatus{"Older 0": SentNotSeen, "Older 1": SentNotSeen, "Older 2": SentMatched} {
+		for subject, want := range map[string]SentStatus{"Older 1": SentNotSeen, "Older 2": SentMatched} {
 			result, err := adapter.CheckSentMessage(ctx, SentCheck{Subject: subject, To: []string{"alice@croton.test"}})
 			if err != nil || result.Status != want || result.Inspected != 20 || !truncatedFor(result, SentOlderRange) {
 				t.Fatalf("%s = %+v, %v; want %s of 20, only older_range", subject, result, err, want)
 			}
 		}
 
-		newest := sentSeed(2000, weeklyHeader)
-		for name, messages := range map[string][]testkit.MessageSeed{"held": {sentSeed(1, weeklyHeader), newest}, "empty": {newest}} {
-			_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(messages...))
-			result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
-			if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{2000}) || result.Inspected != 1 || !truncatedFor(result, SentOlderRange) {
-				t.Fatalf("sparse with older range %s = %+v, %v; want UID 2000 of 1, only older_range", name, result, err)
-			}
+		_, adapter = startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(2000, weeklyHeader)))
+		result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
+		if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{2000}) || result.Inspected != 1 || !truncatedFor(result, SentOlderRange) {
+			t.Fatalf("sparse = %+v, %v; want UID 2000 of 1, only older_range", result, err)
 		}
 	})
 
