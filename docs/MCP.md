@@ -338,8 +338,9 @@ does not compare `Message-ID` or Date, so a fresh `Message-ID` alone does not
 guarantee another copy. It can also process both, for example once its record
 of the first has expired or Bridge has restarted. This is how that version
 behaves, not a guarantee that makes a retry safe. A copy missing from Sent
-does not settle an uncertain submission. Check separately, for example
-with the recipient, and never retry automatically.
+does not settle an uncertain submission. After an uncertain send, never resend,
+automatically or by hand, even if a separate check, for example with the
+recipient, finds no copy: the first may still arrive later.
 
 The bearer is checked at tool dispatch, again immediately before the quota
 reservation, again immediately before `MAIL FROM` and again immediately
@@ -1157,8 +1158,9 @@ Two identical calls that both return `accepted` are two submissions, each with
 a fresh `Message-ID`, not proof of two messages or of any delivery. As
 described in [Remote `send_forward`](#remote-send_forward), Bridge may suppress
 the repeat or process both, so repeating a call may add no copy or a duplicate.
-Neither `accepted` nor a copy missing from Sent is a reason to repeat it. Check
-separately first, and never retry automatically.
+Neither `accepted` nor a copy missing from Sent is a reason to repeat it. After
+an uncertain send, never resend, automatically or by hand, even if a separate
+check finds no copy: the first may still arrive later.
 
 Each call spends one slot, however many recipients it names, of the same
 rolling daily quota as `send_forward` on both transports, for the same Bridge
