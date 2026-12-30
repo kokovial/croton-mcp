@@ -715,7 +715,8 @@ func TestGetMessages(t *testing.T) {
 
 	// Words a raw BODY comparison misses, split by a quoted-printable soft
 	// break or hidden by base64, are found in the decoded text, and a phrase
-	// matches across any run of whitespace. A failed row has no textMatch.
+	// matches across any run of whitespace, in exactly the reads a call
+	// without findText makes: no whole message and no attachment.
 	t.Run("FindText", func(t *testing.T) {
 		t.Parallel()
 
@@ -726,20 +727,30 @@ func TestGetMessages(t *testing.T) {
 			encoded("quoted-printable", "Synthetic scout=\r\nmarker body"),
 			encoded("base64", base64.StdEncoding.EncodeToString([]byte("Synthetic SCOUTmarker body"))),
 			selectedBody("Wrapped", "Synthetic budget \r\n\r\n\t\u00a0review body"),
-			selectedBody("Joined", "Synthetic budgetreview body"),
-			selectedBody("Removed", "Synthetic scoutmarker body"))
-		if err := f.server.RemoveMessage("INBOX", 5); err != nil {
-			t.Fatal(err)
+			selectedBody("Joined", "Synthetic budgetreview body", "joined.bin"))
+		sent := func(before int) (commands []string) {
+			for _, command := range requireWire(t, f.server, before, true) {
+				_, raw, _ := strings.Cut(command.Raw, " ")
+				// The client orders these two FETCH items at random.
+				commands = append(commands, strings.Replace(raw, "RFC822.SIZE FLAGS", "FLAGS RFC822.SIZE", 1))
+			}
+			return commands
 		}
+		before := len(f.server.Commands())
+		getSelected(t, session, ids...)
+		plain := sent(before)
 		for term, want := range map[string]string{
-			"ScoutMarker":        "ok:found ok:found ok:not_found ok:not_found error:not_found",
-			"budget \t\n REVIEW": "ok:not_found ok:not_found ok:found ok:not_found error:not_found",
+			"ScoutMarker":        "ok:found ok:found ok:not_found ok:not_found",
+			"budget \t\n REVIEW": "ok:not_found ok:not_found ok:found ok:not_found",
 		} {
+			before := len(f.server.Commands())
 			if rows, truncated := findSelected(t, session, term, ids...); rows != want || truncated {
 				t.Fatalf("%q: rows = %s, truncated %v, want %s", term, rows, truncated, want)
 			}
+			if got := sent(before); !slices.Equal(got, plain) {
+				t.Fatalf("%q: findText sent %q, want %q", term, got, plain)
+			}
 		}
-		requireWire(t, f.server, 0, true)
 	})
 
 	// A miss is unknown when there was no text or the text, part or depth
@@ -790,6 +801,32 @@ func TestGetMessages(t *testing.T) {
 		_, session, ids = findFixture(t, bridge.BoundsPatch{}, selectedBody("Long", strings.Repeat("p", maxToolResultBytes)+selectedSentinel))
 		if row, truncated := findSelected(t, session, selectedSentinel, ids...); row != "ok:found" || truncated {
 			t.Fatalf("long text: row = %s, truncated %v", row, truncated)
+		}
+	})
+
+	// With findText, a stale ID's row keeps its code and a deadline-skipped
+	// row its status, neither with a textMatch.
+	t.Run("FindPartial", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		release, _ := holdSlow(options, &server, &armed)
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		server = f.server
+		t.Cleanup(release)
+		// Under the 4s item cap, so only the deadline ends the held read.
+		session := connectTestClient(t, Options{Mail: f.adapter, messagesDeadline: 2 * time.Second})
+		ids := selectedIDs(t, session)
+		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
+			t.Fatal(err)
+		}
+		armed.Store(true)
+
+		rows, truncated := findSelected(t, session, "Inbox one", ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Slow/1"], ids["INBOX/4"])
+		if rows != "ok:found error:stale_id error:timed_out skipped" || !truncated {
+			t.Fatalf("rows = %s, truncated %v", rows, truncated)
 		}
 	})
 
