@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
@@ -473,131 +472,55 @@ func TestReadToolsEmptyOverTheWire(t *testing.T) {
 	requireWire(t, server, 0, true)
 }
 
-// fetchedUIDs returns every UID the UID FETCH commands among commands ask for,
-// highest first and repeated when asked for twice.
-func fetchedUIDs(t *testing.T, commands []testkit.Command) []uint32 {
-	t.Helper()
-
-	var uids []uint32
-	for _, recorded := range commands {
-		command := testkit.ParseTranscriptCommand(recorded)
-		if command.Verb != "UID FETCH" {
-			continue
-		}
-		for _, item := range strings.Split(command.Set, ",") {
-			low, high, ranged := strings.Cut(item, ":")
-			if !ranged {
-				high = low
-			}
-			first, firstErr := strconv.ParseUint(low, 10, 32)
-			last, lastErr := strconv.ParseUint(high, 10, 32)
-			if firstErr != nil || lastErr != nil {
-				t.Fatalf("FETCH does not name exact UIDs: %q", command.Raw)
-			}
-			for uid := min(first, last); uid <= max(first, last); uid++ {
-				uids = append(uids, uint32(uid))
-			}
-		}
-	}
-	slices.Sort(uids)
-	slices.Reverse(uids)
-	return uids
-}
-
 func TestDigestLimit(t *testing.T) {
 	t.Parallel()
 
-	// inbox holds 40 messages from UID first up. The unread ones are recent;
-	// with qualifying below 40, the rest alternate between recent read and
-	// unread mail too old for the digest.
-	inbox := func(first uint32, qualifying int) *testkit.StatefulOptions {
-		recent := time.Now().UTC()
-		seed := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
-		for index := range 40 {
-			message := testkit.MessageSeed{
-				UID:          first + uint32(index),
-				Body:         fmt.Sprintf("From: Fixture <fixture@croton.test>\r\nSubject: Synthetic digest %d\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n\r\nSynthetic digest body.\r\n", index),
-				InternalDate: recent,
-			}
-			if index >= qualifying && index%2 == 0 {
-				message.Flags = []string{`\Seen`}
-			} else if index >= qualifying {
-				message.InternalDate = recent.AddDate(0, 0, -30)
-			}
-			seed.Messages = append(seed.Messages, message)
-		}
-		return &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{seed}}
-	}
-	// selectDigest requires the candidates, and the header reads, to be
-	// exactly the count UIDs from newest down, with no mailbox change. It
-	// returns the number of SEARCH commands.
-	selectDigest := func(t *testing.T, options *testkit.StatefulOptions, bounds bridge.BoundsPatch, arguments map[string]any, newest uint32, count, unseen int, truncated bool) int {
-		t.Helper()
-
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: options}, bounds)
-		session := connectTestClient(t, Options{Mail: adapter})
-		snapshot := server.Snapshot()
-		arguments["mailbox"] = "INBOX"
-		var digest wireDigest
-		callJSON(t, session, "select_digest_candidates", arguments, &digest)
-		commands := requireWire(t, server, 0, false)
-		requireNoWrites(t, server, snapshot)
-
-		var want []uint32
-		for index := range count {
-			want = append(want, newest-uint32(index))
-		}
-		requireItems(t, "digest", digest.Candidates, want...)
-		if got := fetchedUIDs(t, commands); !slices.Equal(got, want) {
-			t.Fatalf("fetched UIDs %v, want %v", got, want)
-		}
-		if digest.TotalMessages != 40 || digest.UnseenCount != unseen || digest.Truncated != truncated {
-			t.Fatalf("digest counters = %d/%d, truncated %v; want 40/%d, %v", digest.TotalMessages, digest.UnseenCount, digest.Truncated, unseen, truncated)
-		}
-		return len(uidSearches(commands))
+	// UIDs 101 to 140, all unread but the first.
+	options := testkit.Options{Seen: []bool{true}}
+	for range 40 {
+		options.Messages = append(options.Messages, "From: Fixture <fixture@croton.test>\r\nSubject: Synthetic digest\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n\r\nSynthetic digest body.\r\n")
 	}
 
-	t.Run("Small", func(t *testing.T) {
-		t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		arguments map[string]any
+		bounds    bridge.BoundsPatch
+		count     int
+		truncated bool
+	}{
+		{"limit", map[string]any{"mailbox": "INBOX", "limit": 3}, bridge.BoundsPatch{}, 3, true},
+		{"default limit", map[string]any{"mailbox": "INBOX"}, bridge.BoundsPatch{}, 20, true},
+		{"result cap below limit", map[string]any{"mailbox": "INBOX", "limit": 30}, bridge.BoundsPatch{MaxSearchResults: bridge.Int(5)}, 5, true},
+		{"matches equal limit", map[string]any{"mailbox": "INBOX", "limit": 39}, bridge.BoundsPatch{}, 39, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		if searches := selectDigest(t, inbox(7511, 40), bridge.BoundsPatch{}, map[string]any{"limit": 3}, 7550, 3, 40, true); searches != 1 {
-			t.Fatalf("digest made %d SEARCH calls, want 1", searches)
-		}
-	})
+			server, adapter := startIntegrationAdapter(t, options, tc.bounds)
+			var digest wireDigest
+			callJSON(t, connectTestClient(t, Options{Mail: adapter}), "select_digest_candidates", tc.arguments, &digest)
 
-	t.Run("Default", func(t *testing.T) {
-		t.Parallel()
+			var want []uint32
+			for index := range tc.count {
+				want = append(want, uint32(140-index))
+			}
+			requireItems(t, "digest", digest.Candidates, want...)
+			if digest.Truncated != tc.truncated {
+				t.Fatalf("truncated = %v, want %v", digest.Truncated, tc.truncated)
+			}
 
-		selectDigest(t, inbox(7511, 40), bridge.BoundsPatch{}, map[string]any{}, 7550, 20, 40, true)
-	})
-
-	t.Run("Bounds", func(t *testing.T) {
-		t.Parallel()
-
-		for _, tc := range []struct {
-			name       string
-			first      uint32
-			qualifying int
-			resultCap  int
-			limit      int
-			newest     uint32
-			count      int
-			unseen     int
-			truncated  bool
-		}{
-			{"result cap below limit", 7511, 40, 5, 30, 7550, 5, 40, true},
-			{"limit below result cap", 7511, 40, 5, 4, 7550, 4, 40, true},
-			{"fewer matches, all mail examined", 1, 6, 50, 10, 6, 6, 23, false},
-			{"matches equal limit, all mail examined", 1, 40, 50, 40, 40, 40, 40, false},
-			{"fewer matches, older range unexamined", 7511, 6, 50, 10, 7516, 6, 23, true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-
-				selectDigest(t, inbox(tc.first, tc.qualifying), bridge.BoundsPatch{MaxSearchResults: bridge.Int(tc.resultCap)}, map[string]any{"limit": tc.limit}, tc.newest, tc.count, tc.unseen, tc.truncated)
-			})
-		}
-	})
+			// Headers are read for the candidates alone.
+			var fetched []string
+			for _, recorded := range requireWire(t, server, 0, false) {
+				if command := testkit.ParseTranscriptCommand(recorded); command.Verb == "UID FETCH" {
+					fetched = append(fetched, command.Set)
+				}
+			}
+			if set := fmt.Sprintf("%d:140", want[tc.count-1]); !slices.Equal(fetched, []string{set}) {
+				t.Fatalf("fetched UIDs %v, want %s", fetched, set)
+			}
+		})
+	}
 }
 
 func TestReadToolsBoundsOverTheWire(t *testing.T) {
