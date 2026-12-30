@@ -82,12 +82,12 @@ type ThreadLinks struct {
 
 // SearchThreadLinks finds messages whose Message-ID, In-Reply-To or
 // References header contains one of query.Seeds, with one UID SEARCH per
-// descending UID window and no FETCH. IMAP matches substrings without
-// regard to case, so a candidate is only a claim to check against its exact
-// header tokens. An empty mailbox is not searched. A mailbox whose EXAMINE
-// is refused and that a fresh LIST does not show as selectable, because it
-// no longer lists it, lists it \Noselect or \NonExistent, or stops at its
-// bounds, fails as CodeMailboxNotFound.
+// descending UID window, as wide as maxSearchResponseBytes allows, and no
+// FETCH. IMAP matches substrings without regard to case, so a candidate is
+// only a claim to check against its exact header tokens. An empty mailbox is
+// not searched. A mailbox whose EXAMINE is refused and that a fresh LIST does
+// not show as selectable, because it no longer lists it, lists it \Noselect
+// or \NonExistent, or stops at its bounds, fails as CodeMailboxNotFound.
 func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQuery) (ThreadLinks, error) {
 	if query.Mailbox == "" {
 		return ThreadLinks{}, errorCode(CodeMailboxNotFound)
@@ -140,8 +140,8 @@ func (adapter *Adapter) SearchThreadLinks(ctx context.Context, query ThreadLinkQ
 		var found []uint32
 		for windows := 0; remaining > 1 && windows < maxSearchWindows && len(found) < query.Limit; windows++ {
 			start := uint32(1)
-			if remaining > searchWindowWidth {
-				start = remaining - searchWindowWidth
+			if width := searchWidth(remaining-1, maxSearchResponseBytes); remaining > width {
+				start = remaining - width
 			}
 			window := uidWindow{Start: start, End: remaining - 1}
 			uids, err := session.UIDSearchWindow(operationContext, SearchQuery{linkSeeds: query.Seeds}, window, window.width())
