@@ -67,12 +67,9 @@ func (adapter *Adapter) SaveDraft(ctx context.Context, login, sender, message st
 	}
 
 	outcome, receipt, err := adapter.appendDraft(ctx, session, closed, target, message)
-	if err != nil || outcome != "accepted" {
-		return outcome, "", err
-	}
-	// The draft is saved whether or not its receipt makes an ID.
+	// The outcome stands whether or not its receipt makes an ID.
 	identifier, _ := adapter.encodeMessageID(messageIDPayload{Mailbox: target, UIDValidity: receipt.UIDValidity, UID: receipt.UID, Account: worker.account})
-	return outcome, identifier, nil
+	return outcome, identifier, err
 }
 
 // DraftTimeout is the allowance for one draft APPEND or SMTP submission,
