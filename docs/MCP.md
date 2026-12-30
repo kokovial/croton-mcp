@@ -887,12 +887,10 @@ or other filters.
 
 It searches the mailboxes one after another, never concurrently, each as one
 `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows and the metadata
-and structure `UID FETCH`es. As in `search_mail`, `text` compares the encoded
-message, so an empty result does not prove a word is absent; check messages
-found by `sender` or date with [`get_messages`](#get_messages) and
-`findText`. With or without `text`, its SEARCH response cap
-and window widths are those `search_mail` has with `text`. It never reads a
-body or sets `\Seen`, never examines a mailbox it was not given, and holds at
+and structure `UID FETCH`es. As in [`search_mail`](#search_mail), an empty
+`text` result does not prove a word is absent. With or without `text`, its
+SEARCH response cap and window widths are those `search_mail` has with
+`text`. It never reads a body or sets `\Seen`, never examines a mailbox it was not given, and holds at
 most one Bridge session, and over a public listener one active read, at a
 time.
 

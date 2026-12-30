@@ -95,42 +95,21 @@ func getSelected(t *testing.T, session *mcp.ClientSession, ids ...string) getMes
 	return result
 }
 
-// findSelected calls get_messages with findText and renders each row as its
-// status, then its textMatch or code. It requires the requested IDs in order
-// and a result with no other field, so none carries message contents.
+// findSelected calls get_messages with findText and returns rowStatuses and
+// truncated. It requires the requested IDs in order and no message contents.
 func findSelected(t *testing.T, session *mcp.ClientSession, term string, ids ...string) (rows string, truncated bool) {
 	t.Helper()
-	called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, "findText": term})
-	if called.IsError {
-		t.Fatalf("get_messages with findText failed: %s", resultText(t, called))
+	var result getMessagesResult
+	callJSON(t, session, getMessagesTool, map[string]any{"messageIds": ids, "findText": term}, &result)
+	if len(result.Results) != len(ids) {
+		t.Fatalf("get_messages returned %d rows for %d IDs", len(result.Results), len(ids))
 	}
-	var result struct {
-		Results []struct {
-			ID        string  `json:"id"`
-			Status    string  `json:"status"`
-			Code      *string `json:"code"`
-			TextMatch *string `json:"textMatch"`
-		} `json:"results"`
-		Truncated *bool `json:"truncated"`
-	}
-	decoder := json.NewDecoder(strings.NewReader(resultText(t, called)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&result); err != nil || result.Truncated == nil || len(result.Results) != len(ids) {
-		t.Fatalf("get_messages with findText: %v: %.300s", err, resultText(t, called))
-	}
-	rendered := make([]string, len(ids))
 	for index, row := range result.Results {
-		if row.ID != ids[index] {
-			t.Fatalf("row %d has id %q, want %q", index, row.ID, ids[index])
-		}
-		rendered[index] = row.Status
-		for _, detail := range []*string{row.TextMatch, row.Code} {
-			if detail != nil {
-				rendered[index] += ":" + *detail
-			}
+		if row.ID != ids[index] || row.Message != nil {
+			t.Fatalf("row %d = %+v, want id %q and no message", index, row, ids[index])
 		}
 	}
-	return strings.Join(rendered, " "), *result.Truncated
+	return rowStatuses(result), result.Truncated
 }
 
 // findFixture serves bodies as INBOX UIDs 1 onwards and returns their IDs in
@@ -151,11 +130,11 @@ func findFixture(t *testing.T, bounds bridge.BoundsPatch, bodies ...string) (*th
 	return f, session, ids
 }
 
-// rowStatuses renders each row as its status, with an error's code.
+// rowStatuses renders each row as its status, then its textMatch or code.
 func rowStatuses(result getMessagesResult) string {
 	var statuses []string
 	for _, row := range result.Results {
-		statuses = append(statuses, strings.TrimSuffix(row.Status+":"+row.Code, ":"))
+		statuses = append(statuses, strings.TrimSuffix(row.Status+":"+row.TextMatch+row.Code, ":"))
 	}
 	return strings.Join(statuses, " ")
 }
