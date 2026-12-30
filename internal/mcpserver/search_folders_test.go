@@ -263,6 +263,10 @@ func TestSearchFolders(t *testing.T) {
 				var cursors []map[string]string
 				mailboxes = nil
 				for _, row := range page.Folders {
+					// Only an exhausted row may end without a cursor.
+					if row.Status != threadFolderSearched || row.Truncated != (row.NextCursor != "") {
+						t.Fatalf("%v call %d row = %+v", test.filters, call, row)
+					}
 					paged[row.Mailbox] = append(paged[row.Mailbox], folderUIDs(row)...)
 					if row.NextCursor != "" {
 						mailboxes, cursors = append(mailboxes, row.Mailbox), append(cursors, folderCursor(row.Mailbox, row.NextCursor))
