@@ -127,9 +127,12 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A stored grant to read and send gains preview_forward without pairing
+	// again.
+	sendReads := append(slices.Clone(readTools), previewForwardTool)
 	tools := map[string][]string{
 		"mail.read mail.organize": slices.Concat(readTools, organizeGroup),
-		"mail.read mail.send":     slices.Concat(readTools, sendTools),
+		"mail.read mail.send":     slices.Concat(sendReads, sendTools),
 		"mail.read mail.draft":    slices.Concat(readTools, []string{createDraftTool, listSenderAddressesTool}),
 		"mail.read":               readTools,
 	}
@@ -165,7 +168,7 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		}
 		session := seenClient(t, server, token, "2026-07-28")
 		requireCatalog(t, session, tools[scope]...)
-		for _, name := range slices.Concat(readTools, organizeGroup, sendTools) {
+		for _, name := range slices.Concat(sendReads, organizeGroup, sendTools) {
 			// A granted tool's handler refuses this argument.
 			want := errAccessDenied
 			if slices.Contains(tools[scope], name) {
@@ -228,7 +231,8 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		// A valid call to each granted writer passes the authority's dispatch
 		// with the bearer refreshed before the restart.
 		t.Run(c.Scope, func(t *testing.T) {
-			requireWriteCalls(t, a, origin, settings, c.Access, tools[c.Scope][len(readTools):])
+			writers := slices.DeleteFunc(slices.Clone(tools[c.Scope]), func(name string) bool { return slices.Contains(sendReads, name) })
+			requireWriteCalls(t, a, origin, settings, c.Access, writers)
 		})
 		access, _ := refresh(c.Client, c.Refresh, c.Scope)
 		requireGrant(access, c.Scope)

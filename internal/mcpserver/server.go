@@ -51,7 +51,7 @@ type Options struct {
 	mailboxes    MailboxManager
 	// Forward enables inline preview only in the local stdio session.
 	Forward *ForwardPreviews
-	// smtp registers the remote send_forward, send_mail,
+	// smtp registers the remote send_forward, preview_forward, send_mail,
 	// send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
 	// forward_with_attachments, reply_all_mail, send_draft and unsubscribe.
 	// Only NewHTTP sets it, and Mail then also reads and submits forwards,
@@ -248,6 +248,7 @@ func New(options Options) *Server {
 	}
 	if options.smtp != nil {
 		registerRemoteForward(sdkServer, options)
+		registerPreviewForward(sdkServer, options)
 		mail, _ := options.Mail.(*bridge.Adapter)
 		registerSendMail(sdkServer, options, mail, *options.smtp)
 		registerSendAttachments(sdkServer, options, mail, *options.smtp)

@@ -45,12 +45,12 @@ func TestSendScopes(t *testing.T) {
 		for scope, tools := range narrowSendTools {
 			t.Run(scope, func(t *testing.T) {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
-				requireCatalog(t, session, slices.Concat(readTools, tools)...)
-				requireWithheld(t, f, p, &audit, session, scopedWriters, tools)
-				sends, quota := slices.Contains(tools, sendDraftTool), ""
+				sends, quota, reads := slices.Contains(tools, sendDraftTool), "", readTools
 				if sends {
-					quota = "checked"
+					quota, reads = "checked", append(slices.Clone(readTools), previewForwardTool)
 				}
+				requireCatalog(t, session, slices.Concat(reads, tools)...)
+				requireWithheld(t, f, p, &audit, session, scopedWriters, tools)
 				requireStatus(t, session, false, sends, quota)
 
 				// Alone, the scope brings no reads.
@@ -207,7 +207,7 @@ func testSortAndSend(t *testing.T, requested string) {
 			t.Fatalf("%s: bearer has %v, want %q", label, access.Scopes, sortAndSendScope)
 		}
 		session := seenClient(t, authorityEndpoint(t, a, origin, settings, adapter, p.config, exportDir), token, "2026-07-28")
-		requireCatalog(t, session, slices.Concat(readTools, granted)...)
+		requireCatalog(t, session, slices.Concat(readTools, []string{previewForwardTool}, granted)...)
 		connections := bridgeConnections(f)
 		requireRefused(t, session, destructive...)
 		requireToolError(t, callTool(t, session, unsubscribeTool, map[string]any{"messageId": f.id}), errAccessDenied)
