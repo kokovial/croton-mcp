@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/wevial/croton-mcp/bridge"
 )
@@ -34,13 +35,23 @@ const (
 	selectedMessageSkipped = "skipped"
 )
 
+// Closed textMatch values: the message's normalized text holds findText, it
+// does not, or it has no text or was cut, so a miss proves nothing.
+const (
+	textMatchFound    = "found"
+	textMatchNotFound = "not_found"
+	textMatchUnknown  = "unknown"
+)
+
 // selectedMessageResult is one requested ID's row. Only an ok row carries a
-// message and only an error row a code.
+// message, or with findText a textMatch in its place, and only an error row
+// a code.
 type selectedMessageResult struct {
-	ID      string            `json:"id"`
-	Status  string            `json:"status"`
-	Code    string            `json:"code,omitempty"`
-	Message *getMessageResult `json:"message,omitempty"`
+	ID        string            `json:"id"`
+	Status    string            `json:"status"`
+	Code      string            `json:"code,omitempty"`
+	Message   *getMessageResult `json:"message,omitempty"`
+	TextMatch string            `json:"textMatch,omitempty"`
 }
 
 type getMessagesResult struct {
@@ -54,9 +65,10 @@ func getMessagesToolDefinition() toolDefinition {
 	maximum := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        getMessagesTool,
-		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(map[string]json.RawMessage{
 			"messageIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
+			"findText":   searchTermSchema(maxSearchTermBytes),
 		}, []string{"messageIds"}),
 		run: runGetMessages,
 	}
@@ -72,10 +84,16 @@ func getMessagesToolDefinition() toolDefinition {
 func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		MessageIDs []string `json:"messageIds"`
+		FindText   *string  `json:"findText"`
 	}
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds") || !validMessageSelection(input.MessageIDs) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "findText") || !validMessageSelection(input.MessageIDs) {
 		return nil, errInvalidArgument
 	}
+	term, ok := searchTerm(input.FindText, maxSearchTermBytes)
+	if !ok || input.FindText != nil && strings.TrimSpace(term) == "" {
+		return nil, errInvalidArgument
+	}
+	term = foldText(term)
 
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -102,7 +120,12 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 		case err == nil && message == nil:
 			return nil, errUnavailable
 		case err == nil:
-			row.Status, row.Message = selectedMessageOK, message
+			row.Status = selectedMessageOK
+			if input.FindText != nil {
+				row.TextMatch = matchText(message, term)
+			} else {
+				row.Message = message
+			}
 			result.Truncated = result.Truncated || message.Truncated
 		case errors.Is(ctx.Err(), context.Canceled):
 			return nil, errCanceled
@@ -117,6 +140,37 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	}
 
 	return result, ""
+}
+
+// matchText reports whether message's text holds term, already folded. A hit
+// wins over any cut.
+func matchText(message *getMessageResult, term string) string {
+	switch {
+	case strings.Contains(foldText(message.Text), term):
+		return textMatchFound
+	case message.TextSource == string(bridge.TextSourceNone) || message.Truncation.Text || message.Truncation.MIMEParts || message.Truncation.MIMEDepth:
+		return textMatchUnknown
+	default:
+		return textMatchNotFound
+	}
+}
+
+// foldText lowercases value and turns each run of whitespace into one space,
+// so a phrase wrapped across lines still matches.
+func foldText(value string) string {
+	var folded strings.Builder
+	spaced := false
+	for _, char := range strings.ToLower(value) {
+		space := unicode.IsSpace(char)
+		switch {
+		case !space:
+			folded.WriteRune(char)
+		case !spaced:
+			folded.WriteByte(' ')
+		}
+		spaced = space
+	}
+	return folded.String()
 }
 
 func validMessageSelection(identifiers []string) bool {

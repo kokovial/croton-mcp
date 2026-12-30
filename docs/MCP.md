@@ -525,7 +525,7 @@ client that may also send forwards has one more read,
 | `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false) |
-| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes) |
+| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `findText` (1–1024 bytes, not blank) |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -676,6 +676,12 @@ and `text` matches the message body, each through the IMAP `SEARCH` key of
 the same meaning (`FROM`, `SUBJECT`, `TO`, `CC`, `BODY`). Bridge decides how a
 term matches. An empty `text`, `to` or `cc` fails with `invalid_argument`.
 
+`text` compares the encoded message, not the text a reader sees. A
+quoted-printable soft line break can split a word and base64 hides every
+word, so an empty result does not prove a word is absent. To check, search by
+`sender` or date without `text`, then pass up to ten result IDs to
+[`get_messages`](#get_messages) with `findText`.
+
 `senderAny` keeps messages whose `From` header contains any of its 2 to 4
 terms, each matched like `sender`, as one nested `OR` of `FROM` keys;
 `excludeSubject` drops messages whose `Subject` header contains it, through
@@ -796,7 +802,9 @@ section was cut is then never listed.
 `messageIds`, 1 to 10 distinct opaque IDs of 1 to 1366 bytes each. A
 missing, null or empty list, more than 10 IDs, a duplicate, a blank or
 overlong ID, or any other argument, including `messageIds` spelled in another
-case, fails with `invalid_argument` before any IMAP command.
+case, fails with `invalid_argument` before any IMAP command. So does a
+`findText` that is null, not a string, empty, only whitespace or over 1024
+UTF-8 bytes.
 
 It reads the messages one after another, never concurrently, each exactly as
 [`get_message`](#get_message) does: `EXAMINE`, the UID check,
@@ -839,6 +847,28 @@ neither is left, it replaces the largest message's row with `{"id",
 "status": "error", "code": "bounds_exceeded"}`, so every requested ID keeps
 its row. Shrinking sets the overall `truncated`.
 
+With `findText`, each `ok` row has `textMatch` in place of `message`, so the
+result holds no message content and needs no output shrinking. The reads,
+limits, statuses and codes are otherwise the same, and `truncated` is still
+set when a row was skipped or a message read was cut. `findText` is a literal
+substring, not a pattern, compared with the message's whole `text`, before
+any output shrinking, after Go `strings.ToLower` on both and with each run of whitespace
+in both turned into one space, so a phrase wrapped across lines still
+matches. `textMatch` is:
+
+- `found` when `text` contains it, even if the message was cut.
+- `unknown` when it does not, but `textSource` is `none` or `truncation` has
+  `text`, `mimeParts` or `mimeDepth`, so the words may be in a part that was
+  not read.
+- `not_found` otherwise. A cut header, reference or attachment list does not
+  make it `unknown`.
+
+`not_found` covers only the `text` `get_messages` would show: the one
+`text/plain` or `text/html` section it selects, not the message's other text
+sections, headers, or attachment names or contents. In `html` text a space
+separates text nodes, so a word styled in part, as in `<b>in</b>voice`, is
+split there and not found whole.
+
 ### `search_folders`
 
 `search_folders` searches several named mailboxes in one call. It takes
@@ -857,9 +887,10 @@ or other filters.
 
 It searches the mailboxes one after another, never concurrently, each as one
 `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows and the metadata
-and structure `UID FETCH`es. With or without `text`, its SEARCH response cap
-and window widths are those `search_mail` has with `text`. It never reads a
-body or sets `\Seen`, never examines a mailbox it was not given, and holds at
+and structure `UID FETCH`es. As in [`search_mail`](#search_mail), an empty
+`text` result does not prove a word is absent. With or without `text`, its
+SEARCH response cap and window widths are those `search_mail` has with
+`text`. It never reads a body or sets `\Seen`, never examines a mailbox it was not given, and holds at
 most one Bridge session, and over a public listener one active read, at a
 time.
 
