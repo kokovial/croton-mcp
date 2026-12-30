@@ -274,7 +274,7 @@ func TestEditDraftParts(t *testing.T) {
 	})
 
 	t.Run("Types", func(t *testing.T) {
-		pdf, png, octet := "application/pdf", "image/png", "application/octet-stream"
+		pdf, png, heic, octet := "application/pdf", "image/png", "image/heic", "application/octet-stream"
 		chart, payload, stored := exportPayload(800), exportPayload(900), exportPayload(600)
 		dotted, upper := pngBytes(t, 3, 2), pngBytes(t, 5, 4)
 		to, cc := []string{"a@example.test"}, []string{"c@example.test"}
@@ -373,7 +373,7 @@ func TestEditDraftParts(t *testing.T) {
 			f.requireEditRefused(t, reads)
 		}
 
-		// Incomplete pairs, a dotted typed add, a kept name with a path
+		// Incomplete pairs, a dotted or HEIC typed add, a kept name with a path
 		// separator or an unknown suffix, an empty type, mismatched typed
 		// names, a contentType inside add, and names alike in any case,
 		// generated ones included, are refused before any Bridge command.
@@ -383,6 +383,7 @@ func TestEditDraftParts(t *testing.T) {
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0]}, "contentType": png}},
 			{map[string]any{"add": map[string]any{"messageId": f.id, "partId": added[0], "filename": "chart.png", "contentType": png}}},
 			{typed(add(f.id, added[0]), "chart.v2.png", png)},
+			{typed(add(f.id, added[0]), "chart.heic", heic)},
 			{typed(keep(kept[5]), "dir/plot.PNG", png)},
 			{typed(keep(kept[0]), "report.pdf", png)},
 			{typed(keep(kept[0]), "report.PDF", "")},
@@ -416,6 +417,36 @@ func TestEditDraftParts(t *testing.T) {
 		requireEdit(t, callTool(t, local, editDraftTool, args(pairs...)), "accepted", bridge.OutcomeApplied, "")
 		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
 		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), want)
+
+		// Recognized uploads keep their names, types and bytes, HEIC included,
+		// only as exactly the listed pairs: another spelling or a generic
+		// type writes nothing.
+		want = []sentFile{{"IMG.1.HEIC", heic, heicPhoto()}, {"IMG_2.JPG", "image/jpeg", jpegBytes(3, 2)}, {"report.pdf", pdf, pdfBytes(700)}}
+		parts, pairs = nil, nil
+		for index, file := range want {
+			parts = append(parts, filePart(file.filename, file.contentType, file.content))
+			pairs = append(pairs, typed(keep(kept[index]), file.filename, file.contentType))
+		}
+		serve(parts...)
+		f.takeLog()
+		requireEdit(t, callTool(t, local, editDraftTool, args(pairs...)), "accepted", bridge.OutcomeApplied, "")
+		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
+		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), want)
+		for index, spelling := range []string{"IMG.1.heic", "IMG_2.jpg", "report.PDF"} {
+			for _, choice := range []map[string]any{
+				typed(keep(kept[index]), spelling, want[index].contentType),
+				{"keep": kept[index], "filename": want[index].filename},
+			} {
+				changed := slices.Clone(pairs)
+				changed[index] = choice
+				requireToolError(t, callTool(t, local, editDraftTool, args(changed...)), errInvalidArgument)
+				f.requireEditRefused(t, f.wholeDraftReads())
+			}
+			changed := slices.Clone(pairs)
+			changed[index] = typed(keep(kept[index]), want[index].filename, octet)
+			requireToolError(t, callTool(t, local, editDraftTool, args(changed...)), errInvalidArgument)
+			f.requireEditRefused(t, nil)
+		}
 
 		// A kept pair whose filename BODYSTRUCTURE truncated is refused,
 		// though the same file is kept under a generated name; a kept name

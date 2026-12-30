@@ -1848,9 +1848,9 @@ and one approved sender for the login that the credential helper prints:
 3. The client finds the draft with `search_mail` on the Drafts mailbox and
    calls `list_attachments` with that `messageId` and
    `"draftFingerprints": true`. It returns three entries in upload order,
-   each with an opaque `partId`, the `filename`, `contentType`
-   `application/octet-stream`, the `decodedSize` and the `sha256` of the
-   stored bytes.
+   each with an opaque `partId`, the `filename`, the `contentType` under
+   which Croton [saved it](#uploaded-file-types), the `decodedSize` and the
+   `sha256` of the stored bytes.
 4. A client with `mail.send` or `mail.send.messages` calls `send_draft`. This is a separate write
    that the client must ask the owner to approve, showing every argument:
 
@@ -1862,9 +1862,9 @@ and one approved sender for the login that the credential helper prints:
      "subject": "Files",
      "text": "Hello",
      "attachments": [
-       {"partId": "PART-ID-1", "filename": "report.pdf", "contentType": "application/octet-stream", "decodedSize": 1200, "sha256": "SHA256-1"},
+       {"partId": "PART-ID-1", "filename": "report.pdf", "contentType": "application/pdf", "decodedSize": 1200, "sha256": "SHA256-1"},
        {"partId": "PART-ID-2", "filename": "notes.txt", "contentType": "application/octet-stream", "decodedSize": 800, "sha256": "SHA256-2"},
-       {"partId": "PART-ID-3", "filename": "photo.jpg", "contentType": "application/octet-stream", "decodedSize": 2400, "sha256": "SHA256-3"}
+       {"partId": "PART-ID-3", "filename": "photo.jpg", "contentType": "image/jpeg", "decodedSize": 2400, "sha256": "SHA256-3"}
      ]
    }
    ```
@@ -2224,8 +2224,8 @@ by each file in order as base64 `application/octet-stream` with
 then every file's headers are encoded as [`send_draft`](#send_draft) encodes
 them, the generated ones included. Uploaded files
 follow in the upload's order, each an attachment with its own headers, under
-its uploaded name: a [verified PNG](#uploaded-pngs) as `image/png` and any
-other file as `application/octet-stream`. The draft holds
+its uploaded name: a [recognized](#uploaded-file-types) PNG, JPEG, HEIC or PDF
+under its own type and any other file as `application/octet-stream`. The draft holds
 its own copies of the decoded bytes, so it no longer depends on the source
 message, and [`list_attachments`](#list_attachments) with
 `draftFingerprints` identifies them by their bytes. The sender's file names,
@@ -2302,29 +2302,36 @@ Bridge command, with the same refusal, and once more before returning the ID.
 If either is gone by that last check, the draft stays saved and the result is
 `accepted` alone.
 
-#### Uploaded PNGs
+#### Uploaded file types
 
 Croton ignores any type the uploader declares. Once the whole batch passes the
-name, count and size limits, on every upload route, it saves a file as
-`image/png` only when all of these hold:
+name, count and size limits, on every upload route, it labels each file by its
+last suffix, in any ASCII case, and its content together:
 
-- its name ends in `.png`, in any ASCII case;
-- its PNG header gives at most 8192 pixels per side and at most 8,388,608
-  pixels in all, checked before any pixel is decoded;
-- it decodes completely, through its final `IEND` chunk, with no bytes after
-  it.
+| Suffix | `contentType` | The content must |
+| --- | --- | --- |
+| `.png` | `image/png` | give at most 8192 pixels per side and at most 8,388,608 pixels in all in its header, checked before any pixel is decoded, then decode completely, through its final `IEND` chunk, with no bytes after it |
+| `.jpg` or `.jpeg` | `image/jpeg` | run marker by marker from its start through one baseline, extended or progressive 8-bit frame with positive dimensions and at least one scan to the end-of-image marker; anything may follow, such as the second JPEG some phones append |
+| `.pdf` | `application/pdf` | start with a `%PDF-` version header and end in `%%EOF`, with only white space after it |
+| `.heic` | `image/heic` | consist of whole boxes with explicit sizes up to its last byte, name the `heic` brand, list at most 2048 items, and have one primary item that is an `hvc1` image or a grid whose tiles, at least one, are all `hvc1` images |
 
-Any other file, including a damaged or larger PNG, another image type or a PNG
-under another name, is not refused or dropped for it: it is saved as
+Any other file, including a damaged or truncated one, a larger PNG, another file
+type or one under another suffix, is not refused or dropped for it: it is saved as
 `application/octet-stream`. Either way it stays an attachment, never shown
-inline, with its uploaded name and exact bytes, which Croton never re-encodes.
+inline, with its uploaded name and exact bytes, which Croton never re-encodes
+or converts. The type is only a label: Croton does not decode JPEG or HEIC
+pixels, look inside a PDF or check the data of a HEIC item, so it does not show
+that a file is valid or safe.
+
 `list_attachments` with `draftFingerprints` lists the saved type, and
 [`send_draft`](#send_draft) must approve exactly that type.
-[`edit_draft`](#edit_draft) keeps the name of an `image/png` file, including one
-with an uppercase suffix or a dot in its stem, only together with its type and
-under its own ASCII name rules. A file with any other name, such as one with a
-space, can be kept there only without `filename`, as
-`application/octet-stream` under a generated name.
+[`edit_draft`](#edit_draft) keeps the name of an uploaded file saved as
+`image/png`, `image/jpeg`, `image/heic` or `application/pdf`, including one with
+an uppercase suffix or a dot in its stem, only when `contentType` is given
+alongside `filename`; `filename` alone is only for a file saved as
+`application/octet-stream`. Its own ASCII name rules apply. A file with any
+other name, such as one with a space, can be kept there only without
+`filename`, as `application/octet-stream` under a generated name.
 
 #### Files from the chat
 
@@ -2518,10 +2525,12 @@ inside `add`, in one of two ways:
 - `filename` with `contentType`, beside `keep` or `add`, keeps both. They
   must be exactly the `filename` and `contentType` that `list_attachments`
   listed for that part, and the name must end in a suffix that fixes the bare
-  `contentType` in the [`create_draft`](#create_draft) `partMetadata` table.
+  `contentType` in the [`create_draft`](#create_draft) `partMetadata` table,
+  or, only beside `keep`, in `.heic` with `image/heic`. An uploaded PDF, PNG,
+  JPEG or HEIC that Croton [recognized](#uploaded-file-types) needs both.
   Beside `keep`, the name follows the `filename` alone rule above, so
   internal dots are allowed, and its suffix may be in any ASCII case, such as
-  `report.v2.PDF`, `scan.JpEg` or `plot.PNG`, still spelled exactly as
+  `report.v2.PDF`, `scan.JpEg` or `IMG.1.HEIC`, still spelled exactly as
   listed. Beside `add`, the name follows the `partMetadata` rules, so no dot
   in the stem and a lowercase suffix.
 

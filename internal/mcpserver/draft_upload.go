@@ -91,9 +91,8 @@ func (uploads *DraftUploads) Release() {
 
 // Keep fills the reserved slot with one to ten exclusively owned nonempty
 // files totaling at most owneroauth.MaxUploadBytes, under their filenames
-// as image/png for a verifiedPNG and application/octet-stream for any other,
-// bound to the current Bridge login and session and, when set, to live. It
-// keeps all of them, unchanged, or none.
+// and each as its uploadType, bound to the current Bridge login and session
+// and, when set, to live. It keeps all of them, unchanged, or none.
 func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, contents [][]byte, live func() bool) (owneroauth.DraftUpload, bool) {
 	if len(contents) == 0 || len(contents) > owneroauth.MaxUploadFiles || len(filenames) != len(contents) {
 		return owneroauth.DraftUpload{}, false
@@ -111,11 +110,9 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		upload.Files[index] = owneroauth.DraftUploadFile{Filename: filenames[index], DecodedSize: len(content), SHA256: hex.EncodeToString(sum[:])}
 		total += len(content)
 	}
-	// Only a batch within every limit is decoded, one file at a time.
+	// Only a batch within every limit is recognized, one file at a time.
 	for index, content := range contents {
-		if verifiedPNG(filenames[index], content) {
-			fields[index], _ = fileHeaders(filenames[index], "image/png")
-		}
+		fields[index], _ = fileHeaders(filenames[index], uploadType(filenames[index], content))
 	}
 	login, closed, err := uploads.mail.Sender(ctx)
 	if err != nil || !bridge.ValidForwardMailbox(login) {
