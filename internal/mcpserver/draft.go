@@ -115,25 +115,10 @@ func registerCreateDraft(server *mcp.Server, options Options, mail *bridge.Adapt
 // address from names that the owner approved for it, reads the selected
 // files, if any, freezes its MIME and appends it once on that login's
 // session. With uploads, an uploadId instead takes the owner's files and the
-// login and session they were bound to. returnId refuses a caller that may
-// not read before any of that, and adds the ID only while it still may.
+// login and session they were bound to. returnId adds the ID only while the
+// caller may still read; scopedTools has already refused one that may not.
 func createDraft(ctx context.Context, mail *bridge.Adapter, uploads *DraftUploads, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
-	var in createDraftCall
-	code := errInvalidArgument
-	var message forwardPreview
-	var approved []bridge.AttachmentMetadata
-	fields := []string{"subject", "text", "to", "cc", "messageId", "partIds", "partMetadata", "from", "returnId"}
-	if uploads != nil {
-		fields = append(fields, "uploadId")
-	}
-	if strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) && exactFields(args, fields...) && validSender(in.From) {
-		if message, code = draftMessage(args, in.createDraftInput); code == "" {
-			approved, code = draftSelection(args, in)
-		}
-	}
-	if code == "" && in.ReturnID && !mayReopenDraft(ctx) {
-		code = errAccessDenied
-	}
+	in, message, approved, code := checkDraft(args, uploads != nil)
 	var wire, login string
 	var closed <-chan struct{}
 	switch {
@@ -172,6 +157,27 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, uploads *DraftUpload
 		MessageID string `json:"messageId"`
 	}{outcome, messageID})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
+}
+
+// checkDraft strictly decodes and checks create_draft arguments before any
+// I/O, with uploadId known only where uploads are taken. It returns the
+// message they name, with no From yet, and the names and types draftSelection
+// approves.
+func checkDraft(args json.RawMessage, uploads bool) (createDraftCall, forwardPreview, []bridge.AttachmentMetadata, string) {
+	var in createDraftCall
+	fields := []string{"subject", "text", "to", "cc", "messageId", "partIds", "partMetadata", "from", "returnId"}
+	if uploads {
+		fields = append(fields, "uploadId")
+	}
+	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) || !exactFields(args, fields...) || !validSender(in.From) {
+		return in, forwardPreview{}, nil, errInvalidArgument
+	}
+	message, code := draftMessage(args, in.createDraftInput)
+	if code != "" {
+		return in, message, nil, code
+	}
+	approved, code := draftSelection(args, in)
+	return in, message, approved, code
 }
 
 // mayReopenDraft reports whether the caller may both save a draft and read it

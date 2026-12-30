@@ -581,7 +581,36 @@ func TestCreateDraft(t *testing.T) {
 		requireToolError(t, callTool(t, drafter, createDraftTool, args), errAccessDenied)
 		requireToolError(t, callTool(t, drafter, createDraftTool, receiptArgs("Hello", "Text")), errAccessDenied)
 		f.requireNoBridge(t, "returnId without mail.read")
+
+		// The refusal does not wait on the write slot, which another client's
+		// save holds here until Bridge replies.
+		entered, reply := make(chan struct{}), make(chan struct{})
+		f.locked(func() {
+			f.afterAppend = func() {
+				close(entered)
+				<-reply
+			}
+		})
+		saved := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, _ := reader.CallTool(context.Background(), &mcp.CallToolParams{Name: createDraftTool, Arguments: draftArgs("Hello", "Text")})
+			saved <- result
+		}()
+		waitFor(t, entered, "the first save reaching Bridge")
+		contended := callTool(t, drafter, createDraftTool, args)
 		delete(args, "returnId")
+		busy := callTool(t, drafter, createDraftTool, args)
+		close(reply)
+		result := <-saved
+		requireToolError(t, contended, errAccessDenied)
+		requireToolError(t, busy, errBusy)
+		if result == nil {
+			t.Fatal("the first save failed")
+		}
+		requireRemoteOutcome(t, result, "accepted")
+		f.locked(func() { f.afterAppend = nil })
+		f.requireOneAppend(t)
+
 		requireRemoteOutcome(t, callTool(t, drafter, createDraftTool, args), "accepted")
 		if literal, _ := f.requireOneAppend(t); !strings.Contains(literal, "report.pdf") {
 			t.Fatal("the refused call spent the upload")

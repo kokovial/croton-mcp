@@ -151,7 +151,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		}
 		return mailGroups[name] != bridge.WriteGroupSend || smtp != nil
 	}
-	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, offered, authorize, audit))
+	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, offered, uploads != nil, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
 	server.sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -359,8 +359,9 @@ func grantedScope(access owneroauth.BearerAccess, name string) string {
 	return ""
 }
 
-// All paired clients of this account share one write slot.
-func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offered func(string) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+// All paired clients of this account share one write slot. uploads reports
+// whether create_draft takes an uploadId.
+func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offered func(string) bool, uploads bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -426,6 +427,14 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 				if !allowed(name) {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
+				}
+				// A valid create_draft that asks for the draft's ID also needs
+				// read access, decided before the write slot.
+				if name == createDraftTool && !allowed("get_message") {
+					if in, _, _, code := checkDraft(toolArguments(req.(*mcp.CallToolRequest)), uploads); code == "" && in.ReturnID {
+						audit.ToolCall(ctx, name, "error", errAccessDenied, false)
+						return errorResult(errAccessDenied), nil
+					}
 				}
 				select {
 				case writeSlot <- struct{}{}:

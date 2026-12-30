@@ -2264,9 +2264,9 @@ stale after a sync or a restart; then search Drafts afresh.
 
 Over HTTP, `returnId` true needs `mail.read` beside the grant that saves the
 draft. A client without it gets `access_denied`, logged as `error`, after
-argument validation and before Croton takes an upload or sends any Bridge
-command, so the same call still works without `returnId`. Croton
-checks both grants again before returning the ID. If either is gone by then,
+argument validation and before Croton takes the write slot or an upload or
+sends any Bridge command, so the same call still works without `returnId`.
+Croton checks both grants again before returning the ID. If either is gone by then,
 the draft stays saved and the result is `accepted` alone.
 
 #### Uploaded PNGs
