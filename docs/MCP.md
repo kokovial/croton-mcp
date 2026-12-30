@@ -3812,7 +3812,8 @@ preview, and any failure there, including `invalid_argument`,
 code. The tool response still carries the code.
 
 An HTTP write call refused at admission logs `error` with its code,
-`access_denied` or `busy`. A stdio call to a tool that write policy leaves
+`access_denied` or `busy`, and a refused `preview_forward` logs `error` with
+`access_denied`. A stdio call to a tool that write policy leaves
 unregistered gets an unknown tool error from the SDK before Croton's handler
 runs, so it writes no audit line.
 

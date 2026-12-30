@@ -439,6 +439,10 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
 			} else if !allowed(name) {
+				// Any other name here may be the client's own text.
+				if name == previewForwardTool {
+					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
+				}
 				return errorResult(errAccessDenied), nil
 			} else if name == serverStatusTool {
 				// server_status reports what tools/list offers this caller,

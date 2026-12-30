@@ -3,7 +3,6 @@
 package mcpserver
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"maps"
@@ -141,11 +140,14 @@ func TestPreviewForward(t *testing.T) {
 					if token != "waiting.test" {
 						return full(token)
 					}
-					checks.Add(1)
+					// Counted once the grant is chosen, so a counted check
+					// never sees a later change.
+					scopes := previewer
 					if changed.Load() {
-						return full(tc.scopes)
+						scopes = tc.scopes
 					}
-					return full(previewer)
+					checks.Add(1)
+					return full(scopes)
 				}
 				endpoint := httptest.NewUnstartedServer(nil)
 				handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(_, _ string, send func()) bool {
@@ -184,6 +186,9 @@ func TestPreviewForward(t *testing.T) {
 					return
 				}
 				requireToolError(t, result, errAccessDenied)
+				if got := checks.Load(); got != 3 {
+					t.Fatalf("bearer checks = %d, want the third, on Bridge admission, to refuse", got)
+				}
 				f.requireNoBridgeCommands(t, "a preview whose bearer changed")
 			})
 		}
@@ -193,9 +198,22 @@ func TestPreviewForward(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, full), previewer, "2026-07-28")
-		quota := filepath.Join(p.config.StateDir, "quota.db")
-		before, err := os.ReadFile(quota)
-		requireForwardSetup(t, err)
+		state := func() map[string]string {
+			t.Helper()
+			files := map[string]string{}
+			entries, err := os.ReadDir(p.config.StateDir)
+			requireForwardSetup(t, err)
+			for _, entry := range entries {
+				data, err := os.ReadFile(filepath.Join(p.config.StateDir, entry.Name()))
+				requireForwardSetup(t, err)
+				files[entry.Name()] = string(data)
+			}
+			return files
+		}
+		before := state()
+		if before["quota.db"] == "" {
+			t.Fatal("the state directory has no quota to compare")
+		}
 		f.takeLog()
 
 		for range 2 {
@@ -222,10 +240,8 @@ func TestPreviewForward(t *testing.T) {
 		if p.connections.Load() != 0 {
 			t.Fatal("a preview opened SMTP")
 		}
-		after, err := os.ReadFile(quota)
-		requireForwardSetup(t, err)
-		if !bytes.Equal(after, before) {
-			t.Fatal("a preview changed the quota")
+		if !maps.Equal(state(), before) {
+			t.Fatal("a preview changed the state directory")
 		}
 	})
 
@@ -331,12 +347,15 @@ func TestPreviewForward(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		var audit auditLog
-		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), full), previewer, "2026-07-28")
+		endpoint := forwardEndpoint(t, f, p.config, audit.Auditor(), full)
+		session := seenClient(t, endpoint, previewer, "2026-07-28")
 		callJSON(t, session, previewForwardTool, f.arguments(false), new(forwardPreview))
 		f.locked(func() { f.generation++ })
 		requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errStaleID)
+		requireToolError(t, callTool(t, seenClient(t, endpoint, "mail.read", "2026-07-28"), previewForwardTool, f.arguments(false)), errAccessDenied)
 		const events = `{"event":"tool_call","tool":"preview_forward","outcome":"ok","client_id":"n","client_name":""}
 {"event":"tool_call","tool":"preview_forward","outcome":"error","code":"stale_id","client_id":"n","client_name":""}
+{"event":"tool_call","tool":"preview_forward","outcome":"error","code":"access_denied","client_id":"n","client_name":""}
 `
 		if audit.String() != events {
 			t.Fatalf("audit = %q, want %q", audit.String(), events)
