@@ -1,0 +1,385 @@
+//go:build linux || darwin
+
+package mcpserver
+
+import (
+	"encoding/json"
+	"io"
+	"maps"
+	"mime"
+	"mime/quotedprintable"
+	"net/http"
+	"net/http/httptest"
+	"net/mail"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+)
+
+// startPreview calls preview_forward in the background.
+func startPreview(t *testing.T, session *mcp.ClientSession, args map[string]any) <-chan *mcp.CallToolResult {
+	t.Helper()
+	done := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: previewForwardTool, Arguments: args})
+		done <- result
+	}()
+	return done
+}
+
+// setFile serves text followed by a PDF, which a forward omits.
+func (f *forwardFixture) setFile(text string) {
+	const file = `("application" "pdf" NIL NIL NIL "base64" 7000 NIL ("attachment" ("filename" "file.pdf")) NIL NIL)`
+	f.set(multiStructure("mixed", plainStructure(text), file), "1", text)
+	f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n", "1.MIME": plainMIME,
+		"2.MIME": "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=file.pdf\r\nContent-Transfer-Encoding: base64\r\n"})
+}
+
+func TestPreviewForward(t *testing.T) {
+	const previewer = "mail.read,mail.send.messages"
+	settings := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true}
+	full := grantAccess(settings)
+
+	t.Run("MatchesSend", func(t *testing.T) {
+		f := newForwardFixture(t, bridge.BoundsPatch{})
+		p := newSMTPPeer(t, "", "")
+		endpoint := forwardEndpoint(t, f, p.config, nil, full)
+		f.setFile("Synthetic é\r\n.\r\n..last")
+		args := f.arguments(true)
+
+		for _, token := range []string{"mail.read,mail.send", previewer} {
+			t.Run(token, func(t *testing.T) {
+				session := seenClient(t, endpoint, token, "2026-07-28")
+				var preview forwardPreview
+				callJSON(t, session, previewForwardTool, args, &preview)
+				if preview.Omissions != (bridge.ForwardOmissions{Files: 1}) || !strings.Contains(preview.Body, "My note") || !strings.Contains(preview.Body, "Synthetic é") {
+					t.Fatalf("preview = %+v", preview)
+				}
+
+				requireRemoteOutcome(t, callTool(t, session, sendForwardTool, args), "accepted")
+				msg, err := mail.ReadMessage(strings.NewReader((<-p.deliveries).message))
+				requireForwardSetup(t, err)
+				subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+				requireForwardSetup(t, err)
+				body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+				requireForwardSetup(t, err)
+				if msg.Header.Get("From") != preview.From || msg.Header.Get("To") != preview.To || subject != preview.Subject || string(body) != preview.Body {
+					t.Fatal("the message Bridge received differs from its preview")
+				}
+			})
+		}
+	})
+
+	t.Run("Access", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		endpoint := forwardEndpoint(t, f, p.config, nil, full)
+		withoutSMTP := httpEndpoint(t, f.store.adapter, owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true}, nil, "", nil, nil, full, 10*time.Second)
+
+		hints := listedTool(t, seenClient(t, endpoint, previewer, "2026-07-28"), previewForwardTool).Annotations
+		if !hints.ReadOnlyHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
+			t.Fatalf("preview_forward annotations = %+v, want a closed-world read", hints)
+		}
+
+		f.takeLog()
+		for _, tc := range []struct {
+			name, token string
+			server      *httptest.Server
+		}{
+			{"send alone", "mail.send", endpoint},
+			{"send messages alone", "mail.send.messages", endpoint},
+			{"read", "mail.read", endpoint},
+			{"draft", "mail.read,mail.draft", endpoint},
+			{"organize", "mail.read,mail.organize", endpoint},
+			{"unsubscribe", "mail.read,mail.send.unsubscribe", endpoint},
+			{"without SMTP", "mail.read,mail.send", withoutSMTP},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				session := seenClient(t, tc.server, tc.token, "2026-07-28")
+				list, err := session.ListTools(t.Context(), nil)
+				requireForwardSetup(t, err)
+				if slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == previewForwardTool }) {
+					t.Fatal("preview_forward is listed")
+				}
+				requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errAccessDenied)
+				f.requireNoBridgeCommands(t, "a refused preview")
+			})
+		}
+	})
+
+	// A send held at its SMTP greeting keeps every Bridge connection, so the
+	// preview waits in the public read queue while its bearer changes.
+	t.Run("RecheckedAfterWait", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, scopes string // scopes the bearer has once it waits
+			allowed      bool
+		}{
+			{"Kept", previewer, true},
+			{"Revoked", "", false},
+			{"SendDropped", "mail.read", false},
+			{"ReadDropped", "mail.send.messages", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := plainForwardFixture(t)
+				p := newSMTPPeer(t, "", holdGreeting)
+
+				var mu sync.Mutex
+				scopes, checks := previewer, 0
+				access := func(token string) (owneroauth.BearerAccess, bool) {
+					if token != "waiting.test" {
+						return full(token)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					checks++
+					return full(scopes)
+				}
+				endpoint := httptest.NewUnstartedServer(nil)
+				handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(scope, token string, send func()) bool {
+					grant, ok := access(token)
+					if !ok || !grant.Scopes.Has(scope) {
+						return false
+					}
+					send()
+					return true
+				}, &p.config, "", nil, nil, 10*time.Second, publicReads, access, http.NotFoundHandler())
+				requireForwardSetup(t, err)
+				endpoint.Config.Handler = handler
+				endpoint.Start()
+				t.Cleanup(endpoint.Close)
+
+				sender, waiting := seenClient(t, endpoint, "mail.send", "2026-07-28"), seenClient(t, endpoint, "waiting.test", "2026-07-28")
+				sent := startForward(t, sender, f.arguments(false), func() bool { return p.connections.Load() != 0 },
+					"the forward did not reach SMTP", "the held forward", "the held forward has no result")
+				f.takeLog()
+
+				mu.Lock()
+				checks = 0
+				mu.Unlock()
+				previewed := startPreview(t, waiting, f.arguments(false))
+				// HTTP admission and the tool gate each check the bearer once.
+				for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+					mu.Lock()
+					gated := checks >= 2
+					if gated {
+						scopes = tc.scopes
+					}
+					mu.Unlock()
+					if gated {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the preview was not dispatched")
+					}
+				}
+				f.requireNoBridgeCommands(t, "a waiting preview")
+				close(p.hold)
+				requireRemoteOutcome(t, sent(), "accepted")
+
+				result := receiveWithin(t, previewed, "the waiting preview")
+				if result == nil {
+					t.Fatal("the waiting preview has no result")
+				}
+				if tc.allowed {
+					if result.IsError {
+						t.Fatalf("preview = %s", resultText(t, result))
+					}
+					return
+				}
+				requireToolError(t, result, errAccessDenied)
+				f.requireNoBridgeCommands(t, "a preview whose bearer changed")
+			})
+		}
+	})
+
+	t.Run("ChangesNothing", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, full), previewer, "2026-07-28")
+		state := func() map[string]string {
+			t.Helper()
+			files := map[string]string{}
+			entries, err := os.ReadDir(p.config.StateDir)
+			requireForwardSetup(t, err)
+			for _, entry := range entries {
+				data, err := os.ReadFile(filepath.Join(p.config.StateDir, entry.Name()))
+				requireForwardSetup(t, err)
+				files[entry.Name()] = string(data)
+			}
+			return files
+		}
+		before := state()
+		f.takeLog()
+
+		for range 2 {
+			var preview map[string]json.RawMessage
+			callJSON(t, session, previewForwardTool, f.arguments(false), &preview)
+			if keys := slices.Sorted(maps.Keys(preview)); !slices.Equal(keys, []string{"body", "from", "omissions", "subject", "to"}) {
+				t.Fatalf("preview fields = %v", keys)
+			}
+		}
+
+		log, appended := f.takeLog()
+		read := false
+		for _, line := range commandLines(log) {
+			read = read || strings.Contains(line, "BODY.PEEK[1]")
+			if !strings.HasPrefix(line, "EXAMINE ") && !strings.HasPrefix(line, "UID SEARCH ") && !strings.HasPrefix(line, "UID FETCH ") {
+				t.Fatalf("a preview sent %q", line)
+			}
+		}
+		f.locked(func() {
+			if !read || len(appended) != 0 || f.seen {
+				t.Fatal("expected previews to read the body, append nothing and leave the message unread")
+			}
+		})
+		if p.connections.Load() != 0 {
+			t.Fatal("a preview opened SMTP")
+		}
+		if !maps.Equal(state(), before) {
+			t.Fatal("a preview changed the state directory")
+		}
+		// The only slot is still free.
+		requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin))
+	})
+
+	t.Run("QueuesAsRead", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", holdGreeting)
+		// Once armed, the third check of "preview.test" is the one made after
+		// its wait. It holds that preview in progress.
+		var armed atomic.Bool
+		var checks atomic.Int32
+		admitting, admit := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(admit) })
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if token != "preview.test" {
+				return full(token)
+			}
+			if armed.Load() && checks.Add(1) == 3 {
+				close(admitting)
+				<-admit
+			}
+			return full(previewer)
+		}
+		endpoint := forwardEndpoint(t, f, p.config, nil, access)
+		// Registered after the endpoint's Close, so it runs first.
+		t.Cleanup(release)
+		writer, reader := seenClient(t, endpoint, "mail.send", "2026-07-28"), seenClient(t, endpoint, "preview.test", "2026-07-28")
+		malformed := map[string]any{"unknown": true}
+
+		sent := startForward(t, writer, f.arguments(false), func() bool { return p.connections.Load() != 0 },
+			"the forward did not reach SMTP", "the held forward", "the held forward has no result")
+		requireToolError(t, callTool(t, writer, sendForwardTool, malformed), errBusy)
+		armed.Store(true)
+		previewed := startPreview(t, reader, f.arguments(false))
+		select {
+		case <-previewed:
+			t.Fatal("a preview did not wait for the write in progress")
+		case <-time.After(150 * time.Millisecond):
+		}
+		close(p.hold)
+		requireRemoteOutcome(t, sent(), "accepted")
+
+		// With the preview in progress the write slot is free, so a write
+		// reaches its handler.
+		receiveWithin(t, admitting, "the preview's admission")
+		requireToolError(t, callTool(t, writer, sendForwardTool, malformed), errInvalidArgument)
+		release()
+		if result := receiveWithin(t, previewed, "the preview"); result == nil || result.IsError {
+			t.Fatalf("preview = %+v", result)
+		}
+	})
+
+	t.Run("Refusals", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, full), previewer, "2026-07-28")
+		with := func(key string, value any) map[string]any {
+			args := f.arguments(false)
+			args[key] = value
+			return args
+		}
+
+		for _, tc := range []struct {
+			name  string
+			setup func(t *testing.T)
+			args  map[string]any
+			want  string
+		}{
+			{"unknown argument", nil, with("handle", "h"), errInvalidArgument},
+			{"bad recipient", nil, with("to", "not a mailbox"), errInvalidArgument},
+			{"stale ID", func(t *testing.T) {
+				f.locked(func() { f.generation++ })
+				t.Cleanup(func() { f.locked(func() { f.generation-- }) })
+			}, f.arguments(false), errStaleID},
+			{"file without text_only", func(*testing.T) { f.setFile("Hello") }, f.arguments(false), errUnsupported},
+			// Quoted-printable triples this text, so only the message is over
+			// its limit and the result would fit.
+			{"oversize message", func(*testing.T) {
+				text := strings.Repeat(strings.Repeat("é", 499)+"\r\n", 90)
+				f.set(plainStructure(text), "1", text)
+			}, f.arguments(false), errBoundsExceeded},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.setup != nil {
+					tc.setup(t)
+				}
+				for _, name := range []string{sendForwardTool, previewForwardTool} {
+					requireToolError(t, callTool(t, session, name, tc.args), tc.want)
+				}
+			})
+		}
+		if p.connections.Load() != 0 {
+			t.Fatal("a refused forward reached SMTP")
+		}
+
+		// This text is small enough to send and too large to preview.
+		text := strings.Repeat("Synthetic text\r\n", 7000)
+		f.set(plainStructure(text), "1", text)
+		requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errBoundsExceeded)
+		requireRemoteOutcome(t, callTool(t, session, sendForwardTool, f.arguments(false)), "accepted")
+	})
+
+	t.Run("Audit", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		p := newSMTPPeer(t, "", "")
+		var audit auditLog
+		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), full), previewer, "2026-07-28")
+		requireLine := func(result string) {
+			t.Helper()
+			if want := `{"event":"tool_call","tool":"preview_forward",` + result + `,"client_id":"n","client_name":""}` + "\n"; audit.String() != want {
+				t.Fatalf("audit = %q, want %q", audit.String(), want)
+			}
+			audit.Reset()
+		}
+
+		var preview forwardPreview
+		callJSON(t, session, previewForwardTool, f.arguments(false), &preview)
+		requireLine(`"outcome":"ok"`)
+		f.locked(func() { f.generation++ })
+		requireToolError(t, callTool(t, session, previewForwardTool, f.arguments(false)), errStaleID)
+		requireLine(`"outcome":"error","code":"stale_id"`)
+	})
+
+	t.Run("StdioUnchanged", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		forward := NewForwardPreviews(f.store.adapter)
+		forward.Submission = newSMTPPeer(t, "", "").config
+		session := connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Forward: forward, Writes: true, ExportDir: t.TempDir()})
+		requireCatalog(t, session, slices.Concat(stdioReads, mailWriteTools)...)
+		if _, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: previewForwardTool, Arguments: f.arguments(false)}); err == nil || !strings.Contains(err.Error(), "unknown tool") {
+			t.Fatalf("stdio dispatched preview_forward: %v", err)
+		}
+	})
+}

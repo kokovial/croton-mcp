@@ -561,6 +561,8 @@ func TestGroupedMailPolicy(t *testing.T) {
 		organize := append(slices.Clone(organizeTools), saveAttachmentTool)
 		// apply_cleanup needs mail.read as well as mail.organize.
 		cleanup := []string{applyCleanupTool}
+		// preview_forward needs mail.read as well as a send grant.
+		preview := []string{previewForwardTool}
 		for _, tc := range []struct {
 			name     string
 			endpoint *httptest.Server
@@ -572,9 +574,9 @@ func TestGroupedMailPolicy(t *testing.T) {
 			{"organize", full, "organize.test", organize},
 			{"send", full, "send.test", sendTools},
 			{"read and organize", full, "both.test", slices.Concat(readTools, organize, cleanup)},
-			{"every group", full, "all.test", slices.Concat(readTools, organize, cleanup, sendTools)},
+			{"every group", full, "all.test", slices.Concat(readTools, organize, cleanup, sendTools, preview)},
 			{"clientless writer", full, "clientless.test", readTools},
-			{"implicit writes", omitted, "all.test", slices.Concat(readTools, without(organizeTools, []string{archiveMailTool, trashMailTool}), cleanup, sendTools)},
+			{"implicit writes", omitted, "all.test", slices.Concat(readTools, without(organizeTools, []string{archiveMailTool, trashMailTool}), cleanup, sendTools, preview)},
 			{"no SMTP", noSMTP, "all.test", slices.Concat(readTools, organize, cleanup)},
 			{"writes off", disabled, "all.test", readTools},
 		} {

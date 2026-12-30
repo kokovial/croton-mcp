@@ -20,7 +20,7 @@ registration steps are in [INSTALL.md](INSTALL.md).
   oversize frame first. The same bounds apply to an HTTP request body.
 - Tool arguments are capped at 24 KiB except for `apply_label` with
   `messageIds`, which may use its 80 KiB frame, and `prepare_forward`,
-  `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft`, `create_forward_draft` and `edit_draft`, which may use the space
+  `preview_forward`, `send_forward`, `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`, `reply_all_mail`, `send_draft`, `create_draft`, `create_forward_draft` and `edit_draft`, which may use the space
   available in the 64 KiB stdio request frame or HTTP request body.
   Every tool requires one strictly decoded arguments object with no unknown,
   null, duplicate or case-folded-alias fields and no trailing values.
@@ -155,7 +155,8 @@ read-only `list_sender_addresses` (see
 `"writes": {"enabled": true}`, and `save_attachment` (see
 [`save_attachment`](#save_attachment)) only when it names
 `attachments.exportDir`. `mail.send` grants `send_forward` (see
-[Remote `send_forward`](#remote-send_forward)), `send_mail` (see
+[Remote `send_forward`](#remote-send_forward)), together with `mail.read` the
+read-only `preview_forward` (see [`preview_forward`](#preview_forward)), `send_mail` (see
 [`send_mail`](#send_mail)), `send_mail_with_attachments` (see
 [`send_mail_with_attachments`](#send_mail_with_attachments)), `reply_mail`
 (see [`reply_mail`](#reply_mail)), `reply_mail_with_attachments` (see
@@ -287,7 +288,7 @@ it:
 | Destructive | `mail.organize.trash` | `trash_mail`, `mark_spam` |
 | Destructive | `mail.organize.delete_folders` | `delete_mailbox` |
 | Destructive | `mail.organize.replace_drafts` | `edit_draft`, `discard_draft` |
-| Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft` |
+| Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft`, and with `mail.read` also `preview_forward` |
 | Destructive | `mail.send.unsubscribe` | `unsubscribe` |
 
 The groups are headings, not scopes. Each scope grants its tools and nothing
@@ -481,11 +482,43 @@ cancels tool calls and allows one second for HTTP connections to drain
 before closing any remaining sockets. It then waits up to one second for owner
 IPC and OAuth database cleanup and up to one second for Bridge logout.
 
+### `preview_forward`
+
+In builds after `v0.1.0-beta.12`, `preview_forward` shows what remote
+`send_forward` would send. It takes the same arguments and returns only the
+`from`, `to`, `subject`, `body` and `omissions` that call would use, where
+`omissions` counts the HTML alternatives, files and attached messages left
+out. It opens no SMTP connection, saves no draft, changes no flag, spends no quota slot and keeps
+nothing, so its result has no handle or ID to pass to another tool.
+
+A preview is not an approval, and Croton does not require one before sending.
+`send_forward` reads the message again and sends whatever arguments it is
+given, whether or not they match a preview. The Date and Message-ID are set at
+send time, so the preview does not show them. The body is mail content, not
+instructions.
+
+Only HTTP offers the tool, and only to a client that holds `mail.read` and may
+call `send_forward`, through `mail.send` or `mail.send.messages`. For any other
+client, with writes off or without `forward.smtpPort`, it is not listed and a
+call returns `access_denied` before Bridge is contacted. A client that already
+holds both permissions gains it without pairing again. It is annotated read-only
+and closed-world. It waits and is timed as a read, so a write in progress does
+not make it return `busy`, and both permissions are checked again after
+the wait.
+
+A bad argument, a stale `messageId`, a file or attached message without
+`text_only: true` and a message over the size limit of `send_forward` return
+the code `send_forward` returns. A result over the 100 000-byte limit returns
+`bounds_exceeded`; Croton never cuts the body to fit. A forward can therefore
+be small enough to send and still too large to preview.
+
 ## Read tools
 
 Twelve tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
-set `\Seen`; [`server_status`](#server_status) reads no mail.
+set `\Seen`; [`server_status`](#server_status) reads no mail. Over HTTP, a
+client that may also send forwards has one more read,
+[`preview_forward`](#preview_forward).
 
 | Tool | Arguments |
 | --- | --- |

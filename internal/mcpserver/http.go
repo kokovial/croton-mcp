@@ -62,9 +62,11 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // reply_mail_with_attachments, forward_with_attachments, reply_all_mail,
 // send_draft and unsubscribe and, with an export directory, save_attachment
 // can be registered over HTTP, and over a Bridge adapter apply_cleanup, which
-// also needs mail.read. Each of owneroauth.NarrowScopes in a bearer grants
-// only its own tools. With uploads, the owner's upload slot, create_draft also
-// takes an uploadId. A public listener queues reads as bounds sets out.
+// also needs mail.read. The read preview_forward is registered with
+// send_forward and needs mail.read and a scope that grants send_forward. Each
+// of owneroauth.NarrowScopes in a bearer grants only its own tools. With
+// uploads, the owner's upload slot, create_draft also takes an uploadId. A
+// public listener queues reads as bounds sets out.
 func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -372,13 +374,22 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 				return nil, errServerUnavailable
 			}
 			allowedTo := func(access owneroauth.BearerAccess, valid bool) func(string) bool {
+				read := valid && access.Scopes.Has(owneroauth.ScopeRead)
+				write := func(name string) bool {
+					return valid && access.Client != "" && dispatchWrite != nil && offered(name) && grantedScope(access, name) != ""
+				}
 				return func(name string) bool {
-					if _, write := mailGroups[name]; write {
+					switch _, writer := mailGroups[name]; {
+					case name == previewForwardTool:
+						// Only a client that can send a forward may preview one.
+						return read && write(sendForwardTool)
+					case name == applyCleanupTool:
 						// Only a client that can preview may apply a plan.
-						return valid && access.Client != "" && dispatchWrite != nil && offered(name) && grantedScope(access, name) != "" &&
-							(name != applyCleanupTool || access.Scopes.Has(owneroauth.ScopeRead))
+						return read && write(name)
+					case writer:
+						return write(name)
 					}
-					return valid && access.Scopes.Has(owneroauth.ScopeRead)
+					return read
 				}
 			}
 			allowed := allowedTo(authorize(dispatch.token))
@@ -439,7 +450,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 				// The bearer can also lapse while the read waits for a session.
 				ctx = bridge.WithReadBudget(ctx, dispatch.filed, dispatch.queue, dispatch.run, func() bool {
 					access, valid := authorize(dispatch.token)
-					return valid && access.Client != "" && access.Scopes.Has(owneroauth.ScopeRead)
+					return access.Client != "" && allowedTo(access, valid)(name)
 				})
 			} else {
 				// A private read rechecks its bearer as at dispatch once a

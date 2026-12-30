@@ -481,7 +481,8 @@ Listing tools validates the configuration but does not run the helper or dial
 Bridge. Both transports list `list_folders`, `search_mail`,
 `search_folders`, `get_message`, `get_messages`, `get_thread`,
 `list_attachments`, `select_digest_candidates`, `preview_cleanup`,
-`check_inbox_arrivals`, `check_sent_message` and `server_status`. Local stdio
+`check_inbox_arrivals`, `check_sent_message` and `server_status`. An HTTP client that
+may also send forwards lists `preview_forward` too. Local stdio
 also lists `prepare_forward` and, unless writes are off, the triage tools
 that `writes.groups` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
 `tools/call` that reads mail, even `list_folders`, is the first helper run,
@@ -520,7 +521,10 @@ the read-only `list_sender_addresses` when `writes.exposeDraftSenders` is true, 
 [MCP.md](MCP.md#apply_cleanup)). One paired with `mail.send` lists `send_forward`, `send_mail`, `send_mail_with_attachments`,
 `reply_mail`, `reply_mail_with_attachments`, `forward_with_attachments`,
 `reply_all_mail`, `send_draft` and `unsubscribe` when forward SMTP settings are configured
-(see [MCP.md](MCP.md#terminal-paired-loopback-http)). Request every group the
+(see [MCP.md](MCP.md#terminal-paired-loopback-http)). One paired with both
+`mail.read` and either `mail.send` or `mail.send.messages` then also lists the
+read-only `preview_forward` (see
+[MCP.md](MCP.md#preview_forward)). Request every group the
 client needs when pairing: a tool that later joins an approved group, such as
 `save_attachment` after you name an export directory, needs no new pairing,
 but a group you did not approve does. A client paired before groups for any
@@ -1233,7 +1237,18 @@ allow** for `send_forward`, a prompt-injected client can send forwards you
 never see, up to the daily limit. Croton does not deduplicate identical calls.
 After an `unknown` outcome, check Sent yourself. Croton never resends. To stop
 remote forwarding, remove `smtpPort` or set writes off and restart the
-listener. Previously issued grants then lose `send_forward`.
+listener. Previously issued grants then lose `send_forward` and
+`preview_forward`.
+
+A client that also holds `mail.read` can call `preview_forward` with the same
+arguments to see the From, To, subject, body and omissions first (see
+[MCP.md](MCP.md#preview_forward)). It sends, saves and keeps nothing and spends
+no slot. A preview is not an approval, and Croton does not require one before
+sending: `send_forward` reads the message again and sends whatever arguments it
+is given. The Date and Message-ID are set at send time, and the body is mail
+content, not instructions. A forward small enough to send can still be too large
+to preview. A client already paired for both permissions gains the tool without
+pairing again.
 
 ## Updating and rolling back
 

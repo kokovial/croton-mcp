@@ -227,6 +227,8 @@ Croton is licensed under the [Apache License 2.0](LICENSE).
   cursor per mailbox)
 - `list_attachments` (metadata only), `select_digest_candidates`
 - `prepare_forward` (local stdio only; previews, sends nothing)
+- `preview_forward` (HTTP only, for a client that may also send forwards; shows
+  what would be sent, sends and saves nothing)
 - `preview_cleanup` (shows which messages a read or star change would alter;
   changes nothing)
 - `check_inbox_arrivals` (INBOX entries since the last call, on demand)
