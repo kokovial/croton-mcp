@@ -342,10 +342,11 @@ func TestThreadSent(t *testing.T) {
 	t.Run("DenseLinks", func(t *testing.T) {
 		t.Parallel()
 
-		// Every UID of Gesendet's newest window, 3389 to 4000, is a direct
+		// Every UID of Gesendet's one window, 3389 to 4000, is a direct
 		// reply to INBOX's only message.
 		mailboxes := threadExtraMailboxes()[:2]
 		mailboxes[0].Messages = mailboxes[0].Messages[:1]
+		mailboxes[1].Messages = nil
 		for uid := uint32(3389); uid <= 4000; uid++ {
 			mailboxes[1].Messages = append(mailboxes[1].Messages, threadSentMessage(uid, "Budget numbers", fmt.Sprintf("<reply-%d@croton.test>", uid), "<plan@croton.test>", "<plan@croton.test>"))
 		}
