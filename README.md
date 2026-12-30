@@ -25,7 +25,7 @@ tool, and the [tool list](#tool-list) at the end names them by group.
 
 | Group | What the assistant can do | What it cannot do |
 | --- | --- | --- |
-| `mail.read` | list folders, search, search several named folders together, read messages and threads, read several selected messages together, list attachment metadata, preview a local forward, preview what a read or star change would do, check INBOX for new entries, look in Sent for possible copies of a message, check the send setup | change or send anything |
+| `mail.read` | list folders, search, search several named folders together, read messages and threads, read several selected messages together, list attachment metadata, preview a forward (a remote client must also be allowed to send it), preview what a read or star change would do, check INBOX for new entries, look in Sent for possible copies of a message, check the send setup | change or send anything |
 | `mail.organize` | mark read or starred, apply a previewed read or star change once, move, archive, trash and restore, mark spam, label, manage folders and labels, save, edit and discard drafts, save an attachment on the Croton host | send, even a draft it saved |
 | `mail.send` | send new mail, reply, forward, send a saved draft, leave a mailing list | — |
 

@@ -1248,7 +1248,7 @@ sending: `send_forward` reads the message again and sends whatever arguments it
 is given. The Date and Message-ID are set at send time, and the body is mail
 content, not instructions. A forward small enough to send can still be too large
 to preview. A client already paired for both permissions gains the tool without
-pairing again.
+pairing again. The tool needs a build after `v0.1.0-beta.12`.
 
 ## Updating and rolling back
 

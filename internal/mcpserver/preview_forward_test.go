@@ -54,7 +54,17 @@ func TestPreviewForward(t *testing.T) {
 		f := newForwardFixture(t, bridge.BoundsPatch{})
 		p := newSMTPPeer(t, "", "")
 		endpoint := forwardEndpoint(t, f, p.config, nil, full)
-		f.setFile("Synthetic é\r\n.\r\n..last")
+		// Each kind of omission has its own count, so none can stand in for another.
+		const text = "Synthetic é\r\n.\r\n..last"
+		const file = `("application" "pdf" NIL NIL NIL "base64" 7000 NIL ("attachment" ("filename" "file.pdf")) NIL NIL)`
+		const nested = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL NIL NIL NIL)`
+		const nestedMIME = "Content-Type: message/rfc822\r\n"
+		alternative := multiStructure("alternative", plainStructure(text), textStructure("html", "7bit", "NIL", 91))
+		f.set(multiStructure("mixed", alternative, file, file, nested, nested, nested), "1.1", text)
+		f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n",
+			"1.MIME": "Content-Type: multipart/alternative; boundary=alt\r\n", "1.1.MIME": plainMIME, "1.2.MIME": "Content-Type: text/html\r\n",
+			"4.MIME": nestedMIME, "5.MIME": nestedMIME, "6.MIME": nestedMIME})
+		omissions := bridge.ForwardOmissions{HTMLAlternatives: 1, Files: 2, AttachedMessages: 3}
 		args := f.arguments(true)
 
 		for _, token := range []string{"mail.read,mail.send", previewer} {
@@ -62,7 +72,7 @@ func TestPreviewForward(t *testing.T) {
 				session := seenClient(t, endpoint, token, "2026-07-28")
 				var preview forwardPreview
 				callJSON(t, session, previewForwardTool, args, &preview)
-				if preview.Omissions != (bridge.ForwardOmissions{Files: 1}) || !strings.Contains(preview.Body, "My note") || !strings.Contains(preview.Body, "Synthetic é") {
+				if preview.Omissions != omissions || !strings.Contains(preview.Body, "My note") || !strings.Contains(preview.Body, "Synthetic é") {
 					t.Fatalf("preview = %+v", preview)
 				}
 
