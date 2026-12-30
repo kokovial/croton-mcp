@@ -631,6 +631,38 @@ func TestCreateDraft(t *testing.T) {
 		}
 	})
 
+	// The check before the write slot stays linear in the arguments, where
+	// checkDraft compares every pair of an object's keys.
+	t.Run("ReceiptBound", func(t *testing.T) {
+		var keys strings.Builder
+		for index := range 3000 {
+			fmt.Fprintf(&keys, `"k%d":1,`, index)
+		}
+		many := keys.String()
+		for name, args := range map[string]string{
+			"absent":       `{` + many + `"subject":"Hello","text":"Text"}`,
+			"false":        `{` + many + `"subject":"Hello","text":"Text","returnId":false}`,
+			"true":         `{"subject":"Hello","text":"Text","returnId":true,` + strings.TrimSuffix(many, ",") + `}`,
+			"to":           `{"subject":"Hello","text":"Text","returnId":true,"to":{` + strings.TrimSuffix(many, ",") + `}}`,
+			"to list":      `{"subject":"Hello","text":"Text","returnId":true,"to":[{` + strings.TrimSuffix(many, ",") + `}]}`,
+			"partMetadata": `{"subject":"Hello","text":"Text","returnId":true,"partMetadata":[{` + strings.TrimSuffix(many, ",") + `}]}`,
+		} {
+			started := time.Now()
+			checkDraft(json.RawMessage(args), true)
+			full, screened := time.Since(started), time.Hour
+			for range 3 {
+				started = time.Now()
+				if validReceiptCall([]byte(args), true) {
+					t.Errorf("%s: malformed arguments passed", name)
+				}
+				screened = min(screened, time.Since(started))
+			}
+			if screened > full/4 {
+				t.Errorf("%s: the check before the slot took %v of a full validation's %v", name, screened, full)
+			}
+		}
+	})
+
 	// false keeps the outcome alone though Bridge reports a UID.
 	t.Run("ReceiptInput", func(t *testing.T) {
 		f := draftFixture(t)

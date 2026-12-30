@@ -326,6 +326,22 @@ func draftAllowanceCall(body []byte) bool {
 		(slices.Contains([]string{createDraftTool, createForwardDraftTool, editDraftTool}, call.Params.Name) || mailGroups[call.Params.Name] == bridge.WriteGroupSend)
 }
 
+// validReceiptCall reports whether args are a valid create_draft call with
+// returnId true. Private HTTP does not cap how many run at once, and checkDraft
+// compares an object's keys pairwise, so only arguments that one linear pass
+// finds free of unknown keys, and of any object in "to", reach checkDraft.
+func validReceiptCall(args []byte, uploads bool) bool {
+	var in createDraftCall
+	if json.Unmarshal(args, &in, json.RejectUnknownMembers(true)) != nil || !in.ReturnID {
+		return false
+	}
+	if _, code := draftRecipients(in.To); code != "" {
+		return false
+	}
+	_, _, _, code := checkDraft(args, uploads)
+	return code == ""
+}
+
 // auditLimited records a registration, authorization or token request that
 // the public rate limit refused. The limit reads nothing of the request, so
 // the line names no client.
@@ -430,11 +446,9 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 				}
 				// A valid create_draft that asks for the draft's ID also needs
 				// read access, decided before the write slot.
-				if name == createDraftTool && !allowed("get_message") {
-					if in, _, _, code := checkDraft(toolArguments(req.(*mcp.CallToolRequest)), uploads); code == "" && in.ReturnID {
-						audit.ToolCall(ctx, name, "error", errAccessDenied, false)
-						return errorResult(errAccessDenied), nil
-					}
+				if name == createDraftTool && !allowed("get_message") && validReceiptCall(toolArguments(req.(*mcp.CallToolRequest)), uploads) {
+					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
+					return errorResult(errAccessDenied), nil
 				}
 				select {
 				case writeSlot <- struct{}{}:
