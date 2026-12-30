@@ -68,6 +68,10 @@ func sentUIDs(t *testing.T, adapter *Adapter, result SentCheckResult) []uint32 {
 	return uids
 }
 
+func truncatedFor(result SentCheckResult, reasons ...SentTruncation) bool {
+	return result.Truncated == (len(reasons) > 0) && slices.Equal(result.TruncationReasons, reasons)
+}
+
 // TestCheckSentMessage pins check_sent_message's Bridge contract: one login
 // reads the newest 20 UIDs of the one mailbox a fresh LIST marks \Sent with
 // read-only commands, compares decoded headers locally, and reports only
@@ -95,7 +99,7 @@ func TestCheckSentMessage(t *testing.T) {
 		// Four of seven match, so the three newest are returned and the
 		// fourth is left out.
 		result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
-		if err != nil || result.Status != SentAmbiguous || !slices.Equal(sentUIDs(t, adapter, result), []uint32{5, 4, 2}) || result.Inspected != 7 || !result.Truncated {
+		if err != nil || result.Status != SentAmbiguous || !slices.Equal(sentUIDs(t, adapter, result), []uint32{5, 4, 2}) || result.Inspected != 7 || !truncatedFor(result, SentMoreMatches) {
 			t.Fatalf("ambiguous = %+v, %v", result, err)
 		}
 		if dates := []string{result.Matches[0].Date, result.Matches[1].Date}; !slices.Equal(dates, []string{"2026-12-01T09:00:00Z", "2026-12-02T10:00:00Z"}) {
@@ -186,32 +190,58 @@ func TestCheckSentMessage(t *testing.T) {
 					"LongWord":     strings.Repeat("w", 64),
 				}[name], check.Subject)
 				result, err := adapter.CheckSentMessage(ctx, check)
-				if err != nil || result.Status != SentNotSeen || len(result.Matches) != 0 || result.Inspected != 1 || result.Truncated != test.truncated {
-					t.Fatalf("result = %+v, %v; want not_seen of 1, truncated %v", result, err, test.truncated)
+				var reasons []SentTruncation
+				if test.truncated {
+					reasons = []SentTruncation{SentUncertainHeader}
+				}
+				if err != nil || result.Status != SentNotSeen || len(result.Matches) != 0 || result.Inspected != 1 || !truncatedFor(result, reasons...) {
+					t.Fatalf("result = %+v, %v; want not_seen of 1, reasons %v", result, err, reasons)
 				}
 			})
 		}
 	})
 
 	// Only the newest 20 UIDs, within at most eight 100-UID windows, are
-	// inspected; older mail is reported as unexamined, never as absent.
+	// inspected; the older range is reported as unexamined, whether or not it
+	// holds mail.
 	t.Run("Older", func(t *testing.T) {
 		var messages []testkit.MessageSeed
-		for uid := range uint32(25) {
+		for uid := range uint32(21) {
 			messages = append(messages, sentSeed(uid+1, sentHeader(fmt.Sprintf("Older %d", uid+1), "alice@croton.test")))
 		}
 		_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(messages...))
-		for subject, want := range map[string]SentStatus{"Older 1": SentNotSeen, "Older 6": SentMatched} {
+		for subject, want := range map[string]SentStatus{"Older 1": SentNotSeen, "Older 2": SentMatched} {
 			result, err := adapter.CheckSentMessage(ctx, SentCheck{Subject: subject, To: []string{"alice@croton.test"}})
-			if err != nil || result.Status != want || result.Inspected != 20 || !result.Truncated {
-				t.Fatalf("%s = %+v, %v; want %s of 20, truncated", subject, result, err, want)
+			if err != nil || result.Status != want || result.Inspected != 20 || !truncatedFor(result, SentOlderRange) {
+				t.Fatalf("%s = %+v, %v; want %s of 20, only older_range", subject, result, err, want)
 			}
 		}
 
-		_, adapter = startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(1, weeklyHeader), sentSeed(2000, weeklyHeader)))
+		_, adapter = startReadPool(t, BoundsPatch{}, sentNamespace(sentSeed(2000, weeklyHeader)))
 		result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
-		if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{2000}) || result.Inspected != 1 || !result.Truncated {
-			t.Fatalf("sparse = %+v, %v; want UID 2000 of 1, truncated", result, err)
+		if err != nil || result.Status != SentMatched || !slices.Equal(sentUIDs(t, adapter, result), []uint32{2000}) || result.Inspected != 1 || !truncatedFor(result, SentOlderRange) {
+			t.Fatalf("sparse = %+v, %v; want UID 2000 of 1, only older_range", result, err)
+		}
+	})
+
+	// Each reason is reported once, in a fixed order, though the fourth match
+	// is read before both uncertain headers.
+	t.Run("Combined", func(t *testing.T) {
+		var messages []testkit.MessageSeed
+		for uid := uint32(1); uid <= 21; uid++ {
+			header := sentHeader("Other", "alice@croton.test")
+			switch uid {
+			case 5, 9, 13, 20:
+				header = weeklyHeader
+			case 2, 3:
+				header = weeklyHeader + "Subject: " + encodedWords(weeklyCheck.Subject) + "\r\n"
+			}
+			messages = append(messages, sentSeed(uid, header))
+		}
+		_, adapter := startReadPool(t, BoundsPatch{}, sentNamespace(messages...))
+		result, err := adapter.CheckSentMessage(ctx, weeklyCheck)
+		if err != nil || result.Status != SentAmbiguous || !slices.Equal(sentUIDs(t, adapter, result), []uint32{20, 13, 9}) || result.Inspected != 20 || !truncatedFor(result, SentOlderRange, SentUncertainHeader, SentMoreMatches) {
+			t.Fatalf("combined = %+v, %v; want UIDs 20, 13 and 9 of 20, all three reasons in order", result, err)
 		}
 	})
 

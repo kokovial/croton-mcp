@@ -525,7 +525,7 @@ client that may also send forwards has one more read,
 | `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false) |
-| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes) |
+| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `findText` (1–1024 bytes, not blank) |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -676,6 +676,12 @@ and `text` matches the message body, each through the IMAP `SEARCH` key of
 the same meaning (`FROM`, `SUBJECT`, `TO`, `CC`, `BODY`). Bridge decides how a
 term matches. An empty `text`, `to` or `cc` fails with `invalid_argument`.
 
+`text` compares the encoded message, not the text a reader sees. A
+quoted-printable soft line break can split a word and base64 hides every
+word, so an empty result does not prove a word is absent. To check, search by
+`sender` or date without `text`, then pass up to ten result IDs to
+[`get_messages`](#get_messages) with `findText`.
+
 `senderAny` keeps messages whose `From` header contains any of its 2 to 4
 terms, each matched like `sender`, as one nested `OR` of `FROM` keys;
 `excludeSubject` drops messages whose `Subject` header contains it, through
@@ -796,7 +802,9 @@ section was cut is then never listed.
 `messageIds`, 1 to 10 distinct opaque IDs of 1 to 1366 bytes each. A
 missing, null or empty list, more than 10 IDs, a duplicate, a blank or
 overlong ID, or any other argument, including `messageIds` spelled in another
-case, fails with `invalid_argument` before any IMAP command.
+case, fails with `invalid_argument` before any IMAP command. So does a
+`findText` that is null, not a string, empty, only whitespace or over 1024
+UTF-8 bytes.
 
 It reads the messages one after another, never concurrently, each exactly as
 [`get_message`](#get_message) does: `EXAMINE`, the UID check,
@@ -839,6 +847,28 @@ neither is left, it replaces the largest message's row with `{"id",
 "status": "error", "code": "bounds_exceeded"}`, so every requested ID keeps
 its row. Shrinking sets the overall `truncated`.
 
+With `findText`, each `ok` row has `textMatch` in place of `message`, so the
+result holds no message content and needs no output shrinking. The reads,
+limits, statuses and codes are otherwise the same, and `truncated` is still
+set when a row was skipped or a message read was cut. `findText` is a literal
+substring, not a pattern, compared with the message's whole `text`, before
+any output shrinking, after Go `strings.ToLower` on both and with each run of whitespace
+in both turned into one space, so a phrase wrapped across lines still
+matches. `textMatch` is:
+
+- `found` when `text` contains it, even if the message was cut.
+- `unknown` when it does not, but `textSource` is `none` or `truncation` has
+  `text`, `mimeParts` or `mimeDepth`, so the words may be in a part that was
+  not read.
+- `not_found` otherwise. A cut header, reference or attachment list does not
+  make it `unknown`.
+
+`not_found` covers only the `text` `get_messages` would show: the one
+`text/plain` or `text/html` section it selects, not the message's other text
+sections, headers, or attachment names or contents. In `html` text a space
+separates text nodes, so a word styled in part, as in `<b>in</b>voice`, is
+split there and not found whole.
+
 ### `search_folders`
 
 `search_folders` searches several named mailboxes in one call. It takes
@@ -857,9 +887,10 @@ or other filters.
 
 It searches the mailboxes one after another, never concurrently, each as one
 `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows and the metadata
-and structure `UID FETCH`es. With or without `text`, its SEARCH response cap
-and window widths are those `search_mail` has with `text`. It never reads a
-body or sets `\Seen`, never examines a mailbox it was not given, and holds at
+and structure `UID FETCH`es. As in [`search_mail`](#search_mail), an empty
+`text` result does not prove a word is absent. With or without `text`, its
+SEARCH response cap and window widths are those `search_mail` has with
+`text`. It never reads a body or sets `\Seen`, never examines a mailbox it was not given, and holds at
 most one Bridge session, and over a public listener one active read, at a
 time.
 
@@ -2024,6 +2055,7 @@ unknown tool error and HTTP returns `access_denied`.
 | `partMetadata` (optional) | one to ten `{partId, filename, contentType}` objects for distinct selected parts, each exactly the name and type `list_attachments` listed for that part; only with `messageId` and `partIds` |
 | `uploadId` (optional, HTTP only) | the 22-character upload ID the owner's private upload page showed, or that `croton-mcp upload` on the owner's paired Mac or `croton-mcp upload-local` on the Linux host printed; never with `messageId`, `partIds` or `partMetadata` |
 | `from` (optional) | one bare mailbox address the draft is from; omit it, or name the login, for the Bridge login, or name an address the owner approved for that login in `writes.draftSenders` |
+| `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome alone |
 
 `subject` and `text` must be present, but either may be the empty string.
 Malformed arguments return `invalid_argument` and an oversize `subject` or
@@ -2033,6 +2065,7 @@ array, a comma-separated string, a malformed or repeated member, a `from`
 that is not one bare mailbox address, such as an empty string, a display
 name or a list, a scalar or null `cc`, a malformed `cc` member, a nonempty
 `cc` without `to`, an address repeated within `cc` or across `to` and `cc`,
+a `returnId` that is not a boolean, such as null or a string,
 and any other field such as `bcc`, `mailbox` or `To`. More than ten `to`
 addresses, ten `cc` addresses, or more than ten addresses in all return
 `bounds_exceeded`. Field names are case-sensitive. There is no BCC, HTML, inline media or folder input, no
@@ -2224,7 +2257,7 @@ returns `access_denied`, and Bridge receives no complete message.
 
 The result's `outcome` is `accepted`, `not_saved` or `unknown`. `accepted`
 is Bridge's acknowledgment only. It does not mean the draft has synced to
-Proton, and the result carries no message ID, even when Bridge reports one.
+Proton.
 `not_saved` means the `APPEND` ended before Croton began writing the
 message's final byte, for example because Bridge refused it before
 accepting the message, so nothing was stored. `unknown` means Croton began
@@ -2240,6 +2273,34 @@ is omitted or zero, otherwise `imap.commandTimeoutMs`. Over HTTP the whole
 call shares that allowance from request start, and the response may still
 arrive up to two seconds after it. An earlier deadline of the caller still
 ends the call first, and a confirmation that misses either is `unknown`.
+
+With `returnId` true, an `accepted` result also carries `messageId`, the
+opaque [message ID](#message-identity) of the draft just saved, when Bridge's
+own reply to the `APPEND` reports its UIDVALIDITY and UID:
+
+```json
+{"outcome":"accepted","messageId":"opaque"}
+```
+
+Pass it to [`get_message`](#get_message) to reopen exactly that draft, even
+among others with the same subject, and compare the saved content before
+asking for separate approval to send. Croton never searches for the ID or
+guesses it. When Bridge reports none, or a zero UID or UIDVALIDITY, the
+result is `accepted` alone, and `not_saved` and `unknown` never carry an ID;
+a missing ID is not a failure and never a reason to save again. Without
+`returnId`, the result carries no message ID, even when Bridge reports one.
+
+The ID does not show that the draft has synced to Proton, and it can go
+stale after a sync or a restart; then search Drafts afresh.
+
+Over HTTP, `returnId` true needs `mail.read` beside the grant that saves the
+draft. A client without it gets `access_denied`, logged as `error`, after
+argument validation and before Croton takes the write slot or an upload or
+sends any Bridge command, so the same call still works without `returnId`.
+Croton checks both grants again just before it takes an upload or sends a
+Bridge command, with the same refusal, and once more before returning the ID.
+If either is gone by that last check, the draft stays saved and the result is
+`accepted` alone.
 
 #### Uploaded PNGs
 
@@ -2456,16 +2517,13 @@ inside `add`, in one of two ways:
   are allowed but no path separator or leading dot.
 - `filename` with `contentType`, beside `keep` or `add`, keeps both. They
   must be exactly the `filename` and `contentType` that `list_attachments`
-  listed for that part, under the [`create_draft`](#create_draft)
-  `partMetadata` name rules: at most 100 bytes, an ASCII letter or digit,
-  then only ASCII letters, digits, `-` and `_`, so no dot in the stem, then
-  one lowercase suffix that fixes the bare `contentType` in its table.
-  Beside `keep` only, `image/png` also takes a name under the `filename`
-  alone rule above that ends in `.png` in any ASCII case, such as
-  `plot.v2.png` or `plot.PNG`, still spelled exactly as listed. This holds
-  for any such `image/png` part of the original, not only an
-  [uploaded PNG](#uploaded-pngs): Croton cannot tell where a stored file
-  came from.
+  listed for that part, and the name must end in a suffix that fixes the bare
+  `contentType` in the [`create_draft`](#create_draft) `partMetadata` table.
+  Beside `keep`, the name follows the `filename` alone rule above, so
+  internal dots are allowed, and its suffix may be in any ASCII case, such as
+  `report.v2.PDF`, `scan.JpEg` or `plot.PNG`, still spelled exactly as
+  listed. Beside `add`, the name follows the `partMetadata` rules, so no dot
+  in the stem and a lowercase suffix.
 
 No two names of the replacement, generated names included, may be alike in
 any case. Croton never infers a name or type from mail: an entry without
@@ -2476,11 +2534,11 @@ malformed or empty ID, a `null` list or `attachments` naming the same part
 twice under any spelling, including a file both kept and added from the
 original, returns `invalid_argument`. So do a `contentType` without
 `filename`, a `filename` alone beside `add`, either key inside `add`, an
-empty or unsafe `filename`, a typed name with a dot in its stem or a suffix
-that does not fix its `contentType`, except a kept PNG as above, any other
-`contentType`, two names alike in any case, including a name that matches another position's
-generated name, a `keep` of another message's part and an `add` whose part
-is not of its `messageId`. More than ten entries return
+empty or unsafe `filename`, a typed name whose suffix does not fix its
+`contentType`, a typed name beside `add` with a dot in its stem or an
+uppercase suffix, any other `contentType`, two names alike in any case,
+including a name that matches another position's generated name, a `keep` of
+another message's part and an `add` whose part is not of its `messageId`. More than ten entries return
 `bounds_exceeded`, and an ID this Croton process did not issue, or a message
 ID used as a part ID, returns `stale_id`. These checks are local, so each of
 these refusals happens before any mailbox is selected or read.
@@ -3186,15 +3244,27 @@ literally), or that differs only in the subject's outer
 whitespace or a mailbox's case, as a rewritten copy might, unless another
 compared field certainly differs.
 
-The result is `{"status", "matches": [...], "inspected", "truncated"}`.
-`status` counts matches among the `inspected` messages only: `not_seen` for
-none, `matched` for one and `ambiguous` for more. `matches` holds up to three
-of them, newest UID first, each with its opaque `id` and, when its single
-`Date` header parses, `date` in RFC 3339 UTC. `truncated` is true when older
-Sent mail may not have been inspected, a message was skipped, or more than
-three messages matched; even when it is false, `matched` says nothing of mail
-outside the inspected messages. A transport or protocol failure returns an
-error, never `not_seen`, and the check is not retried on a new login.
+The result is `{"status", "matches": [...], "inspected", "truncated"}`, with
+`truncationReasons` only when `truncated` is true. `status` counts matches
+among the `inspected` messages only: `not_seen` for none, `matched` for one
+and `ambiguous` for more. `matches` holds up to three of them, newest UID
+first, each with its opaque `id` and, when its single `Date` header parses,
+`date` in RFC 3339 UTC. `truncated` is true when at least one of these
+reasons applies, and `truncationReasons` lists each that does once, in this
+order:
+
+- `older_range`: the check stopped before the oldest UIDs in Sent, after 20
+  messages or 8 windows. Older mail may or may not exist there.
+- `uncertain_header`: at least one inspected message was skipped because its
+  header could not be compared with certainty, as described above. It may or
+  may not be a copy.
+- `more_matches`: more than three inspected messages matched, and only the
+  newest three are in `matches`.
+
+Even when `truncated` is false, `matched` says nothing of mail outside the
+inspected messages, and no reason is grounds to send again. A transport or
+protocol failure returns an error, never `not_seen`, and the check is not
+retried on a new login.
 
 ### `apply_cleanup`
 

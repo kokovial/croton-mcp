@@ -151,7 +151,7 @@ func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail
 		}
 		return mailGroups[name] != bridge.WriteGroupSend || smtp != nil
 	}
-	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, offered, authorize, audit))
+	server.sdk.AddReceivingMiddleware(scopedTools(dispatchWrite, offered, uploads != nil, authorize, audit))
 	// The SDK deliberately detaches legacy sessions from the POST context.
 	// Restore its deadline and shutdown signal for Bridge operations on every version.
 	server.sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -326,6 +326,22 @@ func draftAllowanceCall(body []byte) bool {
 		(slices.Contains([]string{createDraftTool, createForwardDraftTool, editDraftTool}, call.Params.Name) || mailGroups[call.Params.Name] == bridge.WriteGroupSend)
 }
 
+// validReceiptCall reports whether args are a valid create_draft call with
+// returnId true. Private HTTP does not cap how many run at once, and checkDraft
+// compares an object's keys pairwise, so only arguments that one linear pass
+// finds free of unknown keys, and of any object in "to", reach checkDraft.
+func validReceiptCall(args []byte, uploads bool) bool {
+	var in createDraftCall
+	if json.Unmarshal(args, &in, json.RejectUnknownMembers(true)) != nil || !in.ReturnID {
+		return false
+	}
+	if _, code := draftRecipients(in.To); code != "" {
+		return false
+	}
+	_, _, _, code := checkDraft(args, uploads)
+	return code == ""
+}
+
 // auditLimited records a registration, authorization or token request that
 // the public rate limit refused. The limit reads nothing of the request, so
 // the line names no client.
@@ -359,8 +375,9 @@ func grantedScope(access owneroauth.BearerAccess, name string) string {
 	return ""
 }
 
-// All paired clients of this account share one write slot.
-func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offered func(string) bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
+// All paired clients of this account share one write slot. uploads reports
+// whether create_draft takes an uploadId.
+func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offered func(string) bool, uploads bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -392,7 +409,8 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					return read
 				}
 			}
-			allowed := allowedTo(authorize(dispatch.token))
+			recheck := func() func(string) bool { return allowedTo(authorize(dispatch.token)) }
+			allowed := recheck()
 			if method == "tools/list" {
 				result, err := next(ctx, method, req)
 				if err != nil {
@@ -426,6 +444,12 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
+				// A valid create_draft that asks for the draft's ID also needs
+				// read access, decided before the write slot.
+				if name == createDraftTool && !allowed("get_message") && validReceiptCall(toolArguments(req.(*mcp.CallToolRequest)), uploads) {
+					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
+					return errorResult(errAccessDenied), nil
+				}
 				select {
 				case writeSlot <- struct{}{}:
 					defer func() { <-writeSlot }()
@@ -438,6 +462,11 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					access, valid := authorize(dispatch.token)
 					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
+				if name == createDraftTool {
+					// A saved draft's ID goes only to a bearer that may also
+					// read it, rechecked at each use.
+					ctx = context.WithValue(ctx, callerToolsKey{}, recheck)
+				}
 			} else if !allowed(name) {
 				// Any other name here may be the client's own text.
 				if name == previewForwardTool {
@@ -447,9 +476,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 			} else if name == serverStatusTool {
 				// server_status reports what tools/list offers this caller,
 				// with the bearer rechecked at each use. It reads no mail.
-				ctx = context.WithValue(ctx, callerToolsKey{}, func() func(string) bool {
-					return allowedTo(authorize(dispatch.token))
-				})
+				ctx = context.WithValue(ctx, callerToolsKey{}, recheck)
 			} else if dispatch.readCall(method, req) {
 				// The bearer can also lapse while the read waits for a session.
 				ctx = bridge.WithReadBudget(ctx, dispatch.filed, dispatch.queue, dispatch.run, func() bool {

@@ -90,7 +90,7 @@ type bridgeSession interface {
 	StoreDeleted(context.Context, uint32) error
 	ExpungeUID(context.Context, uint32) error
 	Settle(context.Context) error
-	AppendDraft(context.Context, string, string, <-chan struct{}) (bool, error)
+	AppendDraft(context.Context, string, string, <-chan struct{}) (draftReceipt, bool, error)
 	CreateMailbox(context.Context, string) error
 	RenameMailbox(context.Context, string, string) error
 	DeleteMailbox(context.Context, string) error
@@ -110,6 +110,10 @@ type mailboxSnapshot struct {
 	UIDValidity uint32
 	Messages    uint32
 }
+
+// draftReceipt is the APPENDUID of one tagged OK, named here so its callers
+// never import go-imap. A field Bridge did not report is zero.
+type draftReceipt = imap.AppendData
 
 type uidWindow struct {
 	Start uint32
@@ -698,13 +702,15 @@ func (session *imapSession) dispatchArmed(ctx context.Context, command string, m
 // can store a message. The final write begins only while closed is still
 // open, checked inside that guard; otherwise it is refused with
 // CodeAuthentication. Any failure closes the connection first, so a short
-// literal can never be completed by a later line end. It reports whether the
-// final write began; only a failure before it is a definite refusal.
-func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message string, closed <-chan struct{}) (bool, error) {
+// literal can never be completed by a later line end. It returns the receipt
+// of a tagged OK and whether the final write began; only a failure before it
+// is a definite refusal.
+func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message string, closed <-chan struct{}) (draftReceipt, bool, error) {
 	if mailbox == "" || message == "" {
-		return false, errorCode(CodeIMAPProtocol)
+		return draftReceipt{}, false, errorCode(CodeIMAPProtocol)
 	}
 
+	var receipt draftReceipt
 	final := false
 	err := session.withBoundedInput(ctx, maxControlResponseBytes, func() error {
 		cmd := session.client.Append(mailbox, int64(len(message)), &imap.AppendOptions{Flags: []imap.Flag{imap.FlagDraft}})
@@ -748,11 +754,15 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 			abort()
 		}
 
-		_, err := cmd.Wait()
-		return err
+		data, err := cmd.Wait()
+		if err != nil {
+			return err
+		}
+		receipt = *data
+		return nil
 	})
 
-	return final, err
+	return receipt, final, err
 }
 
 // UIDSearchSize decodes the first limit UIDs Bridge lists of messages in the
