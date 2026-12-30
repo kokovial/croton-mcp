@@ -2456,16 +2456,14 @@ inside `add`, in one of two ways:
   are allowed but no path separator or leading dot.
 - `filename` with `contentType`, beside `keep` or `add`, keeps both. They
   must be exactly the `filename` and `contentType` that `list_attachments`
-  listed for that part, under the [`create_draft`](#create_draft)
-  `partMetadata` name rules: at most 100 bytes, an ASCII letter or digit,
-  then only ASCII letters, digits, `-` and `_`, so no dot in the stem, then
-  one lowercase suffix that fixes the bare `contentType` in its table.
-  Beside `keep` only, `image/png` also takes a name under the `filename`
-  alone rule above that ends in `.png` in any ASCII case, such as
-  `plot.v2.png` or `plot.PNG`, still spelled exactly as listed. This holds
-  for any such `image/png` part of the original, not only an
-  [uploaded PNG](#uploaded-pngs): Croton cannot tell where a stored file
-  came from.
+  listed for that part, and the name must end in a suffix that fixes the bare
+  `contentType` in the [`create_draft`](#create_draft) `partMetadata` table.
+  Beside `keep`, the name follows the `filename` alone rule above, so
+  internal dots are allowed, and its suffix may be in any ASCII case, such as
+  `report.v2.PDF`, `scan.JpEg` or `plot.PNG`, still spelled exactly as
+  listed. Beside `add`, the name follows the `partMetadata` rules: at most
+  100 bytes, an ASCII letter or digit, then only ASCII letters, digits, `-`
+  and `_`, so no dot in the stem, then the suffix in lowercase.
 
 No two names of the replacement, generated names included, may be alike in
 any case. Croton never infers a name or type from mail: an entry without
@@ -2476,11 +2474,11 @@ malformed or empty ID, a `null` list or `attachments` naming the same part
 twice under any spelling, including a file both kept and added from the
 original, returns `invalid_argument`. So do a `contentType` without
 `filename`, a `filename` alone beside `add`, either key inside `add`, an
-empty or unsafe `filename`, a typed name with a dot in its stem or a suffix
-that does not fix its `contentType`, except a kept PNG as above, any other
-`contentType`, two names alike in any case, including a name that matches another position's
-generated name, a `keep` of another message's part and an `add` whose part
-is not of its `messageId`. More than ten entries return
+empty or unsafe `filename`, a typed name whose suffix does not fix its
+`contentType`, a typed name beside `add` with a dot in its stem or an
+uppercase suffix, any other `contentType`, two names alike in any case,
+including a name that matches another position's generated name, a `keep` of
+another message's part and an `add` whose part is not of its `messageId`. More than ten entries return
 `bounds_exceeded`, and an ID this Croton process did not issue, or a message
 ID used as a part ID, returns `stale_id`. These checks are local, so each of
 these refusals happens before any mailbox is selected or read.
