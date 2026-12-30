@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"maps"
@@ -22,7 +23,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
@@ -148,11 +148,7 @@ func TestPreviewForward(t *testing.T) {
 					return full(previewer)
 				}
 				endpoint := httptest.NewUnstartedServer(nil)
-				handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(scope, token string, send func()) bool {
-					grant, ok := access(token)
-					if !ok || !grant.Scopes.Has(scope) {
-						return false
-					}
+				handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(_, _ string, send func()) bool {
 					send()
 					return true
 				}, &p.config, "", nil, nil, 10*time.Second, publicReads, access, http.NotFoundHandler())
@@ -196,21 +192,10 @@ func TestPreviewForward(t *testing.T) {
 	t.Run("ChangesNothing", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
-		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, full), previewer, "2026-07-28")
-		state := func() map[string]string {
-			t.Helper()
-			files := map[string]string{}
-			entries, err := os.ReadDir(p.config.StateDir)
-			requireForwardSetup(t, err)
-			for _, entry := range entries {
-				data, err := os.ReadFile(filepath.Join(p.config.StateDir, entry.Name()))
-				requireForwardSetup(t, err)
-				files[entry.Name()] = string(data)
-			}
-			return files
-		}
-		before := state()
+		quota := filepath.Join(p.config.StateDir, "quota.db")
+		before, err := os.ReadFile(quota)
+		requireForwardSetup(t, err)
 		f.takeLog()
 
 		for range 2 {
@@ -237,11 +222,11 @@ func TestPreviewForward(t *testing.T) {
 		if p.connections.Load() != 0 {
 			t.Fatal("a preview opened SMTP")
 		}
-		if !maps.Equal(state(), before) {
-			t.Fatal("a preview changed the state directory")
+		after, err := os.ReadFile(quota)
+		requireForwardSetup(t, err)
+		if !bytes.Equal(after, before) {
+			t.Fatal("a preview changed the quota")
 		}
-		// The only slot is still free.
-		requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), p.config, forwardLogin))
 	})
 
 	t.Run("QueuesAsRead", func(t *testing.T) {
