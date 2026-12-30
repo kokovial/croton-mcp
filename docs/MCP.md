@@ -3175,20 +3175,30 @@ or restore into INBOX, or any other new UID, counts as an entry, so a result
 is no proof of delivery, and a message that left INBOX before the call is
 skipped. When UIDNEXT has not moved, or INBOX holds no messages, no `SEARCH`
 is sent and the cursor moves to UIDNEXT. Otherwise it walks at most 8
-ascending windows of 100 UIDs with `UID SEARCH`, each followed by the same
-metadata FETCH `search_mail` sends, and never selects INBOX read-write,
-stores a flag, or reads a body or structure.
+ascending windows with `UID SEARCH`, each followed by the same metadata FETCH
+`search_mail` sends, one for each 100 UIDs from the cursor that hold a match,
+and never selects INBOX read-write, stores a flag, or reads a body or
+structure. A window spans 100 UIDs, or, right after an empty one in the same
+call, as many as a reply can list while leaving 1 KiB of its 4 KiB limit free:
+612 when the highest UID has four digits.
 
 The result is `{"messages": [...], "truncated", "nextCursor"}`. Each message
 has the fields of a `search_mail` result without `hasAttachments`.
 `truncated` and `nextCursor` are always present, even when nothing is new;
 pass `nextCursor` back as `cursor` for the next call. `truncated` is true
 when UIDs below UIDNEXT were left unchecked, because `limit`,
-`bounds.maxSearchResults`, the output budget or the 8 windows ended the page;
-a page can be empty and still be truncated. The first message is always
-kept: when it alone exceeds `bounds.maxOutputBytes`, its `subject`, then its
-`from`, is halved until it fits and it is marked `metadataTruncated`; only a
-bound too small for its identity fails, with `bounds_exceeded`.
+`bounds.maxSearchResults`, the output budget, the 8 windows or a failed command
+ended the page; a page can be empty and still be truncated. A `UID SEARCH` or
+metadata FETCH that fails, for example on a header over
+`bounds.maxHeaderBytes`, fails the call, unless the page already has a message
+and the failure lies in a later stretch of 800 UIDs, counted from the cursor,
+than the first one: then the page ends just below the UIDs that command asked
+for. A cancelled call always fails. A call that would fail on a connection lost
+while time remains is replayed once on a new one, and fails only if that cannot
+recover. The first message is always kept: when it alone exceeds
+`bounds.maxOutputBytes`, its `subject`, then its `from`, is halved until it
+fits and it is marked `metadataTruncated`; only a bound too small for its
+identity fails, with `bounds_exceeded`.
 When output shrinking drops messages, `nextCursor` resumes just above the
 last message kept, and a single message keeps at least a halved `subject`
 marked `metadataTruncated`.
