@@ -286,6 +286,103 @@ func TestThreadSent(t *testing.T) {
 		}
 	})
 
+	t.Run("Older", func(t *testing.T) {
+		t.Parallel()
+
+		// Gesendet's reply at UID 7 sits below a gap that ends at one
+		// unrelated newer message. The two longer walks name it in
+		// extraFolders, which no other test walks past one window.
+		inbox := map[string]string{"INBOX/6": "", "INBOX/7": "INBOX/6"}
+		linked := map[string]string{"INBOX/6": "", "INBOX/7": "INBOX/6", "Gesendet/7": "INBOX/7"}
+		older := func(newest uint32, arguments map[string]any, parents map[string]string, searches int, truncated bool) func(*testing.T) {
+			return func(t *testing.T) {
+				t.Parallel()
+
+				mailboxes := threadSentMailboxes([]string{`\Sent`})
+				mailboxes[2].Messages = append(mailboxes[2].Messages, threadSentMessage(newest, "Newer", "<newer@croton.test>", "", ""))
+				f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: mailboxes}, bridge.BoundsPatch{}, 0)
+				session := connectTestClient(t, Options{Mail: f.adapter})
+				call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
+				arguments["messageId"] = threadSentIDs(t, call, "INBOX")["INBOX"][7]
+
+				before := len(f.server.Commands())
+				var thread getThreadResult
+				call("get_thread", arguments, &thread)
+				requireWire(t, f.server, before, false)
+
+				if got := threadParents(t, thread); fmt.Sprint(got) != fmt.Sprint(parents) {
+					t.Fatalf("thread = %+v, want parents %v", thread, parents)
+				}
+				status := thread.SentStatus
+				if len(thread.ExtraFolderStatuses) == 1 {
+					status = thread.ExtraFolderStatuses[0].Status
+				}
+				if status != threadFolderSearched || thread.Truncated != truncated || thread.UnavailableMembers != nil {
+					t.Fatalf("thread = %+v, want Gesendet searched and truncated %v", thread, truncated)
+				}
+				want := append([]string{"INBOX"}, slices.Repeat([]string{"Gesendet"}, searches)...)
+				if searched := linkSearches(f.server, before); !slices.Equal(searched, want) {
+					t.Fatalf("link searches ran in %v, want INBOX once then Gesendet %d times", searched, searches)
+				}
+				for _, mailbox := range f.server.Snapshot() {
+					for _, message := range mailbox.Messages {
+						if len(message.Flags) != 0 {
+							t.Fatalf("%s UID %d flags = %v, want none", mailbox.Name, message.UID, message.Flags)
+						}
+					}
+				}
+			}
+		}
+		t.Run("807", older(807, map[string]any{"includeSent": true}, linked, 2, false))
+		t.Run("4000", older(4000, map[string]any{"extraFolders": []string{"Gesendet"}}, linked, 7, false))
+		// Eight windows end above UID 7.
+		t.Run("7550", older(7550, map[string]any{"extraFolders": []string{"Gesendet"}}, inbox, 8, true))
+	})
+
+	t.Run("DenseLinks", func(t *testing.T) {
+		t.Parallel()
+
+		// Every UID of Gesendet's one window, 3389 to 4000, is a direct
+		// reply to INBOX's only message.
+		mailboxes := threadExtraMailboxes()[:2]
+		mailboxes[0].Messages = mailboxes[0].Messages[:1]
+		mailboxes[1].Messages = nil
+		for uid := uint32(3389); uid <= 4000; uid++ {
+			mailboxes[1].Messages = append(mailboxes[1].Messages, threadSentMessage(uid, "Budget numbers", fmt.Sprintf("<reply-%d@croton.test>", uid), "<plan@croton.test>", "<plan@croton.test>"))
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: mailboxes}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
+		anchor := threadSentIDs(t, call, "INBOX")["INBOX"][7]
+
+		before := len(f.server.Commands())
+		var thread getThreadResult
+		call("get_thread", map[string]any{"messageId": anchor, "includeSent": true, "maxMessages": 3}, &thread)
+		commands := requireWire(t, f.server, before, false)
+
+		want := map[string]string{"INBOX/7": "", "Gesendet/4000": "INBOX/7", "Gesendet/3999": "INBOX/7"}
+		if parents := threadParents(t, thread); fmt.Sprint(parents) != fmt.Sprint(want) {
+			t.Fatalf("thread = %+v, want parents %v", thread, want)
+		}
+		if thread.SentStatus != threadFolderSearched || !thread.Truncated || thread.UnavailableMembers != nil {
+			t.Fatalf("thread = %+v, want Sent searched and truncated", thread)
+		}
+		if searched := linkSearches(f.server, before); fmt.Sprint(searched) != "[INBOX Gesendet]" {
+			t.Fatalf("link searches ran in %v, want INBOX then Gesendet once each", searched)
+		}
+		headerReads, whole := 0, false
+		for _, command := range commands {
+			upper := strings.ToUpper(command.Raw)
+			if strings.Contains(upper, "BODY.PEEK[HEADER]") {
+				headerReads++
+			}
+			whole = whole || strings.Contains(upper, "UID SEARCH") && strings.Contains(upper, "3389:4000")
+		}
+		if headerReads != 3 || !whole {
+			t.Fatalf("header reads = %d, searched 3389:4000 at once = %v; want the anchor and two replies from one window", headerReads, whole)
+		}
+	})
+
 	t.Run("Partial", func(t *testing.T) {
 		t.Parallel()
 
