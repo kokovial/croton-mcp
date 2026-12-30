@@ -3240,15 +3240,27 @@ literally), or that differs only in the subject's outer
 whitespace or a mailbox's case, as a rewritten copy might, unless another
 compared field certainly differs.
 
-The result is `{"status", "matches": [...], "inspected", "truncated"}`.
-`status` counts matches among the `inspected` messages only: `not_seen` for
-none, `matched` for one and `ambiguous` for more. `matches` holds up to three
-of them, newest UID first, each with its opaque `id` and, when its single
-`Date` header parses, `date` in RFC 3339 UTC. `truncated` is true when older
-Sent mail may not have been inspected, a message was skipped, or more than
-three messages matched; even when it is false, `matched` says nothing of mail
-outside the inspected messages. A transport or protocol failure returns an
-error, never `not_seen`, and the check is not retried on a new login.
+The result is `{"status", "matches": [...], "inspected", "truncated"}`, with
+`truncationReasons` only when `truncated` is true. `status` counts matches
+among the `inspected` messages only: `not_seen` for none, `matched` for one
+and `ambiguous` for more. `matches` holds up to three of them, newest UID
+first, each with its opaque `id` and, when its single `Date` header parses,
+`date` in RFC 3339 UTC. `truncated` is true when at least one of these
+reasons applies, and `truncationReasons` lists each that does once, in this
+order:
+
+- `older_range`: the check stopped before the oldest UIDs in Sent, after 20
+  messages or 8 windows. Older mail may or may not exist there.
+- `uncertain_header`: at least one inspected message was skipped because its
+  header could not be compared with certainty, as described above. It may or
+  may not be a copy.
+- `more_matches`: more than three inspected messages matched, and only the
+  newest three are in `matches`.
+
+Even when `truncated` is false, `matched` says nothing of mail outside the
+inspected messages, and no reason is grounds to send again. A transport or
+protocol failure returns an error, never `not_seen`, and the check is not
+retried on a new login.
 
 ### `apply_cleanup`
 
