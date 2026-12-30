@@ -392,7 +392,8 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					return read
 				}
 			}
-			allowed := allowedTo(authorize(dispatch.token))
+			recheck := func() func(string) bool { return allowedTo(authorize(dispatch.token)) }
+			allowed := recheck()
 			if method == "tools/list" {
 				result, err := next(ctx, method, req)
 				if err != nil {
@@ -441,9 +442,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 				if name == createDraftTool {
 					// A saved draft's ID goes only to a bearer that may also
 					// read it, rechecked at each use.
-					ctx = context.WithValue(ctx, callerToolsKey{}, func() func(string) bool {
-						return allowedTo(authorize(dispatch.token))
-					})
+					ctx = context.WithValue(ctx, callerToolsKey{}, recheck)
 				}
 			} else if !allowed(name) {
 				// Any other name here may be the client's own text.
@@ -454,9 +453,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 			} else if name == serverStatusTool {
 				// server_status reports what tools/list offers this caller,
 				// with the bearer rechecked at each use. It reads no mail.
-				ctx = context.WithValue(ctx, callerToolsKey{}, func() func(string) bool {
-					return allowedTo(authorize(dispatch.token))
-				})
+				ctx = context.WithValue(ctx, callerToolsKey{}, recheck)
 			} else if dispatch.readCall(method, req) {
 				// The bearer can also lapse while the read waits for a session.
 				ctx = bridge.WithReadBudget(ctx, dispatch.filed, dispatch.queue, dispatch.run, func() bool {

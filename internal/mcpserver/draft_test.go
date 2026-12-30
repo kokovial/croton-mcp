@@ -158,8 +158,6 @@ func requireReceipt(t *testing.T, result *mcp.CallToolResult) string {
 }
 
 func TestCreateDraft(t *testing.T) {
-	organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
-
 	t.Run("Access", func(t *testing.T) {
 		f := draftFixture(t)
 		p := newSMTPPeer(t, "", "")
@@ -167,6 +165,7 @@ func TestCreateDraft(t *testing.T) {
 
 		// Under mail.organize, a direct stdio call saves one draft whether
 		// SMTP settings are absent, valid, or enabled for forwarding.
+		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		enabled := p.config
 		enabled.Enabled = true
 		for _, cfg := range []bridge.ForwardConfig{{}, p.config, enabled} {
@@ -493,7 +492,7 @@ func TestCreateDraft(t *testing.T) {
 		adapter, err := bridge.NewAdapter(config)
 		requireForwardSetup(t, err)
 		t.Cleanup(func() { _ = adapter.Close() })
-		session := connectTestClient(t, Options{Mail: adapter, Forward: NewForwardPreviews(adapter), Writes: true, WriteGroups: &organize})
+		session := organizeStdio(t, adapter, nil)
 
 		texts := []string{"First version", "Second version"}
 		var ids []string
@@ -506,7 +505,7 @@ func TestCreateDraft(t *testing.T) {
 		saved := len(server.Commands())
 		for index, id := range ids {
 			var message getMessageResult
-			decodeResult(t, callTool(t, session, "get_message", map[string]any{"messageId": id}), &message)
+			callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
 			if message.Mailbox != "Entwürfe" || message.UIDValidity != 9100 || message.UID != uint32(index+1) ||
 				message.Headers.Subject != "Same subject" || strings.TrimSpace(message.Text) != texts[index] {
 				t.Fatalf("reopened draft %d = %s UID %d, body %q", index, message.Mailbox, message.UID, message.Text)
@@ -528,10 +527,10 @@ func TestCreateDraft(t *testing.T) {
 			f.conn.Close()
 		})
 		waitFor(t, closed, "the Bridge client closing its session")
-		session = connectTestClient(t, Options{Mail: f.store.adapter, Forward: f.store, Writes: true, WriteGroups: &organize})
+		session = organizeStdio(t, f.store.adapter, nil)
 		id := requireReceipt(t, callTool(t, session, createDraftTool, receiptArgs("Hello", "Text")))
 		var message getMessageResult
-		decodeResult(t, callTool(t, session, "get_message", map[string]any{"messageId": id}), &message)
+		callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
 		if message.Mailbox != "Entwürfe" || message.UIDValidity != 42 || message.UID != 1 {
 			t.Fatalf("reopened draft = %s UID %d", message.Mailbox, message.UID)
 		}
@@ -541,7 +540,7 @@ func TestCreateDraft(t *testing.T) {
 	// its outcome, with one APPEND.
 	t.Run("ReceiptFallback", func(t *testing.T) {
 		f := draftFixture(t)
-		session := connectTestClient(t, Options{Mail: f.store.adapter, Forward: f.store, Writes: true, WriteGroups: &organize})
+		session := organizeStdio(t, f.store.adapter, nil)
 		for _, tc := range []struct{ reply, want string }{
 			{"OK done", "accepted"},
 			{"OK [APPENDUID 42 0] done", "accepted"},
@@ -616,7 +615,7 @@ func TestCreateDraft(t *testing.T) {
 	// Absent and false keep the outcome alone though Bridge reports a UID.
 	t.Run("ReceiptInput", func(t *testing.T) {
 		f := draftFixture(t)
-		session := connectTestClient(t, Options{Mail: f.store.adapter, Forward: f.store, Writes: true, WriteGroups: &organize})
+		session := organizeStdio(t, f.store.adapter, nil)
 		args := draftArgs("Hello", "Text")
 		requireRemoteOutcome(t, callTool(t, session, createDraftTool, args), "accepted")
 		f.requireOneAppend(t)

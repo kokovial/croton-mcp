@@ -68,7 +68,7 @@ func (adapter *Adapter) SaveDraft(ctx context.Context, login, sender, message st
 
 	outcome, receipt, err := adapter.appendDraft(ctx, session, closed, target, message)
 	// The outcome stands whether or not its receipt makes an ID.
-	identifier, _ := adapter.encodeMessageID(messageIDPayload{Mailbox: target, UIDValidity: receipt.UIDValidity, UID: receipt.UID, Account: worker.account})
+	identifier, _ := adapter.encodeMessageID(messageIDPayload{Mailbox: target, UIDValidity: receipt.UIDValidity, UID: uint32(receipt.UID), Account: worker.account})
 	return outcome, identifier, err
 }
 

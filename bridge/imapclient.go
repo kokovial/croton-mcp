@@ -111,12 +111,9 @@ type mailboxSnapshot struct {
 	Messages    uint32
 }
 
-// draftReceipt is the APPENDUID of one tagged OK. A field Bridge did not
-// report is zero.
-type draftReceipt struct {
-	UIDValidity uint32
-	UID         uint32
-}
+// draftReceipt is the APPENDUID of one tagged OK, named here so its callers
+// never import go-imap. A field Bridge did not report is zero.
+type draftReceipt = imap.AppendData
 
 type uidWindow struct {
 	Start uint32
@@ -761,7 +758,7 @@ func (session *imapSession) AppendDraft(ctx context.Context, mailbox, message st
 		if err != nil {
 			return err
 		}
-		receipt = draftReceipt{UIDValidity: data.UIDValidity, UID: uint32(data.UID)}
+		receipt = *data
 		return nil
 	})
 

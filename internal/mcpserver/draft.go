@@ -91,7 +91,7 @@ func registerCreateDraft(server *mcp.Server, options Options, mail *bridge.Adapt
 		"partIds":      partIDsSchema(maxDraftFiles),
 		"partMetadata": partMetadataSchema(),
 		"from":         stringSchema(bridge.MaxForwardAddressBytes),
-		"returnId":     json.RawMessage(`{"type":"boolean"}`),
+		"returnId":     booleanSchema(),
 	}
 	if options.uploads != nil {
 		description += " Instead of messageId and partIds, uploadId attaches the one to ten files staged together through one configured route, in their order and under the names they were given; it works once. An uploaded file named .png, in any case, that Croton verifies as a whole PNG of at most 8192 pixels per side and 8,388,608 pixels in all is saved as image/png, and any other upload as application/octet-stream, its bytes unchanged either way."
