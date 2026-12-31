@@ -47,7 +47,8 @@ func (adapter *Adapter) GetMessageMetadata(ctx context.Context, identifier strin
 // GetMessage resolves an opaque message identifier after a fresh read-only
 // EXAMINE confirms its UIDVALIDITY generation and UID, then reads its
 // BODYSTRUCTURE, its header and at most MaxBodyBytes of its first text/plain
-// leaf, else its first text/html leaf. Attachment bytes are never read.
+// leaf, else its first text/html leaf. The header is read under
+// WithWholeHeader. Attachment bytes are never read.
 func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (NormalizedMessage, error) {
 	payload, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -70,7 +71,7 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 		if err != nil {
 			return err
 		}
-		headers, err = session.UIDFetchHeaders(operationContext, payload.UID, bounds.MaxHeaderBytes)
+		headers, err = session.UIDFetchHeaders(WithWholeHeader(operationContext), payload.UID, bounds.MaxHeaderBytes)
 		if err != nil {
 			return err
 		}
@@ -240,8 +241,8 @@ type wholeHeaderKey struct{}
 
 // WithWholeHeader makes GetMessageHeaders refuse a header GetMessageMetadata
 // refuses, one with a malformed line past the kept field count, and omit a Cc
-// repeated past that count or with whitespace before the colon. Without it
-// those lines are dropped or ignored.
+// repeated past that count or with whitespace before the colon, as GetMessage
+// always does. Without it those lines are dropped or ignored.
 func WithWholeHeader(ctx context.Context) context.Context {
 	return context.WithValue(ctx, wholeHeaderKey{}, true)
 }
