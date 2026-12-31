@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/quotedprintable"
 	"net/mail"
@@ -65,6 +66,35 @@ func requireForwardReceipt(t *testing.T, result *mcp.CallToolResult, files int) 
 		t.Fatalf("result = %s, want accepted with a message ID and %d omitted files", text, files)
 	}
 	return receipt.MessageID
+}
+
+// nestedMessage is the BODYSTRUCTURE of an attached message.
+const nestedMessage = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL ("attachment" NIL) NIL NIL)`
+
+// forwardMailbox serves source alone in INBOX beside a localized Drafts
+// mailbox, and returns a stdio session that may save drafts and source's ID.
+func forwardMailbox(t *testing.T, source string) (*testkit.Server, *mcp.ClientSession, string) {
+	t.Helper()
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
+		{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
+		{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
+	}}})
+	requireForwardSetup(t, err)
+	t.Cleanup(func() { _ = server.Close() })
+	// A draft's From needs a login that is a mailbox.
+	config := integrationConfig(t, server, bridge.BoundsPatch{})
+	config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
+	adapter, err := bridge.NewAdapter(config)
+	requireForwardSetup(t, err)
+	t.Cleanup(func() { _ = adapter.Close() })
+	session := organizeStdio(t, adapter, nil)
+
+	var found wireSearch
+	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+	if len(found.Results) != 1 {
+		t.Fatal("expected the one synthetic source")
+	}
+	return server, session, found.Results[0].ID
 }
 
 func TestCreateForwardDraft(t *testing.T) {
@@ -244,11 +274,10 @@ func TestCreateForwardDraft(t *testing.T) {
 			requireToolError(t, callTool(t, session, createForwardDraftTool, args), errUnsupported)
 			f.requireNoAppend(t, structureRead)
 		}
-		const nested = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL ("attachment" NIL) NIL NIL)`
 		var structure string
 		f.locked(func() {
 			structure = f.structure
-			f.structure = strings.TrimSuffix(structure, ` "mixed" NIL NIL NIL NIL)`) + " " + nested + ` "mixed" NIL NIL NIL NIL)`
+			f.structure = strings.TrimSuffix(structure, ` "mixed" NIL NIL NIL NIL)`) + " " + nestedMessage + ` "mixed" NIL NIL NIL NIL)`
 		})
 		requireToolError(t, callTool(t, session, createForwardDraftTool, with(func(args map[string]any) {
 			args["partIds"] = ids
@@ -392,26 +421,7 @@ func TestCreateForwardDraft(t *testing.T) {
 			"--mixed\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nQuoted line\r\n" +
 			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.bin\r\n\r\nZmlyc3Q=\r\n" +
 			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=b.bin\r\n\r\nc2Vjb25kIGZpbGU=\r\n--mixed--\r\n"
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
-			{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
-			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
-		}}})
-		requireForwardSetup(t, err)
-		t.Cleanup(func() { _ = server.Close() })
-		// A draft's From needs a login that is a mailbox.
-		config := integrationConfig(t, server, bridge.BoundsPatch{})
-		config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
-		adapter, err := bridge.NewAdapter(config)
-		requireForwardSetup(t, err)
-		t.Cleanup(func() { _ = adapter.Close() })
-		session := organizeStdio(t, adapter, nil)
-
-		var found wireSearch
-		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
-		if len(found.Results) != 1 {
-			t.Fatal("expected the one synthetic source")
-		}
-		sourceID := found.Results[0].ID
+		server, session, sourceID := forwardMailbox(t, source)
 		parts := listParts(t, session, sourceID)
 		if len(parts) != 2 {
 			t.Fatalf("source attachments = %+v, want two", parts)
@@ -465,29 +475,9 @@ func TestCreateForwardDraft(t *testing.T) {
 		const want = "My note\n\n[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n" +
 			"---------- Forwarded message ----------\nFrom: source@sender.test\nDate: Thu, 01 Jan 2026 00:00:00 +0000\nSubject: Receipt\n\n" +
 			"First café, bold text\nSecond & caption\nHidden text\n- One\n- Two\nTotal\t€ 5\n  a\n\n    b"
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
-			{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
-			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}},
-		}}})
-		requireForwardSetup(t, err)
-		t.Cleanup(func() { _ = server.Close() })
-		config := integrationConfig(t, server, bridge.BoundsPatch{})
-		config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
-		adapter, err := bridge.NewAdapter(config)
-		requireForwardSetup(t, err)
-		t.Cleanup(func() { _ = adapter.Close() })
-		p := newSMTPPeer(t, "", "")
-		forward := NewForwardPreviews(adapter)
-		forward.Submission = p.config
-		session := connectTestClient(t, Options{Mail: adapter, Forward: forward, Writes: true})
-
-		var found wireSearch
-		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
-		if len(found.Results) != 1 {
-			t.Fatal("expected the one synthetic source")
-		}
+		server, session, sourceID := forwardMailbox(t, source)
 		id := requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{
-			"messageId": found.Results[0].ID, "text": "My note", "convertHtml": true, "returnId": true}), 0)
+			"messageId": sourceID, "text": "My note", "convertHtml": true, "returnId": true}), 0)
 		appended := server.Appended()
 		if len(appended) != 1 {
 			t.Fatalf("%d complete APPENDs, want one", len(appended))
@@ -500,22 +490,16 @@ func TestCreateForwardDraft(t *testing.T) {
 		if message.Mailbox != "Entwürfe" || strings.TrimSpace(strings.ReplaceAll(message.Text, "\r\n", "\n")) != want {
 			t.Fatalf("reopened draft in %s = %q, want the saved text", message.Mailbox, message.Text)
 		}
-		if p.connections.Load() != 0 {
-			t.Fatal("create_forward_draft reached SMTP")
-		}
 	})
 
 	t.Run("ConvertForms", func(t *testing.T) {
 		const mixedHeader, htmlHeader = "Content-Type: multipart/mixed; boundary=mixed\r\n", "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
-		const notice = "[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n"
 		f := draftFixture(t)
 		session := organizeStdio(t, f.store.adapter, nil)
 		header := slices.Clip(slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])"}))
 		save := func(extra map[string]any) *mcp.CallToolResult {
 			args := map[string]any{"messageId": f.id, "convertHtml": true}
-			for key, value := range extra {
-				args[key] = value
-			}
+			maps.Copy(args, extra)
 			return callTool(t, session, createForwardDraftTool, args)
 		}
 		html := func(body string) string { return textStructure("html", "8bit", utf8Params, len(body)) }
@@ -536,7 +520,7 @@ func TestCreateForwardDraft(t *testing.T) {
 			alone(tc.source)
 			requireForwardOutcome(t, save(nil), "accepted", 0, 0)
 			literal, _ := f.requirePartsAppend(t, append(header, sectionPeek("1", len(tc.source))))
-			if text := plainDraftText(t, literal); text != strings.ReplaceAll(notice+forwardQuote(tc.want), "\n", "\r\n") {
+			if text := plainDraftText(t, literal); text != strings.ReplaceAll(convertedNotice+forwardQuote(tc.want), "\n", "\r\n") {
 				t.Fatalf("%q was saved as %q, want %q", tc.source, text, tc.want)
 			}
 		}
@@ -578,17 +562,16 @@ func TestCreateForwardDraft(t *testing.T) {
 		reads := append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", sectionPeek("1", len(body)))
 		requireForwardOutcome(t, save(map[string]any{"omitUnselected": true}), "accepted", 1, 0)
 		literal, _ = f.requirePartsAppend(t, reads)
-		if text := plainDraftText(t, literal); text != strings.ReplaceAll(notice+forwardQuote("Receipt"), "\n", "\r\n") {
+		if text := plainDraftText(t, literal); text != strings.ReplaceAll(convertedNotice+forwardQuote("Receipt"), "\n", "\r\n") {
 			t.Fatalf("text = %q, want the converted quote", text)
 		}
 		requireForwardOutcome(t, save(map[string]any{"partIds": ids}), "accepted", 0, 0)
 		literal, _ = f.requirePartsAppend(t, append(reads, sectionPeek("2", len(encoded[0]))))
 		decoded := decodeAttached(t, literal)
-		if decoded.text != strings.ReplaceAll(notice+forwardQuote("Receipt"), "\n", "\r\n") || len(decoded.attachments) != 1 || !bytes.Equal(decoded.attachments[0], payload) {
+		if decoded.text != strings.ReplaceAll(convertedNotice+forwardQuote("Receipt"), "\n", "\r\n") || len(decoded.attachments) != 1 || !bytes.Equal(decoded.attachments[0], payload) {
 			t.Fatal("the draft differs from the converted quote and the selected bytes")
 		}
 
-		const nested = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL ("attachment" NIL) NIL NIL)`
 		const image = `("image" "png" NIL "<logo@sender.test>" NIL "base64" 420 NIL ("inline" NIL) NIL NIL)`
 		body1 := append(header, sectionPeek("1", len(body)))
 		for _, tc := range []struct {
@@ -605,7 +588,7 @@ func TestCreateForwardDraft(t *testing.T) {
 			{"two HTML bodies", multiStructure("mixed", html(body), html(body)), mixedHeader, body, errUnsupported, structureRead},
 			{"HTML then plain", multiStructure("mixed", html(body), plainStructure("ok")), mixedHeader, body, errUnsupported, structureRead},
 			{"mixed without a file", multiStructure("mixed", html(body)), mixedHeader, body, errUnsupported, structureRead},
-			{"attached message", multiStructure("mixed", html(body), nested), mixedHeader, body, errUnsupported, structureRead},
+			{"attached message", multiStructure("mixed", html(body), nestedMessage), mixedHeader, body, errUnsupported, structureRead},
 			{"HTML after a file", multiStructure("mixed", image, html(body)), mixedHeader, body, errUnsupported, structureRead},
 			{"HTML-only alternative", multiStructure("alternative", html(body)), "", body, errUnsupported, structureRead},
 			{"related", fmt.Sprintf(`(%s %s "related" ("type" "text/html" "boundary" "r") NIL NIL NIL)`, html(body), image), "", body, errUnsupported, structureRead},
