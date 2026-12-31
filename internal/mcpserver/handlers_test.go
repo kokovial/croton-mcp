@@ -404,6 +404,11 @@ func TestGetThreadOmitsUnreadableSiblingsByReasonOnly(t *testing.T) {
 	if states := threadReadStates(t, session, readCalls["get_thread"]); !maps.Equal(states, map[string]string{"INBOX/5": "read", "INBOX/1": "unknown"}) {
 		t.Fatalf("read states = %v, want the target read and its sibling unknown", states)
 	}
+	stated := resultText(t, callTool(t, session, "get_thread", map[string]any{"messageId": "opaque-target", "includeReadState": true}))
+	if !strings.Contains(stated, `"unavailableMembers":[{"reason":"stale_id"},{"reason":"malformed_header"},{"reason":"invalid_identity"}]`) ||
+		strings.Contains(stated, "opaque-stale") || strings.Contains(stated, "opaque-malformed") || strings.Contains(stated, "opaque-zero") {
+		t.Fatalf("thread = %s, want omissions by reason only", stated)
+	}
 
 	// Failed attempts spend the sibling budget: maxMessages=3 allows the
 	// target read plus two sibling attempts, however many siblings are stale.

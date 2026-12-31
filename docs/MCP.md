@@ -3268,8 +3268,11 @@ plus at most `maxMessages - 1` sibling or candidate attempts; with
 With `includeReadState: true`, each node also carries `readState`: `read`,
 `unread`, or `unknown` when no `FLAGS` was seen. It comes from the header read
 of the node's own `key`, so copies in two folders can differ. It adds no fetch,
-changes no flag and leaves the nodes and their order as they are. Omitted
-members get no state, and nothing is counted.
+changes no flag and does not filter or reorder nodes. The states do add to the
+answer's size: one that passes the 100,000-byte output limit because of them is
+shortened like any other, which can drop `unavailableMembers` entries and later
+nodes and sets `truncated`. Omitted members get no state, and nothing is
+counted.
 
 A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |

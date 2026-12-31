@@ -529,6 +529,19 @@ func TestThreadSent(t *testing.T) {
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		ids := threadSentIDs(t, call, "INBOX", "Gesendet")
 
+		// includeReadState false answers as if omitted, and a string is
+		// refused before any IMAP command.
+		omitted := resultText(t, callTool(t, session, "get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeSent": true}))
+		disabled := callTool(t, session, "get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeSent": true, "includeReadState": false})
+		if text := resultText(t, disabled); disabled.IsError || text != omitted || strings.Contains(text, "readState") {
+			t.Fatalf("includeReadState false = %s, omitted = %s", text, omitted)
+		}
+		refused := len(f.server.Commands())
+		requireToolError(t, callTool(t, session, "get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeReadState": "true"}), errInvalidArgument)
+		if commands := f.server.Commands()[refused:]; len(commands) != 0 {
+			t.Fatalf("a string includeReadState sent %d commands", len(commands))
+		}
+
 		// maxMessages=1 reads only the anchor and searches nothing.
 		before := len(f.server.Commands())
 		var single getThreadResult
