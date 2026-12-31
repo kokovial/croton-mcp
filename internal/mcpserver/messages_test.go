@@ -282,7 +282,7 @@ func TestGetMessages(t *testing.T) {
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		ids := selectedIDs(t, session)
-		anchor := linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", `<p>Pay <a href="https://other.example/private-path?token=secret-query#secret-fragment">bank.example</a></p>`)
+		anchor := linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", `<p>Pay <a href="https://other.test/private-path?token=secret-query#secret-fragment">bank.test</a></p>`)
 		if err := f.server.SetMessageBody("INBOX", 1, anchor.Body); err != nil {
 			t.Fatal(err)
 		}
@@ -318,7 +318,7 @@ func TestGetMessages(t *testing.T) {
 			}
 		}
 		plain, linked := result.Results[0].Message, result.Results[1].Message
-		if plain.LinkStatus != "unavailable" || plain.Links != nil || linked.LinkStatus != "complete" || !slices.Equal(linked.Links, []bridge.LinkHost{{Caption: "bank.example", Host: "other.example"}}) {
+		if plain.LinkStatus != "unavailable" || plain.Links != nil || linked.LinkStatus != "complete" || !slices.Equal(linked.Links, []bridge.LinkHost{{Caption: "bank.test", Host: "other.test"}}) {
 			t.Fatalf("plain = %+v, linked = %+v", plain, linked)
 		}
 		for index, message := range []*getMessageResult{plain, linked} {
@@ -668,12 +668,12 @@ func TestGetMessages(t *testing.T) {
 		// list is partial.
 		anchors := ""
 		for index := range 10 {
-			anchors += fmt.Sprintf(`<a href="https://%d%s.%s.%s.example/"></a>`, index, strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 60))
+			anchors += fmt.Sprintf(`<a href="https://%d%s.%s.%s.test/"></a>`, index, strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 60))
 		}
 		for uid, body := range map[uint32]string{
 			7: selectedBody(strings.Repeat("<", 8000), anchors),
 			8: selectedBody(strings.Repeat("<", 8000), anchors),
-			9: selectedBody("Shrink 9", `<a href="https://kept.example/"></a>`),
+			9: selectedBody("Shrink 9", `<a href="https://kept.test/"></a>`),
 		} {
 			if err := f.server.SetMessageBody("INBOX", uid, strings.Replace(body, "text/plain", "text/html", 1)); err != nil {
 				t.Fatal(err)
