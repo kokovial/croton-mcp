@@ -445,7 +445,7 @@ var returnPage = page("Finishing sign-in", `
 </form>`+postFragment)
 
 var uploadPage = page("Share files with one draft", `
-<p>Choose one to ten nonempty files totaling at most 18,000,000 bytes, each named with letters, digits, dots, hyphens and underscores. Croton keeps them in memory only, for one MCP client you authorized to save in one new draft, in the order the next page lists them.</p>
+<p>Choose one to ten nonempty files totaling at most 18,000,000 bytes, each named with letters, digits, dots, hyphens and underscores. Croton keeps them in memory only, for one MCP client you authorized to save in one new draft or one replacement of an existing draft, in the order the next page lists them.</p>
 <p>The complete encoded draft, including its body, headers and attachments, may be at most 24,000,000 bytes. Files within the upload limit may still exceed the draft limit when encoded.</p>
 <form method="post" enctype="multipart/form-data">
 	<label for="file">Files to attach</label>
@@ -536,7 +536,7 @@ var uploadedPage = page("Files ready for one draft", `
 	<dt>Expires</dt><dd><code>{{.Upload.Expires.UTC.Format "2006-01-02 15:04:05 UTC"}}</code></dd>
 	<dt>Upload ID</dt><dd><code class="handle">{{.Upload.ID}}</code></dd>
 </dl>
-<p>Give this upload ID to your MCP client yourself, with the exact draft you approve. Sharing it permits one client you authorized to save these files, in this order, in one new draft, once. It does not permit sending that draft.</p>
+<p>Give this upload ID to your MCP client yourself, with the exact draft you approve. Sharing it permits one client you authorized to save these files, in this order, in one new draft or one replacement of an existing draft, once. It does not permit sending that draft.</p>
 <p>Croton forgets the files when a draft uses them, when they expire, when Bridge disconnects or when Croton restarts. Until then, no other files can be uploaded.</p>`)
 
 var uploadRefusedPage = page("Upload refused", `

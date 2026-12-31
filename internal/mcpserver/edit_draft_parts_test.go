@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"mime"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // setSource serves, while INBOX is selected, another message whose sections
@@ -90,6 +93,18 @@ func (f *forwardFixture) wholeDraftReads() []string {
 	return append(reads, f.trashCheck()...)
 }
 
+// stagedDraftReads is wholeDraftReads for an edit that takes an upload, which
+// opens Drafts read-only before APPEND, so a refusal clears no \Recent flag.
+func (f *forwardFixture) stagedDraftReads() []string {
+	reads := f.wholeDraftReads()
+	for index, line := range reads {
+		if mailbox, ok := strings.CutPrefix(line, "SELECT "); ok {
+			reads[index] = "EXAMINE " + mailbox
+		}
+	}
+	return reads
+}
+
 // requireEditParts requires the Bridge commands since the last check to be
 // exactly reads, one APPEND to Drafts with only the \Draft flag and then
 // after, all on one connection, and returns the one complete literal.
@@ -117,6 +132,21 @@ func (f *forwardFixture) requireEditRefused(t *testing.T, want []string) {
 	t.Helper()
 	if lines := f.requireNoEditWrite(t); !slices.Equal(lines, want) {
 		t.Fatalf("Bridge commands = %q, want %q", lines, want)
+	}
+}
+
+// requireReopenedFiles requires the listed fingerprints of a replacement to be
+// those of files, in order.
+func requireReopenedFiles(t *testing.T, listed []map[string]any, files []sentFile) {
+	t.Helper()
+	if len(listed) != len(files) {
+		t.Fatalf("%d files reopened, want %d", len(listed), len(files))
+	}
+	for index, file := range files {
+		sum := sha256.Sum256(file.content)
+		if got := listed[index]; got["filename"] != file.filename || got["contentType"] != file.contentType || got["sha256"] != hex.EncodeToString(sum[:]) {
+			t.Fatalf("file %d reopened as %v", index, got)
+		}
 	}
 }
 
@@ -223,17 +253,8 @@ func TestEditDraftParts(t *testing.T) {
 		literal := f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
 		g := draftFixture(t)
 		g.serveSavedDraft(t, literal)
-		reopened := listFingerprints(t, g.client, g.draftID(t, g.client))
-		want := []sentFile{{"payload.bin", "application/octet-stream", payload}, {"attachment-2.bin", "application/octet-stream", report}}
-		if len(reopened) != len(want) {
-			t.Fatal("the replacement lost a file")
-		}
-		for index, file := range want {
-			sum := sha256.Sum256(file.content)
-			if reopened[index]["filename"] != file.filename || reopened[index]["contentType"] != file.contentType || reopened[index]["sha256"] != hex.EncodeToString(sum[:]) {
-				t.Fatalf("file %d reopened as %v", index, reopened[index])
-			}
-		}
+		requireReopenedFiles(t, listFingerprints(t, g.client, g.draftID(t, g.client)),
+			[]sentFile{{"payload.bin", "application/octet-stream", payload}, {"attachment-2.bin", "application/octet-stream", report}})
 
 		// Without filename, a first kept file still saves as
 		// attachment-1.bin.
@@ -338,16 +359,7 @@ func TestEditDraftParts(t *testing.T) {
 		g := draftFixture(t)
 		g.useDraftSenders(t, aliasSender)
 		g.serveSavedDraft(t, literal)
-		reopened := listFingerprints(t, g.client, g.draftID(t, g.client))
-		if len(reopened) != len(want) {
-			t.Fatal("the replacement lost a file")
-		}
-		for index, file := range want {
-			sum := sha256.Sum256(file.content)
-			if reopened[index]["filename"] != file.filename || reopened[index]["contentType"] != file.contentType || reopened[index]["sha256"] != hex.EncodeToString(sum[:]) {
-				t.Fatalf("file %d reopened as %v", index, reopened[index])
-			}
-		}
+		requireReopenedFiles(t, listFingerprints(t, g.client, g.draftID(t, g.client)), want)
 
 		// A .pdf or .PNG stored as application/octet-stream is not approved
 		// as application/pdf or image/png, nor a PDF or PNG under another
@@ -519,5 +531,180 @@ func TestEditDraftParts(t *testing.T) {
 		f.locked(func() { f.sourceBodies["3"] = encoded[1]; f.bodies["2"] = "!" + f.bodies["2"][1:] })
 		requireToolError(t, callTool(t, session, editDraftTool, editPartsArgs(id, keep(kept[0]))), errUnsupported)
 		f.requireEditRefused(t, f.wholeDraftReads()[:11])
+	})
+
+	// Staged files follow a kept typed PDF in the replacement, which reopens
+	// by its returned ID, and the original moves only once Bridge has it.
+	t.Run("Upload", func(t *testing.T) {
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Move: true, UIDPlus: true, MaxAppendBytes: 65536, Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX"},
+			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
+			{Name: "Papierkorb", Attributes: []string{`\Trash`}},
+		}}})
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = server.Close() })
+		config := integrationConfig(t, server, bridge.BoundsPatch{})
+		config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
+		adapter, err := bridge.NewAdapter(config)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		p := newSMTPPeer(t, "", "")
+		settings := owneroauth.Settings{RemoteWrites: true, RemoteForward: true}
+		uploads := NewDraftUploads(adapter, nil)
+		session := seenClient(t, httpEndpoint(t, adapter, settings, &p.config, "", uploads, nil, authorizeGroupToken, 10*time.Second), "both.test", "2026-07-28")
+
+		original := []sentFile{{"notes.txt", "application/octet-stream", notes}, {"report.v2.PDF", "application/pdf", pdfBytes(700)}}
+		photos := []sentFile{{"zebra.png", "image/png", pngBytes(t, 3, 2)}, {"IMG.1.HEIC", "image/heic", heicPhoto()}, {"Alpha.JPG", "image/jpeg", jpegBytes(5, 4)}}
+		args := uploadArgs(stageBatch(t, uploads, original))
+		args["returnId"] = true
+		saved := requireReceipt(t, callTool(t, session, createDraftTool, args))
+		listed := listFingerprints(t, session, saved)
+		if len(listed) != 2 {
+			t.Fatalf("%d files listed, want 2", len(listed))
+		}
+
+		args = uploadArgs(stageBatch(t, uploads, photos))
+		args["messageId"], args["returnId"] = saved, true
+		args["attachments"] = []any{map[string]any{"keep": listed[1]["partId"], "filename": "report.v2.PDF", "contentType": "application/pdf"}}
+		id := requireEditReceipt(t, callTool(t, session, editDraftTool, args), bridge.OutcomeApplied, "")
+		want := append(original[1:2:2], photos...)
+		appended := server.Appended()
+		if len(appended) != 2 {
+			t.Fatalf("%d APPENDs, want the original and one replacement", len(appended))
+		}
+		requireFiles(t, requireComposedParts(t, appended[1], uploadTo...), want)
+		var reopened wireFingerprints
+		decodeResult(t, callTool(t, session, "list_attachments", fingerprintArgs(id)), &reopened)
+		if id == saved || reopened.UIDValidity != 9100 || reopened.UID != 2 {
+			t.Fatalf("reopened UID %d of %d", reopened.UID, reopened.UIDValidity)
+		}
+		requireReopenedFiles(t, reopened.Attachments, want)
+		if drafts, _ := server.MailboxSnapshot("Entw&APw-rfe"); len(drafts.Messages) != 1 {
+			t.Fatalf("Drafts holds %d messages, want only the replacement", len(drafts.Messages))
+		}
+
+		// Without Bridge's tagged OK the original stays, and the files are
+		// spent.
+		f, draft, kept, _, _ := editPartsFixture(t, two)
+		uploads = NewDraftUploads(f.store.adapter, nil)
+		session = seenClient(t, httpEndpoint(t, f.store.adapter, settings, &p.config, "", uploads, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		f.locked(func() { f.appendReply = "drop" })
+		args = editPartsArgs(draft, keep(kept[0]))
+		args["uploadId"] = stageBatch(t, uploads, photos)
+		requireEdit(t, callTool(t, session, editDraftTool, args), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
+		f.requireEditParts(t, f.stagedDraftReads())
+		requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
+		f.requireNoBridge(t, "a repeated staged edit")
+		if p.connections.Load() != 0 {
+			t.Fatal("a staged edit reached SMTP")
+		}
+	})
+
+	t.Run("UploadLimits", func(t *testing.T) {
+		f, id, kept, added, _ := editPartsFixture(t, two, substitute)
+		uploads := NewDraftUploads(f.store.adapter, nil)
+		session := seenClient(t, httpEndpoint(t, f.store.adapter, owneroauth.Settings{RemoteWrites: true}, nil, "", uploads, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		staged := func(uploadID any, files ...any) map[string]any {
+			args := editPartsArgs(id, files...)
+			args["text"], args["uploadId"] = partsText, uploadID
+			return args
+		}
+		batch := func(names ...string) []sentFile {
+			files := make([]sentFile, len(names))
+			for index, name := range names {
+				files[index] = sentFile{name, "application/octet-stream", exportPayload(100 + index)}
+			}
+			return files
+		}
+		reportPair := map[string]any{"keep": kept[0], "filename": "report.pdf", "contentType": "application/pdf"}
+		numbered := strings.Fields("1.bin 2.bin 3.bin 4.bin 5.bin 6.bin 7.bin 8.bin 9.bin")
+
+		// An empty list retains no file of the original, and ten files are
+		// allowed in all.
+		files := batch("new.bin", "REPORT.PDF")
+		requireEdit(t, callTool(t, session, editDraftTool, staged(stageBatch(t, uploads, files))), "accepted", bridge.OutcomeApplied, "")
+		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.stagedDraftReads(), f.editMoved()...)), files)
+		files = batch(numbered[:8]...)
+		requireEdit(t, callTool(t, session, editDraftTool, staged(stageBatch(t, uploads, files), reportPair, keep(kept[1]))), "accepted", bridge.OutcomeApplied, "")
+		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.stagedDraftReads(), f.editMoved()...)),
+			append([]sentFile{{"report.pdf", "application/pdf", report}, {"attachment-2.bin", "application/octet-stream", notes}}, files...))
+
+		// These are refused before the upload is taken or any command.
+		for name, tc := range map[string]struct {
+			batch []string
+			args  func(uploadID string) map[string]any
+			want  string
+		}{
+			"no list": {numbered[:1], func(uploadID string) map[string]any {
+				args := staged(uploadID)
+				delete(args, "attachments")
+				return args
+			}, errInvalidArgument},
+			"addition":      {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), add(f.id, added[0])) }, errInvalidArgument},
+			"short ID":      {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID[1:]) }, errInvalidArgument},
+			"null ID":       {numbered[:1], func(string) map[string]any { return staged(nil) }, errInvalidArgument},
+			"another ID":    {numbered[:1], func(string) map[string]any { return staged(strings.Repeat("A", draftUploadIDLength)) }, errNotFound},
+			"sender":        {numbered[:1], func(uploadID string) map[string]any { args := staged(uploadID); args["from"] = draftAlias; return args }, errSenderNotApproved},
+			"repeated keep": {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), keep(kept[0])) }, errInvalidArgument},
+			"unlisted keep": {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(id)) }, errStaleID},
+			"foreign keep":  {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(added[0])) }, errInvalidArgument},
+			"unlisted draft": {numbered[:1], func(uploadID string) map[string]any {
+				args := staged(uploadID)
+				args["messageId"] = kept[0]
+				return args
+			}, errStaleID},
+			"kept name":        {[]string{"1.bin", "Report.PDF"}, func(uploadID string) map[string]any { return staged(uploadID, reportPair) }, errInvalidArgument},
+			"generated name":   {[]string{"Attachment-2.BIN"}, func(uploadID string) map[string]any { return staged(uploadID, reportPair, keep(kept[1])) }, errInvalidArgument},
+			"names in a batch": {[]string{"a.bin", "A.bin"}, func(uploadID string) map[string]any { return staged(uploadID) }, errInvalidArgument},
+			"eleven files":     {numbered, func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), keep(kept[1])) }, errBoundsExceeded},
+		} {
+			files := batch(tc.batch...)
+			uploadID := stageBatch(t, uploads, files)
+			requireToolError(t, callTool(t, session, editDraftTool, tc.args(uploadID)), tc.want)
+			f.requireNoBridge(t, name)
+			if held, _, code := uploads.take(uploadID, f.store.adapter, nil, nil); code != "" || len(held.contents) != len(files) {
+				t.Fatalf("%s spent the upload", name)
+			}
+		}
+
+		// So is an edit through a server without MOVE.
+		plain, original := editDraftFixture(t, false)
+		slot := NewDraftUploads(plain.store.adapter, nil)
+		uploadID := stageBatch(t, slot, batch("1.bin"))
+		args := staged(uploadID)
+		args["messageId"] = original
+		requireToolError(t, callTool(t, seenClient(t, httpEndpoint(t, plain.store.adapter, owneroauth.Settings{RemoteWrites: true}, nil, "", slot, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28"), editDraftTool, args), errUnsupported)
+		plain.requireNoBridge(t, "no MOVE")
+		if _, _, code := slot.take(uploadID, plain.store.adapter, nil, nil); code != "" {
+			t.Fatal("an edit without MOVE spent the upload")
+		}
+
+		// Only the read of the original finds these, after the take.
+		for _, choice := range []map[string]any{
+			{"keep": kept[0], "filename": "other.pdf", "contentType": "application/pdf"},
+			{"keep": kept[1], "filename": "notes.txt"},
+		} {
+			args := staged(stageBatch(t, uploads, batch("1.bin")), choice)
+			requireToolError(t, callTool(t, session, editDraftTool, args), errInvalidArgument)
+			f.requireEditRefused(t, f.stagedDraftReads())
+			requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
+		}
+
+		// The kept file alone, and the staged one alone, fit the encoded limit.
+		f.setDraftParts("Hello", filePart("large.bin", "application/octet-stream", exportPayload(1_000_000)))
+		large := []sentFile{{"staged.bin", "application/octet-stream", exportPayload(17_000_000)}}
+		var refusal struct {
+			Error struct {
+				Code         string `json:"code"`
+				EncodedBytes int    `json:"encodedBytes"`
+			} `json:"error"`
+		}
+		result := callTool(t, session, editDraftTool, staged(stageBatch(t, uploads, large), keep(kept[0])))
+		if err := json.Unmarshal([]byte(resultText(t, result)), &refusal); err != nil || !result.IsError || refusal.Error.Code != errBoundsExceeded || refusal.Error.EncodedBytes <= bridge.MaxDraftMIMEBytes {
+			t.Fatalf("result = %s, want bounds_exceeded with the encoded size", resultText(t, result))
+		}
+		f.requireEditRefused(t, f.stagedDraftReads())
+		requireEdit(t, callTool(t, session, editDraftTool, staged(stageBatch(t, uploads, large))), "accepted", bridge.OutcomeApplied, "")
+		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.stagedDraftReads(), f.editMoved()...)), large)
 	})
 }

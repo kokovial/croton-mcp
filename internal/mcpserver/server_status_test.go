@@ -238,13 +238,15 @@ func TestServerStatus(t *testing.T) {
 		}
 	})
 
-	// The description says what to do with the batch limits before staging.
+	// The description says what to do with the batch limits before staging
+	// and which tools take a batch.
 	t.Run("Guidance", func(t *testing.T) {
 		description := listedTool(t, connectTestClient(t, Options{Mail: &fakeMail{}}), serverStatusTool).Description
 		for _, want := range []string{
 			"Before staging any file, compare the whole selection's file count and combined original bytes with both",
 			"stop and explain the overage; never split the selection or omit a file",
 			"create_draft's encoded message limit still applies",
+			"edit_draft, where also offered, can instead add the same staged files, by uploadId",
 		} {
 			if !strings.Contains(description, want) {
 				t.Errorf("server_status does not say %q", want)

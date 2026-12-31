@@ -31,12 +31,13 @@ const (
 
 // DraftUploads holds, in memory only, at most one batch of one to ten files
 // the owner uploaded together from the private page, or a paired Mac or a
-// program on the serving host staged, for one HTTP create_draft. The batch
-// is bound to the Bridge login and session that Sender returned when it was
-// kept, never to an OAuth token, and a paired Mac's batch also to its
-// upload grant. It leaves the slot when a call takes it, at expiry, or when
-// that session closes, and a restart forgets it. A batch whose grant ended
-// works for no call and gives up the slot to the next upload.
+// program on the serving host staged, for one HTTP create_draft or
+// edit_draft. The batch is bound to the Bridge login and session that Sender
+// returned when it was kept, never to an OAuth token, and a paired Mac's
+// batch also to its upload grant. It leaves the slot when a call takes it,
+// at expiry, when that session closes, or when an edit finds the login no
+// longer current, and a restart forgets it. A batch whose grant ended works
+// for no call and gives up the slot to the next upload.
 type DraftUploads struct {
 	mail     *bridge.Adapter
 	routes   []string // the configured ways to fill the slot, never changed
@@ -50,6 +51,7 @@ type DraftUploads struct {
 // changes it once it is in the slot.
 type draftUpload struct {
 	id       string
+	names    []string // as uploaded, only to compare
 	fields   []string
 	contents [][]byte
 	login    string
@@ -117,7 +119,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 	id := make([]byte, draftUploadIDBytes)
 	_, _ = rand.Read(id)
 	held := &draftUpload{
-		id: base64.RawURLEncoding.EncodeToString(id), fields: fields, contents: contents, login: login, closed: closed, live: live, done: make(chan struct{}),
+		id: base64.RawURLEncoding.EncodeToString(id), names: filenames, fields: fields, contents: contents, login: login, closed: closed, live: live, done: make(chan struct{}),
 	}
 
 	uploads.mu.Lock()
@@ -137,9 +139,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		case <-timer.C:
 		case <-held.done:
 		}
-		uploads.mu.Lock()
-		defer uploads.mu.Unlock()
-		uploads.drop(held)
+		uploads.end(held)
 	}()
 
 	upload.ID, upload.Expires = held.id, held.expires
@@ -160,33 +160,65 @@ func verifiedPNG(content []byte) bool {
 	return err == nil && reader.Len() == 0
 }
 
-// take checks the batch id names and its bound login's sender while holding
-// the slot. A live batch with a refused sender stays in the slot. With an
-// approved sender it is removed before serialization, so only one call can
-// use it.
-func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string) (*draftUpload, string, string) {
-	uploads.mu.Lock()
-	defer uploads.mu.Unlock()
+// current returns the live batch id names, or nil, after dropping it if it is
+// no longer live. Caller holds mu.
+func (uploads *DraftUploads) current(id string) *draftUpload {
 	held := uploads.held
 	if held == nil || subtle.ConstantTimeCompare([]byte(held.id), []byte(id)) != 1 {
-		return nil, "", errNotFound
+		return nil
 	}
 	select {
 	case <-held.closed:
 		uploads.drop(held)
-		return nil, "", errNotFound
+		return nil
 	default:
 	}
-	if !uploads.now().Before(held.expires) || (held.live != nil && !held.live()) {
+	// The grant's lookup can take time, so the clock is read after it.
+	if (held.live != nil && !held.live()) || !uploads.now().Before(held.expires) {
 		uploads.drop(held)
+		return nil
+	}
+	return held
+}
+
+// peek returns the batch id names, which stays in the slot, or nil when it
+// names no live batch.
+func (uploads *DraftUploads) peek(id string) *draftUpload {
+	uploads.mu.Lock()
+	defer uploads.mu.Unlock()
+	return uploads.current(id)
+}
+
+// take checks the batch id names and its bound login's sender while holding
+// the slot. A live batch with a refused sender stays in the slot. With an
+// approved sender it is removed before serialization, so only one call can
+// use it. An admit is asked last and returns a code to refuse the take. Its
+// own lookups can take time, so it calls live after them, which reports
+// whether the batch is still live and drops one that is not. A live batch it
+// refuses stays in the slot too.
+func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string, admit func(live func() bool) string) (*draftUpload, string, string) {
+	uploads.mu.Lock()
+	defer uploads.mu.Unlock()
+	held := uploads.current(id)
+	if held == nil {
 		return nil, "", errNotFound
 	}
 	sender, code := draftSender(mail, held.login, from)
+	if code == "" && admit != nil {
+		code = admit(func() bool { return uploads.current(id) != nil })
+	}
 	if code != "" {
 		return nil, "", code
 	}
 	uploads.drop(held)
 	return held, sender, ""
+}
+
+// end drops held for a caller that does not hold mu.
+func (uploads *DraftUploads) end(held *draftUpload) {
+	uploads.mu.Lock()
+	defer uploads.mu.Unlock()
+	uploads.drop(held)
 }
 
 // drop empties the slot if it still holds held. Caller holds mu.
@@ -208,7 +240,7 @@ func validUploadID(id string) bool {
 // with its files in the owner's order, each under the owner's name. It
 // returns the bound login and session's lifetime.
 func composeUpload(mail *bridge.Adapter, uploads *DraftUploads, message *forwardPreview, id string, from *string) (string, string, <-chan struct{}, string) {
-	held, sender, code := uploads.take(id, mail, from)
+	held, sender, code := uploads.take(id, mail, from, nil)
 	if code != "" {
 		return "", "", nil, code
 	}

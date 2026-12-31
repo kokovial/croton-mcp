@@ -2218,7 +2218,8 @@ them (see [INSTALL.md](INSTALL.md#attach-files-to-a-draft)). These are the
 only sources: no tool argument names a file, path or URL. Only an HTTP
 listener with mail writes on and that private listener or `--local-upload`
 lists and accepts it; elsewhere, including stdio, it is an unknown field and returns
-`invalid_argument`. An ID that is not 22 unpadded base64url characters, or
+`invalid_argument`. [`edit_draft`](#edit_draft) can take the same one batch
+instead, under its own rules. An ID that is not 22 unpadded base64url characters, or
 one given with `messageId`, `partIds` or `partMetadata`, returns `invalid_argument` before
 any Bridge command. The ID is 128 random bits that work once for the whole
 batch. The decoded files may total up to 18,000,000 bytes in a multipart
@@ -2229,7 +2230,8 @@ Exceeding that limit returns `bounds_exceeded` with the exact numeric
 at most one batch, in memory only, bound to the Bridge login and session
 that were current when it was uploaded, not to any bearer. It forgets
 every file of the batch when a call takes it, after 15 minutes, when that
-session closes, including on a reconnect or a login change, and on restart.
+session closes, including on a reconnect or a login change, when an
+`edit_draft` with its ID finds that login no longer current, and on restart.
 A paired Mac's batch also works only while the Mac's
 `draft.upload` grant does: once the owner revokes it or it ends, the ID
 returns `not_found` before any Bridge command, and the next upload may take
@@ -2617,7 +2619,8 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `text` (required) | the replacement's text, under the `create_draft` rules |
 | `to` (optional) | the replacement's recipients, one address or an ordered array, under the `create_draft` rules; omit it for an unaddressed draft, which an original naming more than one To address refuses |
 | `cc` (optional) | the replacement's Cc addresses, under the `create_draft` rules; `[]` saves no Cc; required when the original has any Cc field |
-| `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}`, `{"keep": partId, "filename": name}`, `{"keep": partId, "filename": name, "contentType": type}`, `{"add": {"messageId": messageId, "partId": partId}}` or `{"add": {"messageId": messageId, "partId": partId}, "filename": name, "contentType": type}`; required when the original is multipart |
+| `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}`, `{"keep": partId, "filename": name}`, `{"keep": partId, "filename": name, "contentType": type}`, `{"add": {"messageId": messageId, "partId": partId}}` or `{"add": {"messageId": messageId, "partId": partId}, "filename": name, "contentType": type}`; required when the original is multipart, and with `uploadId`, which allows only `keep` entries or `[]` |
+| `uploadId` (optional, HTTP only) | the 22-character upload ID of files staged for this replacement, as for [`create_draft`](#create_draft); needs both the `edit_draft` and the `create_draft` grant |
 | `from` (optional) | one bare mailbox address, under the `create_draft` `from` rules; omit it, or name the login, for the Bridge login, or name the original's From when the owner approved that address for the login in `writes.draftSenders` |
 | `returnId` (optional) | `true` to also return the replacement's `messageId` when Bridge reports it; omit it or give `false` for the two outcomes alone |
 
@@ -2676,6 +2679,62 @@ another message's part and an `add` whose part is not of its `messageId`. More t
 ID used as a part ID, returns `stale_id`. These checks are local, so each of
 these refusals happens before any mailbox is selected or read.
 
+`uploadId` adds the owner's whole staged batch, in its order, after the files
+`attachments` keeps, so one edit can retain a file and add new ones. Each
+uploaded file has the name it was uploaded under and the type `create_draft`
+[labels](#uploaded-file-types) it with. The ID, the batch and their limits
+are those that [`create_draft`](#create_draft) describes: 15 minutes, at most
+18,000,000 bytes, one batch for one call of either tool. Only an HTTP listener
+where `create_draft` takes `uploadId` lists and accepts it, and lists it for
+every client offered `edit_draft`; elsewhere, including stdio, it is an
+unknown field and returns `invalid_argument`. The client needs `mail.organize`,
+or both `mail.organize.replace_drafts` and `mail.draft`. One without the
+`create_draft` grant gets `access_denied`, after argument validation and before
+Croton takes the write slot or the batch or sends any Bridge command.
+
+These refusals send no Bridge command and leave a live batch in the slot
+without changing its expiry:
+
+- `invalid_argument` for a malformed ID, an absent or `null` `attachments`, an
+  `add` entry, a file kept twice, a `keep` of another message's part, or two
+  names of the replacement alike in any case, whether kept, generated or
+  uploaded
+- `bounds_exceeded` for more than ten kept and uploaded files together
+- `stale_id` for a `messageId` or `keep` this process did not issue, or issued
+  before the Bridge login changed
+- `unsupported` for a server without `MOVE`
+- `not_found` for an ID that does not name the live batch
+- `sender_not_approved`, `busy`, and `access_denied` for a grant that is missing
+  or lapses before Croton takes the batch
+- `timed_out` or `canceled` before Croton takes the batch
+
+Once the edit holds its Bridge session, Croton checks that the login is still
+current, then the caller's grants, the draft ID and `MOVE`, then the upload ID,
+session and any upload grant. It then checks the caller's grants once more, that
+the batch, with any upload grant, is still live and that the call still has time,
+and takes the batch before it opens any mailbox. Neither grant can be revoked
+between those last checks. If the login is no longer current or the bound session closed, the call returns
+`unavailable`, or `not_found` when that happens during those last checks, and the
+batch, which no call can use again, leaves the slot, so the files can be staged
+anew. Every later refusal or outcome spends the ID,
+including a `messageId` whose draft is gone, Drafts or Trash that Croton cannot
+identify, a `keep` whose name or type does
+not match the original, a grant lost after that and a replacement over the
+encoded limit. None of those refusals writes anything: with an `uploadId`,
+Croton opens Drafts with `EXAMINE` for every read before the `APPEND`, which
+leaves Bridge's `\Recent` flags alone, and sends the `SELECT` that the `MOVE`
+needs only after an `accepted` replacement. The edit
+runs only on the login and session the batch was bound to: if the login changes
+or the session closes after the take but before Croton begins writing the
+`APPEND`'s final byte, nothing is saved and the call returns `unavailable`, or
+`not_saved` when the connection fails partway through the write. Once that
+write begins, a lost session makes the outcome `unknown`. Croton
+checks the `create_draft` grant again wherever it checks the bearer below, so
+losing it before that final byte saves nothing, and losing it after an
+`accepted` replacement leaves the original `not_attempted`. After any
+`accepted` or `unknown` replacement, never stage the files again to repeat the
+edit; check Drafts first.
+
 From is the login on the current Bridge session, or with `from` the address
 `writes.draftSenders` approves for that login, chosen exactly as
 `create_draft` chooses it: a valid explicit `from` outside the login and its
@@ -2700,7 +2759,8 @@ then sends one fresh `LIST`. The ID must name the one selectable mailbox
 that the listing marks `\Drafts`, under the `create_draft` target rules, and
 the listing must also show one selectable mailbox marked `\Trash`, other
 than Drafts, under the `trash_mail` rules. Otherwise the call returns
-`unsupported` before `SELECT`. Croton then selects Drafts, confirms the
+`unsupported` before `SELECT`. Croton then selects Drafts, or examines it with an
+`uploadId`, confirms the
 UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`.
 A stale ID returns `stale_id`, and a multipart original without
 `attachments` returns `invalid_argument`. Croton then reads the original
@@ -2762,8 +2822,8 @@ does, carrying each chosen file in order under its approved name and type,
 fields encoded as [`send_draft`](#send_draft) encodes them. A file keeps
 only its decoded bytes and any approved name and type, never its stored
 MIME header. The same inclusive 24,000,000-byte encoded
-limit and `bounds_exceeded` refusal with exact `encodedBytes` apply. Each of
-these refusals writes nothing.
+limit and `bounds_exceeded` refusal with exact `encodedBytes` apply, uploaded
+files included. Each of these refusals writes nothing.
 
 This check sees only the memberships Bridge's local IMAP view shows when it
 runs. If another mail client copies the original to Trash after Croton's
@@ -2794,8 +2854,8 @@ in Trash may later be removed by the account's retention.
 The tool is annotated as a destructive, non-idempotent, closed-world write.
 Croton sends no form and keeps no handle, so the client's approval prompt is
 the only one, including **Always allow**. Over HTTP, the call takes the
-shared write slot, and the bearer is checked at dispatch, as each
-read-write `SELECT` of Drafts is submitted, before the `APPEND` starts,
+shared write slot, and the bearer is checked at dispatch, as any
+upload is taken, as each read-write `SELECT` of Drafts is submitted, before the `APPEND` starts,
 before its final byte and again before the `MOVE`. A denial
 before the `APPEND` completes returns `access_denied` and stores nothing.
 
@@ -2841,13 +2901,14 @@ that the draft has synced to Proton nor that the user approved sending it,
 and it can go stale after a sync or a restart; then search Drafts afresh.
 
 Over HTTP, `returnId` true needs `mail.read` beside the grant that replaces
-the draft, and no other grant. As for `create_draft`, a client without it
+the draft, and no other grant unless the call has an `uploadId`. As for `create_draft`, a client without it
 gets `access_denied` before Croton takes the write slot or sends any Bridge
 command. Croton checks both grants again each time the edit gets a Bridge
 session, before it selects any mailbox, so a client that loses either while
 waiting for one also gets `access_denied` and nothing is saved. It checks
 once more after both writes, before returning the ID. If either is gone by
-that last check, both outcomes stand and only the ID is withheld.
+that last check, both outcomes stand and only the ID is withheld. With an
+`uploadId`, each of these checks covers the `create_draft` grant too.
 
 Croton never repeats the `APPEND` or the `MOVE`, never deletes either
 message and never compensates. A lost `APPEND` completion leaves the
@@ -3226,7 +3287,8 @@ files from the chat, for this caller's `create_draft`, always in this order:
 | `privatePicker` | the tailnet flags | the private upload page |
 
 It is `[]` whenever `createDraft` is false, on stdio, and over HTTP with
-none of these configured; `create_draft` then takes no `uploadId`. The list
+none of these configured; `create_draft` then takes no `uploadId`. A client
+also offered [`edit_draft`](#edit_draft) can give it a staged batch instead. The list
 reports configuration only. It does not say that this client can use a
 route, that a Mac is paired, that a file is available or that the one upload
 slot is free, and it names no host, path, upload ID or file. A result
@@ -4079,8 +4141,9 @@ otherwise before its final byte logs `not_saved`.
 
 `edit_draft` logs `error` with its code for arguments refused before any
 Bridge command, malformed or over a bound, such as an oversize `subject` or
-`text` or more than ten `attachments`, for a failed login lookup and for an
-unapproved `from`. It
+`text` or more than ten `attachments`, for a failed login lookup, for an
+unapproved `from` and for an `uploadId` that names no live batch when the call starts
+or whose files make too many or alike names. It
 logs `refused` with its code for every other refusal before the `APPEND`
 starts, including a foreign, mismatched or repeated file choice, a file or
 original that cannot be read, a selection over its section budget and an

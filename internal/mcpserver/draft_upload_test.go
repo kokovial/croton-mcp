@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -503,7 +505,7 @@ func TestDraftUpload(t *testing.T) {
 		requireToolError(t, callTool(t, restarted, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a redemption after a restart")
 
-		x.uploads.take(id, x.store.adapter, nil)
+		x.uploads.take(id, x.store.adapter, nil, nil)
 
 		// Under a frozen clock, a file uploaded at uploaded saves a draft
 		// until just before 15 minutes have passed, and not at 15 minutes.
@@ -568,11 +570,29 @@ func uploadBatch(n int) []sentFile {
 	return files
 }
 
+// stageBatch keeps files in the free slot, as every upload route does, and
+// returns their upload ID.
+func stageBatch(t *testing.T, uploads *DraftUploads, files []sentFile) string {
+	t.Helper()
+	names, contents := make([]string, len(files)), make([][]byte, len(files))
+	for index, file := range files {
+		names[index], contents[index] = file.filename, file.content
+	}
+	if !uploads.Reserve() {
+		t.Fatal("the upload slot is occupied")
+	}
+	upload, ok := uploads.Keep(t.Context(), names, contents, nil)
+	if !ok {
+		t.Fatal("the upload was refused")
+	}
+	return upload.ID
+}
+
 // requireHeldBatch takes the batch id names and requires it to hold
 // exactly the contents of files, in order.
 func (x *uploadFixture) requireHeldBatch(t *testing.T, id string, files []sentFile) {
 	t.Helper()
-	held, _, code := x.uploads.take(id, x.store.adapter, nil)
+	held, _, code := x.uploads.take(id, x.store.adapter, nil, nil)
 	if code != "" || !slices.EqualFunc(held.contents, files, func(content []byte, file sentFile) bool { return bytes.Equal(content, file.content) }) {
 		t.Fatal("the slot holds other files than the upload")
 	}
@@ -696,7 +716,7 @@ func TestDraftUploadBatch(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				_, _, code := x.uploads.take(id, x.store.adapter, nil)
+				_, _, code := x.uploads.take(id, x.store.adapter, nil, nil)
 				taken <- code == ""
 			})
 		}
@@ -755,6 +775,360 @@ func TestDraftUploadBatch(t *testing.T) {
 		requireToolError(t, callTool(t, session, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a retry after an unknown save")
 		x.requireEmpty(t, "an unknown save")
+	})
+
+	// edit_draft takes a batch only for a caller that may also create a draft,
+	// checked before the take and as each command is dispatched.
+	t.Run("EditAuthority", func(t *testing.T) {
+		f, draft := editDraftFixture(t, true)
+		f.setDraftParts("Hello", filePart("report.pdf", "application/pdf", uploadedReport(0)))
+		x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter, nil)}
+		const replaces, writes = "mail.read,mail.organize.replace_drafts", "mail.organize.replace_drafts,mail.draft"
+		// Bearer checks past the first passes, when it is not negative, see
+		// only the grants narrowed names.
+		var narrowed atomic.Value
+		var passes, checks atomic.Int32
+		// Once late is set the slot's clock reads past a batch's expiry, and
+		// once ended is set a paired Mac's grant is gone. The next bearer check
+		// runs lapse.
+		var late, ended atomic.Bool
+		var lapse atomic.Pointer[func()]
+		narrow := func(left string, after int32) {
+			narrowed.Store(left)
+			checks.Store(0)
+			passes.Store(after)
+		}
+		narrow("", -1)
+		settings := owneroauth.Settings{RemoteWrites: true}
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if during := lapse.Swap(nil); during != nil {
+				(*during)()
+			}
+			if after := passes.Load(); checks.Add(1) > after && after >= 0 {
+				token = narrowed.Load().(string)
+			}
+			return grantAccess(settings)(token)
+		}
+		var audit auditLog
+		server := httpEndpoint(t, f.store.adapter, settings, nil, "", x.uploads, audit.Auditor(), access, 10*time.Second)
+		editor, writer, both := seenClient(t, server, replaces, "2026-07-28"), seenClient(t, server, writes, "2026-07-28"), seenClient(t, server, "mail.read,"+writes, "2026-07-28")
+		files := uploadBatch(2)
+		staged := func(id string) map[string]any {
+			args := editPartsArgs(draft)
+			args["text"], args["uploadId"] = partsText, id
+			return args
+		}
+		receipt := func(id string) map[string]any {
+			args := staged(id)
+			args["returnId"] = true
+			return args
+		}
+
+		id := stageBatch(t, x.uploads, files)
+		for label, refuse := range map[string]func() *mcp.CallToolResult{
+			"an edit-only caller":            func() *mcp.CallToolResult { return callTool(t, editor, editDraftTool, staged(id)) },
+			"returnId without read access":   func() *mcp.CallToolResult { return callTool(t, writer, editDraftTool, receipt(id)) },
+			"returnId from an edit-only one": func() *mcp.CallToolResult { return callTool(t, editor, editDraftTool, receipt(id)) },
+		} {
+			audit.Reset()
+			requireToolError(t, refuse(), errAccessDenied)
+			if want := `{"event":"tool_call","tool":"edit_draft","outcome":"error","code":"access_denied","client_id":"n","client_name":""}` + "\n"; audit.String() != want {
+				t.Fatalf("audit = %q, want %q", audit.String(), want)
+			}
+			x.requireHeld(t, id, label)
+			x.requireNoBridge(t, label)
+		}
+
+		// The refused batch still works once, and an edit-only caller is
+		// refused without waiting on the write slot.
+		var contended *mcp.CallToolResult
+		f.locked(func() {
+			f.afterAppend = func() {
+				contended, _ = editor.CallTool(context.Background(), &mcp.CallToolParams{Name: editDraftTool, Arguments: staged(id)})
+			}
+		})
+		requireEditReceipt(t, callTool(t, both, editDraftTool, receipt(id)), bridge.OutcomeApplied, "")
+		f.locked(func() { f.afterAppend = nil })
+		requireToolError(t, contended, errAccessDenied)
+		requireFiles(t, requireComposedParts(t, x.requireEditParts(t, x.stagedDraftReads(), x.editMoved()...)), files)
+		requireToolError(t, callTool(t, both, editDraftTool, receipt(id)), errNotFound)
+		x.requireNoBridge(t, "a replay")
+
+		// Expiry, a closed session and another login each end a batch.
+		id = stageBatch(t, x.uploads, files)
+		x.setClock(func() time.Time { return time.Now().Add(draftUploadLifetime) })
+		requireToolError(t, callTool(t, writer, editDraftTool, staged(id)), errNotFound)
+		x.requireNoBridge(t, "an expired batch")
+		x.setClock(time.Now)
+		for _, login := range []string{forwardLogin, draftAlias, forwardLogin} {
+			id = stageBatch(t, x.uploads, files)
+			f.login(t, login)
+			_, closed, err := f.store.adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+			f.locked(func() { f.conn.Close() })
+			waitFor(t, closed, "the Bridge client closing its session")
+			requireToolError(t, callTool(t, writer, editDraftTool, staged(id)), errNotFound)
+			x.requireNoBridge(t, "a batch of a closed session")
+			_, _, err = f.store.adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+		}
+		// The first draft ID predates those logins, which a live batch
+		// survives. The search below reaches Bridge, so check this first.
+		id = stageBatch(t, x.uploads, files)
+		requireToolError(t, callTool(t, writer, editDraftTool, staged(id)), errStaleID)
+		x.requireNoBridge(t, "a draft ID of an earlier login")
+		draft = x.draftID(t, f.client)
+		requireEdit(t, callTool(t, writer, editDraftTool, staged(id)), "accepted", bridge.OutcomeApplied, "")
+		x.takeLog()
+
+		// So does another login as the batch is taken, before the APPEND or
+		// before its final byte: nothing is saved from it.
+		for at, want := range []string{errNotFound, errUnavailable, errUnavailable} {
+			id = stageBatch(t, x.uploads, files)
+			_, closing, err := f.store.adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+			dispatches := 0
+			switched := seenClient(t, x.endpoint(t, x.uploads, func() bool {
+				if dispatches++; dispatches == at+1 {
+					f.login(t, draftAlias)
+					f.locked(func() { f.conn.Close() })
+					<-closing
+				}
+				return true
+			}), "organize.test", "2026-07-28")
+			requireToolError(t, callTool(t, switched, editDraftTool, staged(id)), want)
+			if _, appended := x.takeLog(); len(appended) != 0 || dispatches != at+1 {
+				t.Fatalf("a login change at dispatch %d saved %d drafts after %d", at+1, len(appended), dispatches)
+			}
+			x.requireEmpty(t, "an edit across a login change")
+			f.login(t, forwardLogin)
+		}
+
+		// Checking that a paired Mac's batch is live takes time, and so does
+		// checking the bearer. A bearer that loses a grant or expires meanwhile
+		// leaves the batch to a caller that still holds both. A batch whose own
+		// grant or time ends during any of those checks is gone.
+		x.setClock(func() time.Time {
+			if late.Load() {
+				return time.Now().Add(draftUploadLifetime)
+			}
+			return time.Now()
+		})
+		loses := func(left string) func() { return func() { narrow(left, 0) } }
+		revoked, expired := func() { ended.Store(true) }, func() { late.Store(true) }
+		for _, tc := range []struct {
+			// lookup is the liveness check that lapses, or that the lapsing
+			// bearer check follows: Keep looks once, then the edit before it
+			// checks the files and twice as it takes them.
+			lookup int
+			bearer bool
+			lapses func()
+			want   string
+		}{
+			{3, false, loses(replaces), errAccessDenied},
+			{3, false, loses("mail.read,mail.draft"), errAccessDenied},
+			{3, false, loses(""), errAccessDenied},
+			{3, false, revoked, errNotFound},
+			{3, false, expired, errNotFound},
+			{3, true, revoked, errNotFound},
+			{3, true, expired, errNotFound},
+			{4, false, revoked, errNotFound},
+			{4, false, expired, errNotFound},
+		} {
+			lookups := 0
+			if !x.uploads.Reserve() {
+				t.Fatal("the upload slot is occupied")
+			}
+			upload, ok := x.uploads.Keep(t.Context(), []string{"paired.bin"}, [][]byte{exportPayload(100)}, func() bool {
+				if lookups++; lookups == tc.lookup {
+					if tc.bearer {
+						lapse.Store(&tc.lapses)
+					} else {
+						tc.lapses()
+					}
+				}
+				return !ended.Load()
+			})
+			if !ok {
+				t.Fatal("the upload was refused")
+			}
+			requireToolError(t, callTool(t, writer, editDraftTool, staged(upload.ID)), tc.want)
+			narrow("", -1)
+			late.Store(false)
+			ended.Store(false)
+			x.requireNoBridge(t, "a lapse before the take")
+			if tc.want == errNotFound {
+				x.requireEmpty(t, "a batch whose grant or time ended")
+				continue
+			}
+			requireEdit(t, callTool(t, writer, editDraftTool, staged(upload.ID)), "accepted", bridge.OutcomeApplied, "")
+			x.takeLog()
+		}
+
+		// A caller that loses either grant is refused by the next check,
+		// wherever that falls. Until the APPEND completes nothing is saved,
+		// and after it only the MOVE is withheld.
+		for _, left := range []string{replaces, "mail.read,mail.draft"} {
+			kept, spent, partial := 0, 0, 0
+			for after := int32(2); ; after++ {
+				id = stageBatch(t, x.uploads, files)
+				narrow(left, after)
+				result := callTool(t, writer, editDraftTool, staged(id))
+				narrow("", -1)
+				log, appended := x.takeLog()
+				moved := slices.ContainsFunc(log, func(c sessionCommand) bool { return strings.HasPrefix(c.command, "UID MOVE") })
+				if moved {
+					requireEdit(t, result, "accepted", bridge.OutcomeApplied, "")
+					break
+				}
+				if len(appended) != 0 {
+					requireEdit(t, result, "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
+					partial++
+					continue
+				}
+				requireToolError(t, result, errAccessDenied)
+				if _, _, code := x.uploads.take(id, f.store.adapter, nil, nil); code == "" {
+					if spent != 0 || len(log) != 0 {
+						t.Fatalf("with %s left after %d checks, a started edit kept the batch", left, after)
+					}
+					kept++
+				} else {
+					spent++
+				}
+			}
+			if kept == 0 || spent == 0 || partial == 0 {
+				t.Fatalf("losing all but %s kept %d batches, spent %d and stopped %d moves", left, kept, spent, partial)
+			}
+		}
+		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), draft) || strings.Contains(audit.String(), files[0].filename) {
+			t.Fatal("audit carried an identifier or filename")
+		}
+	})
+
+	// A call that runs out of time or is canceled while the grants are checked
+	// leaves the batch for a retry.
+	t.Run("EditDeadline", func(t *testing.T) {
+		f, draft := editDraftFixture(t, true)
+		x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter, nil)}
+		for _, tc := range []struct {
+			bearer bool
+			want   string
+		}{{false, errTimedOut}, {true, errTimedOut}, {false, errCanceled}, {true, errCanceled}} {
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			ends := func() {
+				if tc.want == errCanceled {
+					cancel()
+				}
+				<-ctx.Done()
+			}
+			// The third liveness check and bearer check are the first of each
+			// as the batch is taken.
+			lookups, checks := 0, 0
+			if !x.uploads.Reserve() {
+				t.Fatal("the upload slot is occupied")
+			}
+			upload, ok := x.uploads.Keep(t.Context(), []string{"paired.bin"}, [][]byte{exportPayload(100)}, func() bool {
+				if lookups++; !tc.bearer && lookups == 3 {
+					ends()
+				}
+				return true
+			})
+			if !ok {
+				t.Fatal("the upload was refused")
+			}
+			call := context.WithValue(ctx, callerToolsKey{}, func() func(string) bool {
+				if checks++; tc.bearer && checks == 3 {
+					ends()
+				}
+				return func(string) bool { return true }
+			})
+			args := editPartsArgs(draft)
+			args["text"], args["uploadId"] = partsText, upload.ID
+			encoded, err := json.Marshal(args)
+			requireForwardSetup(t, err)
+			requireToolError(t, editDraft(call, f.store.adapter, x.uploads, encoded, nil), tc.want)
+			cancel()
+			if lookups < 3 || checks < 3 {
+				t.Fatalf("the call ended after %d liveness and %d bearer checks, before the take", lookups, checks)
+			}
+			x.requireNoBridge(t, "a call that ended before the take")
+			x.requireHeld(t, upload.ID, "a call that ended before the take")
+			requireEdit(t, editDraft(t.Context(), f.store.adapter, x.uploads, encoded, nil), "accepted", bridge.OutcomeApplied, "")
+			x.takeLog()
+		}
+	})
+
+	// With two sessions, another login can become current on one while the
+	// batch's own stays open on the other. The edit is refused and gives up the
+	// slot, as no call can use the batch again.
+	t.Run("EditOldLogin", func(t *testing.T) {
+		f := newForwardFixture(t, bridge.BoundsPatch{ReadSessions: bridge.Int(2)})
+		x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter, nil), settings: owneroauth.Settings{RemoteWrites: true}}
+		session := seenClient(t, x.endpoint(t, x.uploads, nil), "organize.test", "2026-07-28")
+		id := stageBatch(t, x.uploads, uploadBatch(1))
+		_, bound, err := f.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+
+		// The outer lease keeps the batch's session busy and sends nothing, so
+		// the inner one logs in on the other.
+		_, _, _ = f.store.adapter.Sender(bridge.WithReadAdmission(t.Context(), func() bool {
+			f.login(t, draftAlias)
+			login, _, err := f.store.adapter.Sender(t.Context())
+			if err != nil || login != draftAlias {
+				t.Errorf("the second session's login = %q, %v", login, err)
+			}
+			return false
+		}))
+		x.takeLog()
+		x.requireHeld(t, id, "a login on the other session")
+		args := editPartsArgs(f.id)
+		args["text"], args["uploadId"] = partsText, id
+		requireToolError(t, callTool(t, session, editDraftTool, args), errUnavailable)
+		x.requireNoBridge(t, "a batch of an earlier login")
+		x.requireEmpty(t, "a batch of an earlier login")
+		select {
+		case <-bound:
+			t.Fatal("the batch's session closed, so its login was not what ended it")
+		default:
+		}
+	})
+
+	// Every caller offered edit_draft where files can be staged sees uploadId
+	// and what it needs. Nowhere else is it a field.
+	t.Run("EditDiscovery", func(t *testing.T) {
+		f, draft := editDraftFixture(t, true)
+		settings := owneroauth.Settings{RemoteWrites: true}
+		staging := httpEndpoint(t, f.store.adapter, settings, nil, "", NewDraftUploads(f.store.adapter, nil), nil, grantAccess(settings), 10*time.Second)
+		plain := httpEndpoint(t, f.store.adapter, settings, nil, "", nil, nil, grantAccess(settings), 10*time.Second)
+		advertised := func(session *mcp.ClientSession) (bool, string) {
+			t.Helper()
+			tool := listedTool(t, session, editDraftTool)
+			schema, err := json.Marshal(tool.InputSchema)
+			requireForwardSetup(t, err)
+			return strings.Contains(string(schema), `"uploadId"`), tool.Description
+		}
+		for _, token := range []string{"mail.organize.replace_drafts", "mail.read,mail.organize"} {
+			if listed, description := advertised(seenClient(t, staging, token, "2026-07-28")); !listed || !strings.Contains(description, "It needs both the edit_draft and the create_draft grant") {
+				t.Fatalf("with staging, edit_draft for %s does not advertise uploadId and both grants", token)
+			}
+		}
+
+		args := editPartsArgs(draft)
+		args["uploadId"] = strings.Repeat("A", draftUploadIDLength)
+		for label, session := range map[string]*mcp.ClientSession{
+			"stdio":               organizeStdio(t, f.store.adapter, nil),
+			"HTTP":                seenClient(t, plain, "mail.read,mail.organize", "2026-07-28"),
+			"an edit-only caller": seenClient(t, plain, "mail.organize.replace_drafts", "2026-07-28"),
+		} {
+			if listed, description := advertised(session); listed || strings.Contains(description, "uploadId") {
+				t.Fatalf("without staging, edit_draft over %s advertises uploadId", label)
+			}
+			for _, returnID := range []bool{false, true} {
+				args["returnId"] = returnID
+				requireToolError(t, callTool(t, session, editDraftTool, args), errInvalidArgument)
+			}
+			f.requireNoBridge(t, "uploadId without staging")
+		}
 	})
 }
 

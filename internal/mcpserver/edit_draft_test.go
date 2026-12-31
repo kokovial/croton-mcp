@@ -694,6 +694,16 @@ func TestEditDraft(t *testing.T) {
 		narrow("", -1)
 		f.requireNoBridge(t, "returnId without both grants")
 
+		// That last check comes before the draft ID and MOVE are looked at.
+		still, unmovable := editDraftFixture(t, false)
+		stuck := seenClient(t, httpEndpoint(t, still.store.adapter, settings, nil, "", nil, nil, access, 10*time.Second), both, "2026-07-28")
+		unmoved := editReceiptArgs(unmovable, draftSubject, draftText)
+		requireToolError(t, callTool(t, stuck, editDraftTool, unmoved), errUnsupported)
+		narrow("mail.read", 4)
+		requireToolError(t, callTool(t, stuck, editDraftTool, unmoved), errAccessDenied)
+		narrow("", -1)
+		still.requireNoBridge(t, "returnId without MOVE")
+
 		// The refusal does not wait on the write slot, which another edit
 		// holds here until Bridge replies.
 		entered, reply := make(chan struct{}), make(chan struct{})
