@@ -536,8 +536,10 @@ func TestEditDraftParts(t *testing.T) {
 		adapter, err := bridge.NewAdapter(config)
 		requireForwardSetup(t, err)
 		t.Cleanup(func() { _ = adapter.Close() })
+		p := newSMTPPeer(t, "", "")
+		settings := owneroauth.Settings{RemoteWrites: true, RemoteForward: true}
 		uploads := NewDraftUploads(adapter, nil)
-		session := seenClient(t, httpEndpoint(t, adapter, owneroauth.Settings{RemoteWrites: true}, nil, "", uploads, nil, authorizeGroupToken, 10*time.Second), "both.test", "2026-07-28")
+		session := seenClient(t, httpEndpoint(t, adapter, settings, &p.config, "", uploads, nil, authorizeGroupToken, 10*time.Second), "both.test", "2026-07-28")
 
 		original := []sentFile{{"notes.txt", "application/octet-stream", notes}, {"report.v2.PDF", "application/pdf", pdfBytes(700)}}
 		photos := []sentFile{{"zebra.png", "image/png", pngBytes(t, 3, 2)}, {"IMG.1.HEIC", "image/heic", heicPhoto()}, {"Alpha.JPG", "image/jpeg", jpegBytes(5, 4)}}
@@ -573,7 +575,7 @@ func TestEditDraftParts(t *testing.T) {
 		// spent.
 		f, draft, kept, _, _ := editPartsFixture(t, two)
 		uploads = NewDraftUploads(f.store.adapter, nil)
-		session = seenClient(t, httpEndpoint(t, f.store.adapter, owneroauth.Settings{RemoteWrites: true}, nil, "", uploads, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		session = seenClient(t, httpEndpoint(t, f.store.adapter, settings, &p.config, "", uploads, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
 		f.locked(func() { f.appendReply = "drop" })
 		args = editPartsArgs(draft, keep(kept[0]))
 		args["uploadId"] = stageBatch(t, uploads, photos)
@@ -581,6 +583,9 @@ func TestEditDraftParts(t *testing.T) {
 		f.requireEditParts(t, f.wholeDraftReads())
 		requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
 		f.requireNoBridge(t, "a repeated staged edit")
+		if p.connections.Load() != 0 {
+			t.Fatal("a staged edit reached SMTP")
+		}
 	})
 
 	t.Run("UploadLimits", func(t *testing.T) {
@@ -623,13 +628,19 @@ func TestEditDraftParts(t *testing.T) {
 				delete(args, "attachments")
 				return args
 			}, errInvalidArgument},
-			"addition":         {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), add(f.id, added[0])) }, errInvalidArgument},
-			"short ID":         {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID[1:]) }, errInvalidArgument},
-			"null ID":          {numbered[:1], func(string) map[string]any { return staged(nil) }, errInvalidArgument},
-			"another ID":       {numbered[:1], func(string) map[string]any { return staged(strings.Repeat("A", draftUploadIDLength)) }, errNotFound},
-			"sender":           {numbered[:1], func(uploadID string) map[string]any { args := staged(uploadID); args["from"] = draftAlias; return args }, errSenderNotApproved},
-			"repeated keep":    {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), keep(kept[0])) }, errInvalidArgument},
-			"unlisted keep":    {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(id)) }, errStaleID},
+			"addition":      {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), add(f.id, added[0])) }, errInvalidArgument},
+			"short ID":      {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID[1:]) }, errInvalidArgument},
+			"null ID":       {numbered[:1], func(string) map[string]any { return staged(nil) }, errInvalidArgument},
+			"another ID":    {numbered[:1], func(string) map[string]any { return staged(strings.Repeat("A", draftUploadIDLength)) }, errNotFound},
+			"sender":        {numbered[:1], func(uploadID string) map[string]any { args := staged(uploadID); args["from"] = draftAlias; return args }, errSenderNotApproved},
+			"repeated keep": {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), keep(kept[0])) }, errInvalidArgument},
+			"unlisted keep": {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(id)) }, errStaleID},
+			"foreign keep":  {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(added[0])) }, errInvalidArgument},
+			"unlisted draft": {numbered[:1], func(uploadID string) map[string]any {
+				args := staged(uploadID)
+				args["messageId"] = kept[0]
+				return args
+			}, errStaleID},
 			"kept name":        {[]string{"1.bin", "Report.PDF"}, func(uploadID string) map[string]any { return staged(uploadID, reportPair) }, errInvalidArgument},
 			"generated name":   {[]string{"Attachment-2.BIN"}, func(uploadID string) map[string]any { return staged(uploadID, reportPair, keep(kept[1])) }, errInvalidArgument},
 			"names in a batch": {[]string{"a.bin", "A.bin"}, func(uploadID string) map[string]any { return staged(uploadID) }, errInvalidArgument},
@@ -639,23 +650,19 @@ func TestEditDraftParts(t *testing.T) {
 			uploadID := stageBatch(t, uploads, files)
 			requireToolError(t, callTool(t, session, editDraftTool, tc.args(uploadID)), tc.want)
 			f.requireNoBridge(t, name)
-			if held, _, code := uploads.take(uploadID, f.store.adapter, nil); code != "" || len(held.contents) != len(files) {
+			if held, _, code := uploads.take(uploadID, f.store.adapter, nil, nil); code != "" || len(held.contents) != len(files) {
 				t.Fatalf("%s spent the upload", name)
 			}
 		}
 
 		// Only the read of the original finds these, after the take.
-		for _, tc := range []struct {
-			choice map[string]any
-			reads  []string
-		}{
-			{map[string]any{"keep": kept[0], "filename": "other.pdf", "contentType": "application/pdf"}, f.wholeDraftReads()},
-			{map[string]any{"keep": kept[1], "filename": "notes.txt"}, f.wholeDraftReads()},
-			{keep(added[0]), nil},
+		for _, choice := range []map[string]any{
+			{"keep": kept[0], "filename": "other.pdf", "contentType": "application/pdf"},
+			{"keep": kept[1], "filename": "notes.txt"},
 		} {
-			args := staged(stageBatch(t, uploads, batch("1.bin")), tc.choice)
+			args := staged(stageBatch(t, uploads, batch("1.bin")), choice)
 			requireToolError(t, callTool(t, session, editDraftTool, args), errInvalidArgument)
-			f.requireEditRefused(t, tc.reads)
+			f.requireEditRefused(t, f.wholeDraftReads())
 			requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
 		}
 

@@ -505,7 +505,7 @@ func TestDraftUpload(t *testing.T) {
 		requireToolError(t, callTool(t, restarted, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a redemption after a restart")
 
-		x.uploads.take(id, x.store.adapter, nil)
+		x.uploads.take(id, x.store.adapter, nil, nil)
 
 		// Under a frozen clock, a file uploaded at uploaded saves a draft
 		// until just before 15 minutes have passed, and not at 15 minutes.
@@ -592,7 +592,7 @@ func stageBatch(t *testing.T, uploads *DraftUploads, files []sentFile) string {
 // exactly the contents of files, in order.
 func (x *uploadFixture) requireHeldBatch(t *testing.T, id string, files []sentFile) {
 	t.Helper()
-	held, _, code := x.uploads.take(id, x.store.adapter, nil)
+	held, _, code := x.uploads.take(id, x.store.adapter, nil, nil)
 	if code != "" || !slices.EqualFunc(held.contents, files, func(content []byte, file sentFile) bool { return bytes.Equal(content, file.content) }) {
 		t.Fatal("the slot holds other files than the upload")
 	}
@@ -716,7 +716,7 @@ func TestDraftUploadBatch(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				_, _, code := x.uploads.take(id, x.store.adapter, nil)
+				_, _, code := x.uploads.take(id, x.store.adapter, nil, nil)
 				taken <- code == ""
 			})
 		}
@@ -889,6 +889,49 @@ func TestDraftUploadBatch(t *testing.T) {
 			f.login(t, forwardLogin)
 		}
 
+		// Checking that a paired Mac's batch is live takes time. A bearer that
+		// loses a grant or expires meanwhile leaves the batch to a caller that
+		// still holds both. A batch found dead there is gone.
+		for _, tc := range []struct {
+			left string
+			live bool
+			want string
+		}{
+			{replaces, true, errAccessDenied},
+			{"mail.read,mail.draft", true, errAccessDenied},
+			{"", true, errAccessDenied},
+			{writes, false, errNotFound},
+		} {
+			lookups := 0
+			if !x.uploads.Reserve() {
+				t.Fatal("the upload slot is occupied")
+			}
+			upload, ok := x.uploads.Keep(t.Context(), []string{"paired.bin"}, [][]byte{exportPayload(100)}, func() bool {
+				// Keep looks once, then the edit before it checks the files and
+				// as it takes them.
+				if lookups++; lookups == 3 {
+					narrow(tc.left, 0)
+					return tc.live
+				}
+				return true
+			})
+			if !ok {
+				t.Fatal("the upload was refused")
+			}
+			requireToolError(t, callTool(t, writer, editDraftTool, staged(upload.ID)), tc.want)
+			narrow("", -1)
+			x.requireNoBridge(t, "a lapse before the take")
+			if lookups != 3 {
+				t.Fatalf("%d liveness checks, want 3", lookups)
+			}
+			if !tc.live {
+				x.requireEmpty(t, "a batch whose grant ended")
+				continue
+			}
+			requireEdit(t, callTool(t, writer, editDraftTool, staged(upload.ID)), "accepted", bridge.OutcomeApplied, "")
+			x.takeLog()
+		}
+
 		// A caller that loses either grant is refused by the next check,
 		// wherever that falls. Until the APPEND completes nothing is saved,
 		// and after it only the MOVE is withheld.
@@ -911,7 +954,7 @@ func TestDraftUploadBatch(t *testing.T) {
 					continue
 				}
 				requireToolError(t, result, errAccessDenied)
-				if _, _, code := x.uploads.take(id, f.store.adapter, nil); code == "" {
+				if _, _, code := x.uploads.take(id, f.store.adapter, nil, nil); code == "" {
 					if spent != 0 || len(log) != 0 {
 						t.Fatalf("with %s left after %d checks, a started edit kept the batch", left, after)
 					}

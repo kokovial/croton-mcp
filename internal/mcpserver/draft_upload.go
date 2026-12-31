@@ -182,22 +182,20 @@ func (uploads *DraftUploads) current(id string) *draftUpload {
 	return held
 }
 
-// filenames returns the names, in order, of the files in the batch id names,
-// which stays in the slot, or nil when it names no live batch.
-func (uploads *DraftUploads) filenames(id string) []string {
+// peek returns the batch id names, which stays in the slot, or nil when it
+// names no live batch.
+func (uploads *DraftUploads) peek(id string) *draftUpload {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
-	if held := uploads.current(id); held != nil {
-		return held.names
-	}
-	return nil
+	return uploads.current(id)
 }
 
 // take checks the batch id names and its bound login's sender while holding
 // the slot. A live batch with a refused sender stays in the slot. With an
 // approved sender it is removed before serialization, so only one call can
-// use it.
-func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string) (*draftUpload, string, string) {
+// use it. An admit is asked last, once every other check has passed, and a
+// batch it refuses stays in the slot too.
+func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string, admit func() bool) (*draftUpload, string, string) {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
 	held := uploads.current(id)
@@ -207,6 +205,9 @@ func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string)
 	sender, code := draftSender(mail, held.login, from)
 	if code != "" {
 		return nil, "", code
+	}
+	if admit != nil && !admit() {
+		return nil, "", errAccessDenied
 	}
 	uploads.drop(held)
 	return held, sender, ""
@@ -231,7 +232,7 @@ func validUploadID(id string) bool {
 // with its files in the owner's order, each under the owner's name. It
 // returns the bound login and session's lifetime.
 func composeUpload(mail *bridge.Adapter, uploads *DraftUploads, message *forwardPreview, id string, from *string) (string, string, <-chan struct{}, string) {
-	held, sender, code := uploads.take(id, mail, from)
+	held, sender, code := uploads.take(id, mail, from, nil)
 	if code != "" {
 		return "", "", nil, code
 	}

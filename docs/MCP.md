@@ -2695,16 +2695,24 @@ These refusals send no Bridge command and leave a live batch in the slot
 without changing its expiry:
 
 - `invalid_argument` for a malformed ID, an absent or `null` `attachments`, an
-  `add` entry, a file kept twice, or two names of the replacement alike in any
-  case, whether kept, generated or uploaded
+  `add` entry, a file kept twice, a `keep` of another message's part, or two
+  names of the replacement alike in any case, whether kept, generated or
+  uploaded
 - `bounds_exceeded` for more than ten kept and uploaded files together
-- `stale_id` for a `keep` this process did not issue
+- `stale_id` for a `messageId` or `keep` this process did not issue
 - `not_found` for an ID that does not name the live batch
-- `sender_not_approved`, `busy`, and `access_denied` for a grant already missing
+- `sender_not_approved`, `busy`, and `access_denied` for a grant that is missing
+  or lapses before Croton takes the batch
+- `timed_out`, `canceled` or `unavailable` while the edit waits for its Bridge
+  session
 
-Croton then takes the batch, and every later refusal or outcome spends the ID,
-including a stale `messageId`, a `keep` that does not match the original, a
-grant lost while waiting and a replacement over the encoded limit. The edit
+Once the edit holds its Bridge session, Croton checks the ID, session, expiry
+and any upload grant, then the caller's grants, and takes the batch before it
+selects any mailbox. Every later refusal or outcome spends the ID,
+including a `messageId` whose draft is gone or that predates a login change, a
+server without `MOVE`, a `keep` whose name or type does
+not match the original, a grant lost after that and a replacement over the
+encoded limit. The edit
 runs only on the login and session the batch was bound to: if the login changes
 or the session closes after the take but before Croton begins writing the
 `APPEND`'s final byte, nothing is saved and the call returns `unavailable`, or
@@ -4122,8 +4130,8 @@ otherwise before its final byte logs `not_saved`.
 `edit_draft` logs `error` with its code for arguments refused before any
 Bridge command, malformed or over a bound, such as an oversize `subject` or
 `text` or more than ten `attachments`, for a failed login lookup, for an
-unapproved `from` and for every refusal of an `uploadId` before its batch is
-taken. It
+unapproved `from` and for an `uploadId` that names no live batch when the call starts
+or whose files make too many or alike names. It
 logs `refused` with its code for every other refusal before the `APPEND`
 starts, including a foreign, mismatched or repeated file choice, a file or
 original that cannot be read, a selection over its section budget and an
