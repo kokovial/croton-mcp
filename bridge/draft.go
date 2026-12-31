@@ -354,6 +354,16 @@ type DraftChoice struct {
 	Keep, Source, Part, Filename, ContentType string
 }
 
+type stagedEditKey struct{}
+
+// WithStagedEdit binds an EditDraft of staged files to take, which claims
+// them. It runs once, on the held session, after every check that needs no
+// command and before any command, and a refusal ends the edit with
+// access_denied.
+func WithStagedEdit(ctx context.Context, take func() bool) context.Context {
+	return context.WithValue(ctx, stagedEditKey{}, take)
+}
+
 // EditDraft saves a complete replacement of one selected draft, then moves
 // that draft to Trash. It is not an in-place or atomic edit, and it never
 // deletes, expunges or stores a flag on the original.
@@ -380,13 +390,14 @@ type DraftChoice struct {
 // prepared, and sender is the From of compose: login itself or an address
 // DraftSender approves for it. The IDs must have been issued for the same
 // account, which must still be current and unchanged since the edit queued.
-// The server must advertise native MOVE. An admit that ctx carries under
-// WithReadAdmission must then pass, asked once, after every check that needs
-// no command. On that one session, each added file is first read
+// An admit that ctx carries under WithReadAdmission must then still pass.
+// The server must advertise native MOVE, and a take that ctx carries under
+// WithStagedEdit must then succeed. On that one session, each added file is first read
 // in order under the rules of ReadSelectedFiles, with no replay. Then a fresh
 // LIST must show a unique selectable \Drafts holder holding the ID's mailbox
 // and a different unique \Trash holder, under the rules of
-// resolveAttributeDestination. SELECT then confirms the UIDVALIDITY, a
+// resolveAttributeDestination. SELECT, or EXAMINE for a staged edit, which
+// opens Drafts read-write only after its APPEND, then confirms the UIDVALIDITY, a
 // nonempty Drafts and the UID, and the original must be read whole under the
 // rules of InspectDraftAttachments, within MaxDraftMIMEBytes and its own
 // section budget, with at most maxFiles files and one well-formed Message-ID, after
@@ -428,6 +439,10 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return DraftEdit{}, errorCode(CodeAuthentication)
 	}
+	// An exclusive lease runs no admit of its own.
+	if !ReadAdmitted(ctx) {
+		return DraftEdit{}, errorCode(CodeAccessDenied)
+	}
 	session := worker.session
 	if id.Account != worker.account {
 		return DraftEdit{}, errorCode(CodeStaleMessageID)
@@ -435,9 +450,13 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 	if !session.SupportsMove() {
 		return DraftEdit{}, errorCode(CodeUnsupported)
 	}
-	// An exclusive lease runs no admit of its own.
-	if !ReadAdmitted(ctx) {
-		return DraftEdit{}, errorCode(CodeAccessDenied)
+	open := bridgeSession.SelectSource
+	if take, staged := ctx.Value(stagedEditKey{}).(func() bool); staged {
+		if !take() {
+			return DraftEdit{}, errorCode(CodeAccessDenied)
+		}
+		// A refusal before the APPEND then leaves Drafts' \Recent flags alone.
+		open = bridgeSession.Examine
 	}
 
 	// Added files are read first, so the original is selected and checked
@@ -470,7 +489,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 	var drafts, trash, messageID string
 	err = adapter.editRead(ctx, session, func(ctx context.Context) error {
 		var whole wholeDraft
-		drafts, trash, messageID, err = adapter.selectTrashableDraft(ctx, session, id, func(ctx context.Context, session bridgeSession) ([]byte, error) {
+		drafts, trash, messageID, err = adapter.selectTrashableDraft(ctx, session, id, open, func(ctx context.Context, session bridgeSession) ([]byte, error) {
 			structure, err := session.fetchUIDStructure(ctx, id.UID)
 			if err != nil {
 				return nil, err
@@ -545,7 +564,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 		return edit, nil
 	}
 	checkContext, cancel := adapter.operationContext(ctx)
-	err = mapIMAPError(checkContext, checkTrashCopy(checkContext, session, id, drafts, trash, messageID))
+	err = mapIMAPError(checkContext, checkTrashCopy(checkContext, session, id, bridgeSession.SelectSource, drafts, trash, messageID))
 	cancel()
 	if err != nil {
 		if adapter.invalidatesSession(err) {
@@ -738,7 +757,7 @@ func (adapter *Adapter) DiscardDraft(ctx context.Context, identifier string) (st
 			// This session may have reopened as another login since the ID was issued.
 			err = errorCode(CodeStaleMessageID)
 		default:
-			_, trash, _, err = adapter.selectTrashableDraft(readContext, session, id, func(ctx context.Context, session bridgeSession) ([]byte, error) {
+			_, trash, _, err = adapter.selectTrashableDraft(readContext, session, id, bridgeSession.SelectSource, func(ctx context.Context, session bridgeSession) ([]byte, error) {
 				return readDraftHeader(ctx, session, id.UID, nil, adapter.config.Bounds.MaxHeaderBytes, nil)
 			})
 		}
@@ -789,12 +808,12 @@ func (adapter *Adapter) trashDraft(ctx context.Context, session bridgeSession, i
 
 // selectTrashableDraft requires native MOVE and, from a fresh LIST, the
 // draft's mailbox to be the one Drafts and a different mailbox the one Trash,
-// under draftEditRoles. It then selects Drafts read-write on session and
-// confirms the UIDVALIDITY, that Drafts is not empty and the UID. It reads
+// under draftEditRoles. It then opens Drafts with open, SelectSource or
+// Examine, on session and confirms the UIDVALIDITY, that Drafts is not empty and the UID. It reads
 // the draft with read, which returns its complete root header, and runs
 // checkTrashCopy. It returns the Drafts and Trash mailbox names and the
 // draft's Message-ID.
-func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridgeSession, id messageIDPayload, read func(context.Context, bridgeSession) ([]byte, error)) (string, string, string, error) {
+func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridgeSession, id messageIDPayload, open func(bridgeSession, context.Context, string) (mailboxSnapshot, error), read func(context.Context, bridgeSession) ([]byte, error)) (string, string, string, error) {
 	if !session.SupportsMove() {
 		return "", "", "", errorCode(CodeUnsupported)
 	}
@@ -808,7 +827,7 @@ func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridge
 	}
 	drafts, _ := resolveAttributeDestination(listing, `\Drafts`)
 
-	snapshot, err := session.SelectSource(ctx, drafts)
+	snapshot, err := open(session, ctx, drafts)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -829,7 +848,7 @@ func (adapter *Adapter) selectTrashableDraft(ctx context.Context, session bridge
 	if err != nil {
 		return "", "", "", err
 	}
-	if err := checkTrashCopy(ctx, session, id, drafts, trash, messageID); err != nil {
+	if err := checkTrashCopy(ctx, session, id, open, drafts, trash, messageID); err != nil {
 		return "", "", "", err
 	}
 
@@ -851,14 +870,14 @@ func draftMessageID(raw []byte) (string, error) {
 }
 
 // checkTrashCopy refuses with CodeUnsupported when the Trash mailbox shows a
-// message whose Message-ID contains the original's, then selects Drafts again
-// and confirms its generation, that it is not empty and the original's UID. Gluon removes a
+// message whose Message-ID contains the original's, then opens Drafts again
+// with open and confirms its generation, that it is not empty and the original's UID. Gluon removes a
 // message's existing Trash membership before it moves the message to Trash,
 // and Bridge can then delete the message permanently, so the original must
 // not already be in Trash. Another message with the same Message-ID refuses
 // too. An empty Trash is not searched: Bridge's Gluon fails a UID search
 // there.
-func checkTrashCopy(ctx context.Context, session bridgeSession, id messageIDPayload, drafts, trash, messageID string) error {
+func checkTrashCopy(ctx context.Context, session bridgeSession, id messageIDPayload, open func(bridgeSession, context.Context, string) (mailboxSnapshot, error), drafts, trash, messageID string) error {
 	snapshot, err := session.Examine(ctx, trash)
 	if err != nil {
 		return err
@@ -878,7 +897,7 @@ func checkTrashCopy(ctx context.Context, session bridgeSession, id messageIDPayl
 			return errorCode(CodeUnsupported)
 		}
 	}
-	selected, err := session.SelectSource(ctx, drafts)
+	selected, err := open(session, ctx, drafts)
 	if err != nil {
 		return err
 	}

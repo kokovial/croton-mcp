@@ -173,7 +173,8 @@ func (uploads *DraftUploads) current(id string) *draftUpload {
 		return nil
 	default:
 	}
-	if !uploads.now().Before(held.expires) || (held.live != nil && !held.live()) {
+	// The grant's lookup can take time, so the clock is read after it.
+	if (held.live != nil && !held.live()) || !uploads.now().Before(held.expires) {
 		uploads.drop(held)
 		return nil
 	}
@@ -191,10 +192,11 @@ func (uploads *DraftUploads) peek(id string) *draftUpload {
 // take checks the batch id names and its bound login's sender while holding
 // the slot. A live batch with a refused sender stays in the slot. With an
 // approved sender it is removed before serialization, so only one call can
-// use it. An admit is asked once every other check has passed, and a batch
-// it refuses stays in the slot too. Those checks can take time, so a batch
-// that expired meanwhile is dropped, not returned.
-func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string, admit func() bool) (*draftUpload, string, string) {
+// use it. An admit is asked last and returns a code to refuse the take. Its
+// own lookups can take time, so it calls live after them, which reports
+// whether the batch is still live and drops one that is not. A live batch it
+// refuses stays in the slot too.
+func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string, admit func(live func() bool) string) (*draftUpload, string, string) {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
 	held := uploads.current(id)
@@ -202,17 +204,13 @@ func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string,
 		return nil, "", errNotFound
 	}
 	sender, code := draftSender(mail, held.login, from)
+	if code == "" && admit != nil {
+		code = admit(func() bool { return uploads.current(id) != nil })
+	}
 	if code != "" {
 		return nil, "", code
 	}
-	if admit != nil && !admit() {
-		return nil, "", errAccessDenied
-	}
-	expired := !uploads.now().Before(held.expires)
 	uploads.drop(held)
-	if expired {
-		return nil, "", errNotFound
-	}
 	return held, sender, ""
 }
 

@@ -178,10 +178,27 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, uploads *DraftUploads,
 
 	var refused string
 	if in.UploadID != nil {
-		// EditDraft asks this once, after its local checks and before it
-		// selects a mailbox.
-		admitted = bridge.WithReadAdmission(admitted, func() bool {
-			_, _, refused = uploads.take(*in.UploadID, mail, in.From, admit)
+		admitted = bridge.WithStagedEdit(admitted, func() bool {
+			_, _, refused = uploads.take(*in.UploadID, mail, in.From, func(live func() bool) string {
+				// The write guard keeps either grant from being revoked
+				// between these checks. A call already out of time could only
+				// waste the batch.
+				code := errAccessDenied
+				bridge.DispatchWrite(ctx, func() {
+					switch {
+					case !admit():
+					case !live():
+						code = errNotFound
+					case errors.Is(ctx.Err(), context.DeadlineExceeded):
+						code = errTimedOut
+					case ctx.Err() != nil:
+						code = errCanceled
+					default:
+						code = ""
+					}
+				})
+				return code
+			})
 			return refused == ""
 		})
 		// create_draft is checked again as each command is dispatched, under

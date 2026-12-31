@@ -2706,18 +2706,24 @@ without changing its expiry:
 - `not_found` for an ID that does not name the live batch
 - `sender_not_approved`, `busy`, and `access_denied` for a grant that is missing
   or lapses before Croton takes the batch
-- `timed_out` or `canceled` while the edit waits for its Bridge session
+- `timed_out` or `canceled` before Croton takes the batch
 
 Once the edit holds its Bridge session, Croton checks that the login is still
-current, then the draft ID and `MOVE`, then the upload ID, session and any upload
-grant, then the caller's grants and last the expiry, and takes the batch before
-it selects any mailbox. If the login is no longer current or the bound session closed, the call returns
-`unavailable` and the batch, which no call can use again, leaves the slot, so the
-files can be staged anew. Every later refusal or outcome spends the ID,
+current, then the caller's grants, the draft ID and `MOVE`, then the upload ID,
+session and any upload grant. It then checks the caller's grants once more, that
+the batch, with any upload grant, is still live and that the call still has time,
+and takes the batch before it opens any mailbox. Neither grant can be revoked
+between those last checks. If the login is no longer current or the bound session closed, the call returns
+`unavailable`, or `not_found` when that happens during those last checks, and the
+batch, which no call can use again, leaves the slot, so the files can be staged
+anew. Every later refusal or outcome spends the ID,
 including a `messageId` whose draft is gone, Drafts or Trash that Croton cannot
 identify, a `keep` whose name or type does
 not match the original, a grant lost after that and a replacement over the
-encoded limit. The edit
+encoded limit. None of those refusals writes anything: with an `uploadId`,
+Croton opens Drafts with `EXAMINE` for every read before the `APPEND`, which
+leaves Bridge's `\Recent` flags alone, and sends the `SELECT` that the `MOVE`
+needs only after an `accepted` replacement. The edit
 runs only on the login and session the batch was bound to: if the login changes
 or the session closes after the take but before Croton begins writing the
 `APPEND`'s final byte, nothing is saved and the call returns `unavailable`, or
@@ -2753,7 +2759,8 @@ then sends one fresh `LIST`. The ID must name the one selectable mailbox
 that the listing marks `\Drafts`, under the `create_draft` target rules, and
 the listing must also show one selectable mailbox marked `\Trash`, other
 than Drafts, under the `trash_mail` rules. Otherwise the call returns
-`unsupported` before `SELECT`. Croton then selects Drafts, confirms the
+`unsupported` before `SELECT`. Croton then selects Drafts, or examines it with an
+`uploadId`, confirms the
 UIDVALIDITY, that Drafts is not empty and the UID, and reads `BODYSTRUCTURE`.
 A stale ID returns `stale_id`, and a multipart original without
 `attachments` returns `invalid_argument`. Croton then reads the original
@@ -2847,8 +2854,8 @@ in Trash may later be removed by the account's retention.
 The tool is annotated as a destructive, non-idempotent, closed-world write.
 Croton sends no form and keeps no handle, so the client's approval prompt is
 the only one, including **Always allow**. Over HTTP, the call takes the
-shared write slot, and the bearer is checked at dispatch, as each
-read-write `SELECT` of Drafts is submitted, before the `APPEND` starts,
+shared write slot, and the bearer is checked at dispatch, as any
+upload is taken, as each read-write `SELECT` of Drafts is submitted, before the `APPEND` starts,
 before its final byte and again before the `MOVE`. A denial
 before the `APPEND` completes returns `access_denied` and stores nothing.
 
@@ -2898,9 +2905,7 @@ the draft, and no other grant unless the call has an `uploadId`. As for `create_
 gets `access_denied` before Croton takes the write slot or sends any Bridge
 command. Croton checks both grants again each time the edit gets a Bridge
 session, before it selects any mailbox, so a client that loses either while
-waiting for one also gets `access_denied`, unless its `messageId` is from before
-a login change (`stale_id`) or the server lacks `MOVE` (`unsupported`), and
-nothing is saved. It checks
+waiting for one also gets `access_denied` and nothing is saved. It checks
 once more after both writes, before returning the ID. If either is gone by
 that last check, both outcomes stand and only the ID is withheld. With an
 `uploadId`, each of these checks covers the `create_draft` grant too.

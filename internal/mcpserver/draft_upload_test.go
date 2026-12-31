@@ -789,8 +789,10 @@ func TestDraftUploadBatch(t *testing.T) {
 		var narrowed atomic.Value
 		var passes, checks atomic.Int32
 		// Once late is set the slot's clock reads past a batch's expiry, and
-		// lapsing makes the next bearer check set it.
-		var late, lapsing atomic.Bool
+		// once ended is set a paired Mac's grant is gone. The next bearer check
+		// runs lapse.
+		var late, ended atomic.Bool
+		var lapse atomic.Pointer[func()]
 		narrow := func(left string, after int32) {
 			narrowed.Store(left)
 			checks.Store(0)
@@ -799,8 +801,8 @@ func TestDraftUploadBatch(t *testing.T) {
 		narrow("", -1)
 		settings := owneroauth.Settings{RemoteWrites: true}
 		access := func(token string) (owneroauth.BearerAccess, bool) {
-			if lapsing.Load() {
-				late.Store(true)
+			if during := lapse.Swap(nil); during != nil {
+				(*during)()
 			}
 			if after := passes.Load(); checks.Add(1) > after && after >= 0 {
 				token = narrowed.Load().(string)
@@ -848,7 +850,7 @@ func TestDraftUploadBatch(t *testing.T) {
 		requireEditReceipt(t, callTool(t, both, editDraftTool, receipt(id)), bridge.OutcomeApplied, "")
 		f.locked(func() { f.afterAppend = nil })
 		requireToolError(t, contended, errAccessDenied)
-		requireFiles(t, requireComposedParts(t, x.requireEditParts(t, x.wholeDraftReads(), x.editMoved()...)), files)
+		requireFiles(t, requireComposedParts(t, x.requireEditParts(t, x.stagedDraftReads(), x.editMoved()...)), files)
 		requireToolError(t, callTool(t, both, editDraftTool, receipt(id)), errNotFound)
 		x.requireNoBridge(t, "a replay")
 
@@ -879,24 +881,24 @@ func TestDraftUploadBatch(t *testing.T) {
 		requireEdit(t, callTool(t, writer, editDraftTool, staged(id)), "accepted", bridge.OutcomeApplied, "")
 		x.takeLog()
 
-		// So does another login after the take, before either SELECT of
-		// Drafts, the APPEND or its final byte: nothing is saved from it.
-		for at := 1; at <= 4; at++ {
+		// So does another login as the batch is taken, before the APPEND or
+		// before its final byte: nothing is saved from it.
+		for at, want := range []string{errNotFound, errUnavailable, errUnavailable} {
 			id = stageBatch(t, x.uploads, files)
 			_, closing, err := f.store.adapter.Sender(t.Context())
 			requireForwardSetup(t, err)
 			dispatches := 0
 			switched := seenClient(t, x.endpoint(t, x.uploads, func() bool {
-				if dispatches++; dispatches == at {
+				if dispatches++; dispatches == at+1 {
 					f.login(t, draftAlias)
 					f.locked(func() { f.conn.Close() })
 					<-closing
 				}
 				return true
 			}), "organize.test", "2026-07-28")
-			requireToolError(t, callTool(t, switched, editDraftTool, staged(id)), errUnavailable)
-			if _, appended := x.takeLog(); len(appended) != 0 || dispatches != at {
-				t.Fatalf("a login change at dispatch %d saved %d drafts after %d", at, len(appended), dispatches)
+			requireToolError(t, callTool(t, switched, editDraftTool, staged(id)), want)
+			if _, appended := x.takeLog(); len(appended) != 0 || dispatches != at+1 {
+				t.Fatalf("a login change at dispatch %d saved %d drafts after %d", at+1, len(appended), dispatches)
 			}
 			x.requireEmpty(t, "an edit across a login change")
 			f.login(t, forwardLogin)
@@ -904,42 +906,48 @@ func TestDraftUploadBatch(t *testing.T) {
 
 		// Checking that a paired Mac's batch is live takes time, and so does
 		// checking the bearer. A bearer that loses a grant or expires meanwhile
-		// leaves the batch to a caller that still holds both. A batch found
-		// dead there, or that expires during either check, is gone.
+		// leaves the batch to a caller that still holds both. A batch whose own
+		// grant or time ends during any of those checks is gone.
 		x.setClock(func() time.Time {
 			if late.Load() {
 				return time.Now().Add(draftUploadLifetime)
 			}
 			return time.Now()
 		})
+		loses := func(left string) func() { return func() { narrow(left, 0) } }
+		revoked, expired := func() { ended.Store(true) }, func() { late.Store(true) }
 		for _, tc := range []struct {
-			left    string
-			live    bool
-			expires *atomic.Bool
-			want    string
+			// lookup is the liveness check that lapses, or that the lapsing
+			// bearer check follows: Keep looks once, then the edit before it
+			// checks the files and twice as it takes them.
+			lookup int
+			bearer bool
+			lapses func()
+			want   string
 		}{
-			{replaces, true, nil, errAccessDenied},
-			{"mail.read,mail.draft", true, nil, errAccessDenied},
-			{"", true, nil, errAccessDenied},
-			{writes, false, nil, errNotFound},
-			{writes, true, &late, errNotFound},
-			{writes, true, &lapsing, errNotFound},
+			{3, false, loses(replaces), errAccessDenied},
+			{3, false, loses("mail.read,mail.draft"), errAccessDenied},
+			{3, false, loses(""), errAccessDenied},
+			{3, false, revoked, errNotFound},
+			{3, false, expired, errNotFound},
+			{3, true, revoked, errNotFound},
+			{3, true, expired, errNotFound},
+			{4, false, revoked, errNotFound},
+			{4, false, expired, errNotFound},
 		} {
 			lookups := 0
 			if !x.uploads.Reserve() {
 				t.Fatal("the upload slot is occupied")
 			}
 			upload, ok := x.uploads.Keep(t.Context(), []string{"paired.bin"}, [][]byte{exportPayload(100)}, func() bool {
-				// Keep looks once, then the edit before it checks the files and
-				// as it takes them.
-				if lookups++; lookups == 3 {
-					narrow(tc.left, 0)
-					if tc.expires != nil {
-						tc.expires.Store(true)
+				if lookups++; lookups == tc.lookup {
+					if tc.bearer {
+						lapse.Store(&tc.lapses)
+					} else {
+						tc.lapses()
 					}
-					return tc.live
 				}
-				return true
+				return !ended.Load()
 			})
 			if !ok {
 				t.Fatal("the upload was refused")
@@ -947,11 +955,8 @@ func TestDraftUploadBatch(t *testing.T) {
 			requireToolError(t, callTool(t, writer, editDraftTool, staged(upload.ID)), tc.want)
 			narrow("", -1)
 			late.Store(false)
-			lapsing.Store(false)
+			ended.Store(false)
 			x.requireNoBridge(t, "a lapse before the take")
-			if lookups != 3 {
-				t.Fatalf("%d liveness checks, want 3", lookups)
-			}
 			if tc.want == errNotFound {
 				x.requireEmpty(t, "a batch whose grant or time ended")
 				continue
@@ -997,6 +1002,59 @@ func TestDraftUploadBatch(t *testing.T) {
 		}
 		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), draft) || strings.Contains(audit.String(), files[0].filename) {
 			t.Fatal("audit carried an identifier or filename")
+		}
+	})
+
+	// A call that runs out of time or is canceled while the grants are checked
+	// leaves the batch for a retry.
+	t.Run("EditDeadline", func(t *testing.T) {
+		f, draft := editDraftFixture(t, true)
+		x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter, nil)}
+		for _, tc := range []struct {
+			bearer bool
+			want   string
+		}{{false, errTimedOut}, {true, errTimedOut}, {false, errCanceled}, {true, errCanceled}} {
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			ends := func() {
+				if tc.want == errCanceled {
+					cancel()
+				}
+				<-ctx.Done()
+			}
+			// The third liveness check and bearer check are the first of each
+			// as the batch is taken.
+			lookups, checks := 0, 0
+			if !x.uploads.Reserve() {
+				t.Fatal("the upload slot is occupied")
+			}
+			upload, ok := x.uploads.Keep(t.Context(), []string{"paired.bin"}, [][]byte{exportPayload(100)}, func() bool {
+				if lookups++; !tc.bearer && lookups == 3 {
+					ends()
+				}
+				return true
+			})
+			if !ok {
+				t.Fatal("the upload was refused")
+			}
+			call := context.WithValue(ctx, callerToolsKey{}, func() func(string) bool {
+				if checks++; tc.bearer && checks == 3 {
+					ends()
+				}
+				return func(string) bool { return true }
+			})
+			args := editPartsArgs(draft)
+			args["text"], args["uploadId"] = partsText, upload.ID
+			encoded, err := json.Marshal(args)
+			requireForwardSetup(t, err)
+			requireToolError(t, editDraft(call, f.store.adapter, x.uploads, encoded, nil), tc.want)
+			cancel()
+			if lookups < 3 || checks < 3 {
+				t.Fatalf("the call ended after %d liveness and %d bearer checks, before the take", lookups, checks)
+			}
+			x.requireNoBridge(t, "a call that ended before the take")
+			x.requireHeld(t, upload.ID, "a call that ended before the take")
+			requireEdit(t, editDraft(t.Context(), f.store.adapter, x.uploads, encoded, nil), "accepted", bridge.OutcomeApplied, "")
+			x.takeLog()
 		}
 	})
 

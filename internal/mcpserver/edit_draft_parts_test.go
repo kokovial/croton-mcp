@@ -93,6 +93,18 @@ func (f *forwardFixture) wholeDraftReads() []string {
 	return append(reads, f.trashCheck()...)
 }
 
+// stagedDraftReads is wholeDraftReads for an edit that takes an upload, which
+// opens Drafts read-only before APPEND, so a refusal clears no \Recent flag.
+func (f *forwardFixture) stagedDraftReads() []string {
+	reads := f.wholeDraftReads()
+	for index, line := range reads {
+		if mailbox, ok := strings.CutPrefix(line, "SELECT "); ok {
+			reads[index] = "EXAMINE " + mailbox
+		}
+	}
+	return reads
+}
+
 // requireEditParts requires the Bridge commands since the last check to be
 // exactly reads, one APPEND to Drafts with only the \Draft flag and then
 // after, all on one connection, and returns the one complete literal.
@@ -580,7 +592,7 @@ func TestEditDraftParts(t *testing.T) {
 		args = editPartsArgs(draft, keep(kept[0]))
 		args["uploadId"] = stageBatch(t, uploads, photos)
 		requireEdit(t, callTool(t, session, editDraftTool, args), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
-		f.requireEditParts(t, f.wholeDraftReads())
+		f.requireEditParts(t, f.stagedDraftReads())
 		requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
 		f.requireNoBridge(t, "a repeated staged edit")
 		if p.connections.Load() != 0 {
@@ -611,10 +623,10 @@ func TestEditDraftParts(t *testing.T) {
 		// allowed in all.
 		files := batch("new.bin", "REPORT.PDF")
 		requireEdit(t, callTool(t, session, editDraftTool, staged(stageBatch(t, uploads, files))), "accepted", bridge.OutcomeApplied, "")
-		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)), files)
+		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.stagedDraftReads(), f.editMoved()...)), files)
 		files = batch(numbered[:8]...)
 		requireEdit(t, callTool(t, session, editDraftTool, staged(stageBatch(t, uploads, files), reportPair, keep(kept[1]))), "accepted", bridge.OutcomeApplied, "")
-		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)),
+		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.stagedDraftReads(), f.editMoved()...)),
 			append([]sentFile{{"report.pdf", "application/pdf", report}, {"attachment-2.bin", "application/octet-stream", notes}}, files...))
 
 		// These are refused before the upload is taken or any command.
@@ -674,7 +686,7 @@ func TestEditDraftParts(t *testing.T) {
 		} {
 			args := staged(stageBatch(t, uploads, batch("1.bin")), choice)
 			requireToolError(t, callTool(t, session, editDraftTool, args), errInvalidArgument)
-			f.requireEditRefused(t, f.wholeDraftReads())
+			f.requireEditRefused(t, f.stagedDraftReads())
 			requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
 		}
 
@@ -691,8 +703,8 @@ func TestEditDraftParts(t *testing.T) {
 		if err := json.Unmarshal([]byte(resultText(t, result)), &refusal); err != nil || !result.IsError || refusal.Error.Code != errBoundsExceeded || refusal.Error.EncodedBytes <= bridge.MaxDraftMIMEBytes {
 			t.Fatalf("result = %s, want bounds_exceeded with the encoded size", resultText(t, result))
 		}
-		f.requireEditRefused(t, f.wholeDraftReads())
+		f.requireEditRefused(t, f.stagedDraftReads())
 		requireEdit(t, callTool(t, session, editDraftTool, staged(stageBatch(t, uploads, large))), "accepted", bridge.OutcomeApplied, "")
-		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)), large)
+		requireFiles(t, requireComposedParts(t, f.requireEditParts(t, f.stagedDraftReads(), f.editMoved()...)), large)
 	})
 }
