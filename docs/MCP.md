@@ -953,12 +953,9 @@ A `message` whose link text and destination differ then holds:
 With `headersOnly` true, the call compares who several messages were sent to,
 or what they reply to, without loading their content. Each `message` is what
 [`get_message`](#get_message) returns with `headersOnly` true, from the same
-one `UID FETCH` of `BODY.PEEK[HEADER]` per message: no `BODYSTRUCTURE` or body
-section is fetched, `text`, `textSource`, `attachments`, `links` and
-`linkStatus` are absent, and Bcc is never shown. A Cc repeated anywhere in a
-header omits that message's `cc` and sets its `truncation.headers`. The row
-statuses, codes, time caps and final checks are those of a full read.
-Omitted or false, the result and its reads are unchanged. For example:
+one `UID FETCH` per message. The row statuses, codes, time caps and final
+checks are those of a full read. Omitted or false, the result and its reads are
+unchanged. For example:
 
 ```json
 {"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "headersOnly": true}
