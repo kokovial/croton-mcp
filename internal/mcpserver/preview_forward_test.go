@@ -26,12 +26,12 @@ import (
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
-// startPreview calls preview_forward in the background.
-func startPreview(t *testing.T, session *mcp.ClientSession, args map[string]any) <-chan *mcp.CallToolResult {
+// startPreview calls the preview tool in the background.
+func startPreview(t *testing.T, session *mcp.ClientSession, tool string, args map[string]any) <-chan *mcp.CallToolResult {
 	t.Helper()
 	done := make(chan *mcp.CallToolResult, 1)
 	go func() {
-		result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: previewForwardTool, Arguments: args})
+		result, _ := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
 		done <- result
 	}()
 	return done
@@ -207,7 +207,7 @@ func TestPreviewForward(t *testing.T) {
 				connections := bridgeConnections(f)
 
 				checks.Store(0)
-				previewed := startPreview(t, waiting, f.arguments(false))
+				previewed := startPreview(t, waiting, previewForwardTool, f.arguments(false))
 				for deadline := time.Now().Add(2 * time.Second); !waitingForLease(); time.Sleep(time.Millisecond) {
 					if time.Now().After(deadline) {
 						t.Fatal("the preview did not wait for a Bridge worker")
@@ -319,7 +319,7 @@ func TestPreviewForward(t *testing.T) {
 			"the forward did not reach SMTP", "the held forward", "the held forward has no result")
 		requireToolError(t, callTool(t, writer, sendForwardTool, malformed), errBusy)
 		armed.Store(true)
-		previewed := startPreview(t, reader, f.arguments(false))
+		previewed := startPreview(t, reader, previewForwardTool, f.arguments(false))
 		select {
 		case <-previewed:
 			t.Fatal("a preview did not wait for the write in progress")
@@ -416,6 +416,6 @@ func TestPreviewForward(t *testing.T) {
 		forward.Submission = newSMTPPeer(t, "", "").config
 		session := connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Forward: forward, Writes: true, ExportDir: t.TempDir()})
 		requireCatalog(t, session, slices.Concat(stdioReads, mailWriteTools)...)
-		requireUnknownWriters(t, session, previewForwardTool)
+		requireUnknownWriters(t, session, previewForwardTool, previewUnsubscribeTool)
 	})
 }

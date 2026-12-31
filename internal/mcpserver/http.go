@@ -63,11 +63,11 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // send_draft and unsubscribe and, with an export directory, save_attachment
 // can be registered over HTTP, and over a Bridge adapter apply_cleanup, which
 // also needs mail.read. The read preview_forward is registered with
-// send_forward and needs mail.read and a scope that grants send_forward. Each
-// of owneroauth.NarrowScopes in a bearer grants only its own tools. With
-// uploads, the owner's upload slot, create_draft also takes an uploadId, and
-// so does edit_draft from a bearer that may call both. A public listener
-// queues reads as bounds sets out.
+// send_forward and needs mail.read and a scope that grants send_forward, as
+// preview_unsubscribe does with unsubscribe. Each of owneroauth.NarrowScopes in
+// a bearer grants only its own tools. With uploads, the owner's upload slot,
+// create_draft also takes an uploadId, and so does edit_draft from a bearer that
+// may call both. A public listener queues reads as bounds sets out.
 func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -439,6 +439,9 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					case name == previewForwardTool:
 						// Only a client that can send a forward may preview one.
 						return read && write(sendForwardTool)
+					case name == previewUnsubscribeTool:
+						// Only a client that can unsubscribe may preview it.
+						return read && write(unsubscribeTool)
 					case name == applyCleanupTool:
 						// Only a client that can preview may apply a plan.
 						return read && write(name)
@@ -516,7 +519,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 				}
 			} else if !allowed(name) {
 				// Any other name here may be the client's own text.
-				if name == previewForwardTool {
+				if name == previewForwardTool || name == previewUnsubscribeTool {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 				}
 				return errorResult(errAccessDenied), nil

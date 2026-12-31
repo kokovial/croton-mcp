@@ -45,7 +45,7 @@ func TestSendScopes(t *testing.T) {
 		for scope, tools := range narrowSendTools {
 			t.Run(scope, func(t *testing.T) {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
-				sends, quota, reads := slices.Contains(tools, sendDraftTool), "", readTools
+				sends, quota, reads := slices.Contains(tools, sendDraftTool), "", append(slices.Clone(readTools), previewUnsubscribeTool)
 				if sends {
 					quota, reads = "checked", append(slices.Clone(readTools), previewForwardTool)
 				}

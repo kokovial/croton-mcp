@@ -231,10 +231,10 @@ func TestToolCatalogIsExactlySevenReadOnlyTools(t *testing.T) {
 }
 
 // TestReadmeToolList requires the README to name every tool the full stdio
-// catalog registers, and preview_forward, exactly once, under the heading of
-// its mail group, and no other tool or retired setting. A word with an
-// underscore counts as a tool name; a plain word counts only when it is a
-// registered tool.
+// catalog registers, preview_forward and preview_unsubscribe, exactly once,
+// under the heading of its mail group, and no other tool or retired setting. A
+// word with an underscore counts as a tool name; a plain word counts only when
+// it is a registered tool.
 func TestReadmeToolList(t *testing.T) {
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: triageSeeds()})
 	// The full catalog includes the opt-in list_sender_addresses.
@@ -265,8 +265,8 @@ func TestReadmeToolList(t *testing.T) {
 			t.Fatalf("full catalog does not register %s", name)
 		}
 	}
-	// Only HTTP registers this read.
-	want[previewForwardTool] = owneroauth.ScopeRead
+	// Only HTTP registers these reads.
+	want[previewForwardTool], want[previewUnsubscribeTool] = owneroauth.ScopeRead, owneroauth.ScopeRead
 
 	raw, err := os.ReadFile("../../README.md")
 	if err != nil {

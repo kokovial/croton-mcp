@@ -482,7 +482,8 @@ Bridge. Both transports list `list_folders`, `search_mail`,
 `search_folders`, `get_message`, `get_messages`, `get_thread`,
 `list_attachments`, `select_digest_candidates`, `preview_cleanup`,
 `check_inbox_arrivals`, `check_sent_message` and `server_status`. An HTTP client that
-may also send forwards lists `preview_forward` too. Local stdio
+may also send forwards lists `preview_forward` too, and one that may also leave
+mailing lists `preview_unsubscribe`. Local stdio
 also lists `prepare_forward` and, unless writes are off, the triage tools
 that `writes.groups` grants in [step 7](#7-mail-writes). Resources and prompts are absent. The first
 `tools/call` that reads mail, even `list_folders`, is the first helper run,
@@ -524,7 +525,11 @@ the read-only `list_sender_addresses` when `writes.exposeDraftSenders` is true, 
 (see [MCP.md](MCP.md#terminal-paired-loopback-http)). One paired with both
 `mail.read` and either `mail.send` or `mail.send.messages` then also lists the
 read-only `preview_forward` (see
-[MCP.md](MCP.md#preview_forward)). Request every group the
+[MCP.md](MCP.md#preview_forward)), and one paired with both `mail.read` and
+either `mail.send` or `mail.send.unsubscribe` the read-only
+`preview_unsubscribe` (see [MCP.md](MCP.md#preview_unsubscribe)), which shows
+where an unsubscribe request would go; a client already paired for both
+permissions needs no new pairing. Request every group the
 client needs when pairing: a tool that later joins an approved group, such as
 `save_attachment` after you name an export directory, needs no new pairing,
 but a group you did not approve does. A client paired before groups for any

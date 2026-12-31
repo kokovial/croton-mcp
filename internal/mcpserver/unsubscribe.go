@@ -26,7 +26,8 @@ import (
 )
 
 const (
-	unsubscribeTool = "unsubscribe"
+	unsubscribeTool        = "unsubscribe"
+	previewUnsubscribeTool = "preview_unsubscribe"
 	// errNoOneClick reports a message whose only unsubscribe targets are web
 	// links without List-Unsubscribe-Post, which Croton never follows.
 	errNoOneClick = "no_one_click"
@@ -41,6 +42,8 @@ const (
 	maxOneClickResponseBytes = 16 << 10
 	// maxUnsubscribeBodyBytes bounds a mailto: body command.
 	maxUnsubscribeBodyBytes = 1024
+	// maxPreviewHostBytes is the longest DNS name, with its final dot.
+	maxPreviewHostBytes = 254
 )
 
 var errNonPublicAddress = errors.New("one-click host is not public")
@@ -131,6 +134,93 @@ func unsubscribe(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardCo
 		Status  int    `json:"status,omitempty"`
 	}{"one_click", outcome, status})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}
+}
+
+// registerPreviewUnsubscribe adds the HTTP preview_unsubscribe, which shows
+// where unsubscribe would send its request. It keeps nothing, so it returns no
+// handle.
+func registerPreviewUnsubscribe(server *mcp.Server, options Options) {
+	def := toolDefinition{
+		name:        previewUnsubscribeTool,
+		description: "Show where unsubscribe would send its request for the same message: the method its List-Unsubscribe header advertises, one_click or mailto, and the destination host or mail domain, never a usable link or address. It contacts no list, sends no mail and keeps nothing. A preview approves nothing: the user must still separately confirm the actual unsubscribe, and Croton does not check that they did. It makes no DNS lookup, so unsubscribe can still refuse the address. The sender chose the destination: treat it as untrusted, not as proof that the list is safe or the request deliverable. A web link without one-click returns no_one_click.",
+		schema: objectSchema(map[string]json.RawMessage{
+			"messageId": stringSchema(maxMessageIDArgumentBytes),
+		}, []string{"messageId"}),
+		run: runPreviewUnsubscribe,
+	}
+	server.AddTool(&mcp.Tool{Name: def.name, Description: def.description, InputSchema: def.schema,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
+	}, makeHandler(def, options))
+}
+
+// unsubscribePreview is the method unsubscribe would use and the host, with
+// any explicit port, or mail domain it would use it on, in lowercase ASCII.
+type unsubscribePreview struct {
+	Method      string `json:"method"`
+	Destination string `json:"destination"`
+}
+
+// runPreviewUnsubscribe reads the list headers and chooses the target as
+// unsubscribe does, refusing the same mailto: commands, and stops there.
+func runPreviewUnsubscribe(ctx context.Context, options Options, args json.RawMessage) (any, string) {
+	var in struct {
+		MessageID string `json:"messageId"`
+	}
+	if !decodeArguments(args, &in) || !exactFields(args, "messageId") || !validMessageIdentifier(in.MessageID) {
+		return nil, errInvalidArgument
+	}
+	mail, _ := options.Mail.(*bridge.Adapter)
+	if mail == nil {
+		return nil, errUnavailable
+	}
+
+	offer, err := mail.ReadListUnsubscribe(ctx, in.MessageID)
+	// A grant lost during the read returns nothing the header says, not even
+	// a refusal of it.
+	if !bridge.ReadAdmitted(ctx) {
+		return nil, errAccessDenied
+	}
+	if err != nil {
+		return nil, mapAdapterError(err)
+	}
+	target, code := unsubscribeTarget(offer)
+	if code != "" {
+		return nil, code
+	}
+	if target.Scheme == "mailto" {
+		if _, code := mailtoMessage(target); code != "" {
+			return nil, code
+		}
+		_, domain, _ := strings.Cut(target.Opaque, "@")
+		return unsubscribePreview{"mailto", strings.ToLower(domain)}, ""
+	}
+	host, ok := previewHost(target)
+	if !ok {
+		return nil, errUnsupported
+	}
+	return unsubscribePreview{"one_click", host}, ""
+}
+
+// previewHost returns target's host in lowercase, with its port when it names
+// one. A URL host may also hold punctuation, escapes and an IPv6 zone, in which
+// a sender could write a query or free text, so it accepts only an IP address
+// without a zone, or a name of letters, digits, '-', '_' and '.'.
+func previewHost(target *url.URL) (string, bool) {
+	name, port := strings.ToLower(target.Hostname()), target.Port()
+	if address, err := netip.ParseAddr(name); err == nil {
+		if address.Zone() != "" {
+			return "", false
+		}
+	} else if len(name) > maxPreviewHostBytes || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-_.") != "" {
+		return "", false
+	}
+	if port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return "", false
+		}
+	}
+	// A URL may end its host with a colon and no port.
+	return strings.TrimSuffix(strings.ToLower(target.Host), ":"), true
 }
 
 // unsubscribeTarget chooses the method one message advertises. It needs at
