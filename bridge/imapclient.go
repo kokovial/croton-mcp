@@ -834,10 +834,16 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	if query.Text != "" {
 		criteria.Body = append(criteria.Body, query.Text)
 	}
-	if len(query.SenderAny) > 0 {
+	for _, alternatives := range []struct {
+		key   string
+		terms []string
+	}{{"FROM", query.SenderAny}, {"SUBJECT", query.SubjectAny}} {
+		if len(alternatives.terms) == 0 {
+			continue
+		}
 		var leaves []imap.SearchCriteria
-		for _, sender := range query.SenderAny {
-			leaves = append(leaves, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "FROM", Value: sender}}})
+		for _, term := range alternatives.terms {
+			leaves = append(leaves, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: alternatives.key, Value: term}}})
 		}
 		criteria.And(anyOf(leaves))
 	}

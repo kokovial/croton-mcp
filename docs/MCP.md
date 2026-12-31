@@ -537,7 +537,7 @@ client that may also send forwards has one more read,
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false) |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `findText` (1–1024 bytes, not blank) |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
@@ -698,13 +698,34 @@ word, so an empty result does not prove a word is absent. To check, search by
 
 `senderAny` keeps messages whose `From` header contains any of its 2 to 4
 terms, each matched like `sender`, as one nested `OR` of `FROM` keys;
+`subjectAny` keeps messages whose `Subject` header contains any of its 2 to 4
+phrases, each matched like `subject`, as one nested `OR` of `SUBJECT` keys;
 `excludeSubject` drops messages whose `Subject` header contains it, through
-`NOT SUBJECT`. Both combine by AND with each other, the UID window and every
+`NOT SUBJECT`. All three combine by AND with each other, the UID window and every
 other filter, so each window is still one `UID SEARCH`, and a message
 matching several terms is one result. Terms are data, not IMAP syntax or
-address equality. `senderAny` with `sender`, even an empty one, fewer than 2 or more than 4
-terms, an empty or longer term, `null`, a nested array, or an empty or longer
-`excludeSubject` fails with `invalid_argument` before any Bridge command.
+address equality. `senderAny` with `sender`, or `subjectAny` with `subject`,
+even an empty one, fewer than 2 or more than 4 terms, an empty or longer
+term, a `subjectAny` phrase of only whitespace, `null`, a nested array, or an
+empty or longer `excludeSubject` fails with `invalid_argument` before any
+Bridge command. So does `subjectAny` spelled in another case, or beside any
+argument that is.
+
+For example, these `search_mail` arguments find January's invoices or
+receipts from either shop that carry a PDF. Read the bodies of the results
+with [`get_messages`](#get_messages):
+
+```json
+{
+  "mailbox": "INBOX",
+  "senderAny": ["orders@shopa.test", "orders@shopb.test"],
+  "subjectAny": ["invoice", "receipt"],
+  "excludeSubject": "newsletter",
+  "since": "2026-01-01T00:00:00Z",
+  "before": "2026-02-01T00:00:00Z",
+  "attachmentName": ".pdf"
+}
+```
 
 `starred: true` keeps only messages with `\Flagged` set, through `FLAGGED`,
 and `starred: false` only those without it, through `UNFLAGGED`; omitted, a
@@ -730,7 +751,7 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
-same order), `subject`, `excludeSubject`, `text`, `to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
 page; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
@@ -903,7 +924,8 @@ It searches the mailboxes one after another, never concurrently, each as one
 `search_mail` page: `EXAMINE`, bounded `UID SEARCH` windows and the metadata
 and structure `UID FETCH`es. As in [`search_mail`](#search_mail), an empty
 `text` result does not prove a word is absent. A mailbox searched without a
-cursor or `text`, and with a nonempty `subject`, `sender` or `senderAny`, has
+cursor or `text`, and with a nonempty `subject`, `sender`, `senderAny` or
+`subjectAny`, has
 the SEARCH response cap and window widths `search_mail` has without `text`;
 any other has those `search_mail` has with
 `text`. It never reads a body or sets `\Seen`, never examines a mailbox it was not given, and holds at

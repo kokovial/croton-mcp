@@ -295,6 +295,120 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
+	// Either phrase, a date range and a file name return only the messages that
+	// meet all three, in the requested folder order. The first page covers each
+	// sparse folder in one wide window; a continuation, and text, stay narrow.
+	t.Run("SubjectAny", func(t *testing.T) {
+		t.Parallel()
+
+		arrived := time.Date(2026, time.January, 10, 12, 0, 0, 0, time.UTC)
+		mailbox := func(name string, uidValidity, middle uint32) testkit.MailboxSeed {
+			return testkit.MailboxSeed{Name: name, UIDValidity: uidValidity, Messages: []testkit.MessageSeed{
+				{UID: 1, InternalDate: arrived, Body: selectedBody("Receipt", "Synthetic", "order.pdf")},
+				{UID: middle, InternalDate: arrived, Body: selectedBody("Invoice", "Synthetic", "order.pdf")},
+				{UID: 7000, InternalDate: arrived, Body: selectedBody("Receipt", "Synthetic", "photo.png")},
+				{UID: 7100, InternalDate: arrived, Body: selectedBody("Invoice", "Synthetic")},
+				{UID: 7200, InternalDate: arrived, Body: selectedBody("Notice", "Synthetic", "order.pdf")},
+				{UID: 7300, InternalDate: arrived.AddDate(0, -1, 0), Body: selectedBody("Invoice", "Synthetic", "order.pdf")},
+				{UID: 7400, InternalDate: arrived.AddDate(0, 1, 0), Body: selectedBody("Receipt", "Synthetic", "order.pdf")},
+				{UID: 7550, InternalDate: arrived, Body: selectedBody("Invoice and receipt", "Synthetic", "order.pdf")},
+			}}
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("Archive", 8903, 5200), mailbox("INBOX", 8904, 6000)}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		// search requires each row searched, in the order of its two mailboxes.
+		search := func(changes map[string]any) (wireFolderSearch, map[string][]string) {
+			arguments := map[string]any{"mailboxes": []string{"INBOX", "Archive"}, "subjectAny": []string{"invoice", "receipt"}, "since": "2026-01-01T00:00:00Z", "before": "2026-02-01T00:00:00Z", "attachmentName": "ORDER"}
+			maps.Copy(arguments, changes)
+			before := len(f.server.Commands())
+			result := searchFolders(t, session, arguments)
+			requireAlternativeSearches(t, requireWire(t, f.server, before, false), 0, 2, false)
+			if folderStatuses(result) != "searched searched" || result.Incomplete {
+				t.Fatalf("%v = %+v", changes, result)
+			}
+			return result, searchRanges(f.server, before)
+		}
+
+		whole, ranges := search(nil)
+		if got := fmt.Sprint(folderUIDs(whole.Folders[0]), folderUIDs(whole.Folders[1])); got != "[7550 6000 1] [7550 5200 1]" || whole.Folders[0].Truncated || whole.Folders[1].Truncated {
+			t.Fatalf("whole = %+v", whole)
+		}
+		if got := fmt.Sprint(ranges); got != "map[Archive:[1:7550] INBOX:[1:7550]]" {
+			t.Fatalf("searched %s, want one wide window per folder", got)
+		}
+
+		first, ranges := search(map[string]any{"limitPerFolder": 1})
+		if got := fmt.Sprint(folderUIDs(first.Folders[0]), folderUIDs(first.Folders[1]), ranges); got != "[7550] [7550] map[Archive:[1:7550] INBOX:[1:7550]]" {
+			t.Fatalf("first page = %s", got)
+		}
+		next, ranges := search(map[string]any{"limitPerFolder": 1, "cursors": []map[string]string{folderCursor("INBOX", first.Folders[0].NextCursor), folderCursor("Archive", first.Folders[1].NextCursor)}})
+		if got := fmt.Sprint(folderUIDs(next.Folders[0]), folderUIDs(next.Folders[1]), ranges["INBOX"][:1], ranges["Archive"][:1]); got != "[6000] [5200] [6938:7549] [6938:7549]" {
+			t.Fatalf("continuation = %s, searched %v", got, ranges)
+		}
+
+		text, ranges := search(map[string]any{"text": "synthetic"})
+		if got := fmt.Sprint(folderUIDs(text.Folders[0]), folderUIDs(text.Folders[1])); got != "[7550 6000] [7550 5200]" || !text.Folders[0].Truncated || !text.Folders[1].Truncated {
+			t.Fatalf("text = %+v", text)
+		}
+		for _, mailbox := range []string{"INBOX", "Archive"} {
+			if windows := ranges[mailbox]; len(windows) != 8 || windows[0] != "6939:7550" || windows[7] != "2655:3266" {
+				t.Fatalf("text searched %s %v, want eight 612-UID windows", mailbox, windows)
+			}
+		}
+	})
+
+	// Both tools publish one subjectAny schema, take four 255-byte phrases and
+	// refuse any other shape before Bridge.
+	t.Run("SubjectInput", func(t *testing.T) {
+		t.Parallel()
+
+		phrase := func(last string) string { return strings.Repeat("p", 255-len(last)) + last }
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 8905, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: selectedBody(phrase("d"), "Synthetic")}, {UID: 2, Body: selectedBody("Notice", "Synthetic")},
+		}}}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		listed, err := session.ListTools(t.Context(), &mcp.ListToolsParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		longest, err := json.Marshal([]string{phrase("a"), phrase("b"), phrase("c"), phrase("d")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for tool, selection := range map[string]string{"search_mail": `"mailbox":"INBOX"`, searchFoldersTool: `"mailboxes":["INBOX"]`} {
+			index := slices.IndexFunc(listed.Tools, func(listed *mcp.Tool) bool { return listed.Name == tool })
+			properties := listed.Tools[index].InputSchema.(map[string]any)["properties"].(map[string]any)
+			schema, err := json.Marshal(properties["subjectAny"])
+			if want := `{"items":{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255},"maxItems":4,"minItems":2,"type":"array"}`; err != nil || string(schema) != want {
+				t.Fatalf("%s subjectAny schema = %s (%v), want %s", tool, schema, err, want)
+			}
+
+			accepted := callTool(t, session, tool, json.RawMessage(`{`+selection+`,"subjectAny":`+string(longest)+`}`))
+			if text := resultText(t, accepted); accepted.IsError || !strings.Contains(text, `"uid":1,`) || strings.Contains(text, `"uid":2,`) {
+				t.Fatalf("%s with four 255-byte phrases = %s", tool, text)
+			}
+
+			before := len(f.server.Commands())
+			for _, filters := range []string{
+				`"subjectAny":null`, `"subjectAny":[]`, `"subjectAny":["invoice"]`, `"subjectAny":["a","b","c","d","e"]`,
+				`"subjectAny":["invoice",""]`, `"subjectAny":["invoice"," \t"]`, `"subjectAny":["invoice",null]`, `"subjectAny":["invoice",1]`,
+				`"subjectAny":"invoice"`, `"subjectAny":["invoice",["receipt"]]`,
+				`"subjectAny":["invoice","` + strings.Repeat("x", 256) + `"]`, `"subjectAny":["invoice","` + strings.Repeat("é", 128) + `"]`,
+				`"SubjectAny":["invoice","receipt"]`, `"subjectany":["invoice","receipt"]`,
+				`"subject":"invoice","subjectAny":["invoice","receipt"]`, `"subject":"","subjectAny":["invoice","receipt"]`,
+			} {
+				result := callTool(t, session, tool, json.RawMessage(`{`+selection+`,`+filters+`}`))
+				if text := resultText(t, result); !result.IsError || !strings.Contains(text, errInvalidArgument) {
+					t.Fatalf("%s with %.80s = %s, want %s", tool, filters, text, errInvalidArgument)
+				}
+			}
+			if commands := f.server.Commands()[before:]; len(commands) != 0 {
+				t.Fatalf("%s sent %+v for refused phrases", tool, commands)
+			}
+		}
+	})
+
 	// text, even beside a subject, and a filter that names no sender or subject
 	// keep a first page to eight narrow windows, which stop short of UID 1.
 	t.Run("Narrow", func(t *testing.T) {

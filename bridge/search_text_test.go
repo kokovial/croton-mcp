@@ -82,6 +82,12 @@ func TestSearchTextAndRecipients(t *testing.T) {
 			[]string{`OR (FROM "alice") (OR (FROM "croton.test") (FROM "erin"))`, "UNSEEN"},
 			[]uint32{106, 105, 104, 103, 101},
 		},
+		{
+			"overlapping subject alternatives beside sender alternatives",
+			bridge.SearchQuery{SenderAny: []string{"erin", "alice@"}, SubjectAny: []string{"thetic 101", "synthetic 10", "absent"}, ExcludeSubject: "synthetic 104", Unread: true},
+			[]string{`OR (FROM "erin") (FROM "alice@")`, `OR (SUBJECT "thetic 101") (OR (SUBJECT "synthetic 10") (SUBJECT "absent"))`, `NOT (SUBJECT "synthetic 104")`, "UNSEEN"},
+			[]uint32{106, 105, 103, 101},
+		},
 	} {
 		before := len(server.Commands())
 		tc.query.Mailbox = "INBOX"
