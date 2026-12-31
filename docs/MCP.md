@@ -539,7 +539,7 @@ client that may also send forwards has one more read,
 | `list_folders` | `countsFor` |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny` (2–4 terms of 1–255 bytes), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false) |
-| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `findText` (1–1024 bytes, not blank) |
+| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms), not both |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
@@ -818,7 +818,8 @@ missing, null or empty list, more than 10 IDs, a duplicate, a blank or
 overlong ID, or any other argument, including `messageIds` spelled in another
 case, fails with `invalid_argument` before any IMAP command. So does a
 `findText` that is null, not a string, empty, only whitespace or over 1024
-UTF-8 bytes.
+UTF-8 bytes, a `findTexts` that is not a list of 1 to 5 terms each valid as
+`findText`, or both options together.
 
 It reads the messages one after another, never concurrently, each exactly as
 [`get_message`](#get_message) does: `EXAMINE`, the UID check,
@@ -882,6 +883,31 @@ matches. `textMatch` is:
 sections, headers, or attachment names or contents. In `html` text a space
 separates text nodes, so a word styled in part, as in `<b>in</b>voice`, is
 split there and not found whole.
+
+`findTexts` checks 1 to 5 terms against each message in the same single read
+as one `findText`, so checking more terms sends no more IMAP commands. Each
+`ok` row then has `textMatches` in place of `message` and `textMatch`: one
+`found`, `not_found` or `unknown` per term, in the order given with repeats
+kept. Each term is compared and answered on its own by the `findText` rules
+above, so in a message that was cut one term can be `found` and another
+`unknown`. An `error` or `skipped` row has no `textMatches`. The result never
+echoes a term. For example:
+
+```json
+{"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "findTexts": ["invoice", "payment due", "paid"]}
+```
+
+```json
+{
+  "results": [
+    {"id": "MESSAGE-ID-1", "status": "ok", "textMatches": ["found", "not_found", "found"]},
+    {"id": "MESSAGE-ID-2", "status": "error", "code": "stale_id"}
+  ],
+  "truncated": false
+}
+```
+
+A term matches inside a longer word, so `paid` is also `found` in `unpaid`.
 
 ### `search_folders`
 
