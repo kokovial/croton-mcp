@@ -1164,8 +1164,9 @@ try to convert for the user to review, where that tool is offered. That call
 still checks the headers, encoding and size, so it can be refused. The code
 comes from `BODYSTRUCTURE`, before any header or body section is read, and
 reveals only the message's format. Omission consent, `text_only` or
-`omitUnselected`, never turns on the conversion, so it does not change
-`html_only`, and no tool that sends or previews a forward converts HTML.
+`omitUnselected`, never enables conversion: setting it on a call that returned
+`html_only` returns `html_only` again. No tool that sends or previews a
+forward converts HTML.
 
 A call that `convertHtml: true` would not get past the same `BODYSTRUCTURE`
 checks returns `unsupported` instead. That covers missing omission consent, a
