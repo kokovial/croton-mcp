@@ -503,7 +503,10 @@ func TestCreateForwardDraft(t *testing.T) {
 	t.Run("ConvertForms", func(t *testing.T) {
 		const mixedHeader, htmlHeader = "Content-Type: multipart/mixed; boundary=mixed\r\n", "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
 		f := draftFixture(t)
-		session := organizeStdio(t, f.store.adapter, nil)
+		peer := newSMTPPeer(t, "", "")
+		forward := NewForwardPreviews(f.store.adapter)
+		forward.Submission = peer.config
+		session := connectTestClient(t, Options{Mail: f.store.adapter, Forward: forward, Writes: true})
 		header := slices.Clip(slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])"}))
 		save := func(extra map[string]any) *mcp.CallToolResult {
 			args := map[string]any{"messageId": f.id, "convertHtml": true}
@@ -568,8 +571,9 @@ func TestCreateForwardDraft(t *testing.T) {
 		// Without convertHtml, it is html_only once only the conversion is missing.
 		requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": f.id}), errUnsupported)
 		f.requireNoAppend(t, structureRead)
-		requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": f.id, "omitUnselected": true}), errHTMLOnly)
+		requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": f.id, "to": forwardTo, "omitUnselected": true}), errHTMLOnly)
 		f.requireNoAppend(t, structureRead)
+		requireNoSMTP(t, peer, "an addressed HTML-only draft")
 		reads := append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", sectionPeek("1", len(body)))
 		requireForwardOutcome(t, save(map[string]any{"omitUnselected": true}), "accepted", 1, 0)
 		literal, _ = f.requirePartsAppend(t, reads)

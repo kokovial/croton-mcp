@@ -769,15 +769,18 @@ func TestForwardPreview(t *testing.T) {
 		const signature = `("application" "pgp-signature" NIL NIL NIL "7bit" 2 NIL ("attachment" NIL) NIL NIL)`
 		html := textStructure("html", "7bit", "NIL", 2)
 		// Consent to omissions does not supply the conversion this needs.
-		f.set(html, "1", "ok")
-		requireToolError(t, callTool(t, f.client, forwardTool, f.arguments(true)), errHTMLOnly)
-		f.requireTranscript(t)
+		for _, consent := range []bool{true, false} {
+			f.set(html, "1", "ok")
+			requireToolError(t, callTool(t, f.client, forwardTool, f.arguments(consent)), errHTMLOnly)
+			f.requireTranscript(t)
+		}
 		for _, tc := range []struct {
 			name, structure string
 			fields          map[string]string
 			otherSections   []string
 		}{
 			{"HTML-only alternative", multiStructure("alternative", html), nil, nil},
+			{"two HTML bodies", multiStructure("mixed", html, html), nil, []string{"2"}},
 			{"missing related type in BODYSTRUCTURE", multiStructure("alternative", plain, fmt.Sprintf(`(%s "related" ("boundary" "r") NIL NIL NIL)`, html)),
 				map[string]string{"HEADER": "Content-Type: multipart/alternative; boundary=a\r\n", "1.MIME": plainMIME,
 					"2.MIME": "Content-Type: multipart/related; boundary=r; type=\"text/html\"\r\n", "2.1.MIME": "Content-Type: text/html\r\n"}, nil},

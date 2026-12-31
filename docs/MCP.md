@@ -1163,14 +1163,17 @@ that [`create_forward_draft`](#html-only-mail) with `convertHtml: true` can
 try to convert for the user to review, where that tool is offered. That call
 still checks the headers, encoding and size, so it can be refused. The code
 comes from `BODYSTRUCTURE`, before any header or body section is read, and
-reveals only the message's format. Neither `text_only` nor `omitUnselected`
-changes it, and no tool that sends or previews a forward converts HTML.
+reveals only the message's format. Omission consent, `text_only` or
+`omitUnselected`, never turns on the conversion, so it does not change
+`html_only`, and no tool that sends or previews a forward converts HTML.
 
 A call that `convertHtml: true` would not get past the same `BODYSTRUCTURE`
 checks returns `unsupported` instead. That covers missing omission consent, a
 selected part that is not valid, and HTML in any other form, such as a
 `multipart/alternative` with only HTML, a second inline body or HTML beside an
-attached message.
+attached message. Without `convertHtml: true`, giving the missing consent for
+an HTML message with a PDF therefore changes `unsupported` to `html_only`, not
+to a forward or a draft.
 
 ### `send_forward` (opt-in, local stdio)
 
