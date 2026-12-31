@@ -225,10 +225,11 @@ func ReadAdmitted(ctx context.Context) bool {
 type selectionKey struct{}
 
 // selection is the login generation the first session of a selection read
-// held.
+// held, on adapter.
 type selection struct {
 	held    bool
 	account uint64
+	adapter *Adapter
 }
 
 // WithSelection marks the reads of one call that reads a selection of
@@ -242,6 +243,20 @@ type selection struct {
 // as CodeMailboxNotFound.
 func WithSelection(ctx context.Context) context.Context {
 	return context.WithValue(ctx, selectionKey{}, &selection{})
+}
+
+// SelectionCurrent reports whether the login the reads under WithSelection
+// ran under is still the adapter's current one, without a lease, so a call
+// can notice another worker logging in as another login after its last read.
+// It is true before any read holds a session.
+func SelectionCurrent(ctx context.Context) bool {
+	login, _ := ctx.Value(selectionKey{}).(*selection)
+	if login == nil || !login.held {
+		return true
+	}
+	login.adapter.mu.Lock()
+	defer login.adapter.mu.Unlock()
+	return login.account == login.adapter.account
 }
 
 type readCapKey struct{}
@@ -304,7 +319,7 @@ func (adapter *Adapter) executeRead(ctx context.Context, name string, replay boo
 			return errorCode(CodeLoginChanged)
 		} else {
 			if login != nil {
-				login.held, login.account = true, worker.account
+				login.held, login.account, login.adapter = true, worker.account, adapter
 			}
 			err = operation(operationContext, worker)
 		}

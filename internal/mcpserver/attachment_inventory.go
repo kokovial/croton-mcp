@@ -85,6 +85,11 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil, errCanceled
 	}
+	// Another connection can have logged in as another login since the last
+	// lease, which makes every ID listed here stale.
+	if !bridge.SelectionCurrent(ctx) {
+		return nil, errStaleID
+	}
 	return result, ""
 }
 

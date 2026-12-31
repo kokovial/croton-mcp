@@ -347,6 +347,37 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
+	// Another Bridge connection that logs in as another login during the last
+	// message's read, with no later session to refuse, fails the call without
+	// its rows.
+	t.Run("OtherLogin", func(t *testing.T) {
+		t.Parallel()
+
+		var fetches atomic.Int32
+		var f *threadSentFixture
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		options.BeforeUIDFetch = func() {
+			if fetches.Add(-1) == 0 {
+				if err := f.login("other@croton.test"); err != nil {
+					panic(err)
+				}
+				if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+					panic(err)
+				}
+			}
+		}
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		ids := selectedIDs(t, session)
+
+		before := len(f.server.Commands())
+		fetches.Store(2)
+		requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"]}}), errStaleID)
+		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Work]" {
+			t.Fatalf("examined %s, want both messages", got)
+		}
+	})
+
 	// A grant revoked during the first message's read fails the call before
 	// the second is examined, and one revoked during the last read, with no
 	// later lease to recheck it, fails the call without its rows.

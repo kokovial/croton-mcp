@@ -3125,9 +3125,10 @@ The caller's cancellation (`canceled`), a grant revoked over HTTP
 (`access_denied`), a Bridge session that reopened as another login than the
 first read's (`stale_id`), a message structure that cannot be parsed
 (`internal`), and any other Bridge failure, such as a transport failure
-(`unavailable`), fail the whole call with no partial results. The grant is
-checked again before the results are returned, so one revoked during the last
-read also returns `access_denied`.
+(`unavailable`), fail the whole call with no partial results. The grant and the
+login are checked again before the results are returned, so a grant revoked
+during the last read also returns `access_denied`, and another Bridge
+connection logging in as another login by then also returns `stale_id`.
 
 `truncated` is always present, and is set when a row was skipped or a listing
 is truncated; an error row alone does not set it. When the result exceeds
