@@ -102,15 +102,17 @@ func supportedFrame(segment []byte) bool {
 }
 
 // scanSize returns how many bytes of entropy-coded data, restart markers
-// included, come before the next other marker or the end of data.
+// included, come before the next other marker or the end of data, or zero when
+// they hold nothing but restart markers.
 func scanSize(data []byte) int {
-	size := 0
+	size, coded := 0, false
 	for {
 		next := bytes.IndexByte(data[size:], 0xFF)
 		if next < 0 {
 			return len(data)
 		}
 		size += next
+		coded = coded || next > 0
 		// Fill bytes may come before a restart marker, but not a stuffed zero.
 		code := size + 1
 		for code < len(data) && data[code] == 0xFF {
@@ -121,9 +123,12 @@ func scanSize(data []byte) int {
 		}
 		stuffed := data[code] == 0 && code == size+1
 		if !stuffed && (data[code] < 0xD0 || data[code] > 0xD7) {
+			if !coded {
+				return 0
+			}
 			return size
 		}
-		size = code + 1
+		size, coded = code+1, coded || stuffed
 	}
 }
 
@@ -154,6 +159,8 @@ func recognizedHEIC(content []byte) bool {
 			return once(&items, body)
 		case "iref":
 			return once(&references, body)
+		case "iprp":
+			return eachBox(body, wholeProperties)
 		}
 		return true
 	}) || len(primary) < 4 || primary[0] > 1 {
@@ -205,6 +212,12 @@ func eachBox(data []byte, visit func(kind, body []byte) bool) bool {
 		data = data[size:]
 	}
 	return true
+}
+
+// wholeProperties reports whether a box of an iprp body, when it is the ipco
+// that holds the item properties, is itself filled exactly by whole boxes.
+func wholeProperties(kind, body []byte) bool {
+	return string(kind) != "ipco" || eachBox(body, func(_, _ []byte) bool { return true })
 }
 
 // once sets slot to body, and reports false when an earlier box already did.

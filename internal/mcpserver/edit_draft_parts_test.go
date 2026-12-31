@@ -410,10 +410,27 @@ func TestEditDraftParts(t *testing.T) {
 			parts = append(parts, filePart(file.filename, file.contentType, file.content))
 			pairs = append(pairs, typed(keep(kept[index]), file.filename, file.contentType))
 		}
-		slices.Reverse(want)
-		slices.Reverse(pairs)
 		serve(parts...)
 		f.takeLog()
+
+		// The stored PDF, JPEG and HEIC are refused, after the whole read, under
+		// another spelling or as application/octet-stream, which is what a
+		// filename alone approves.
+		for index, spelling := range map[int]string{0: "report.v2.pdf", 1: "photo.v2.jpg", 5: "IMG.1.heic"} {
+			for _, choice := range []map[string]any{
+				typed(keep(kept[index]), spelling, want[index].contentType),
+				{"keep": kept[index], "filename": want[index].filename},
+			} {
+				requireToolError(t, callTool(t, local, editDraftTool, args(choice)), errInvalidArgument)
+				f.requireEditRefused(t, f.wholeDraftReads())
+			}
+			// Spelled out beside such a name, that type is refused at once.
+			requireToolError(t, callTool(t, local, editDraftTool, args(typed(keep(kept[index]), want[index].filename, octet))), errInvalidArgument)
+			f.requireEditRefused(t, nil)
+		}
+
+		slices.Reverse(want)
+		slices.Reverse(pairs)
 		requireEdit(t, callTool(t, local, editDraftTool, args(pairs...)), "accepted", bridge.OutcomeApplied, "")
 		literal = f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
 		requireFiles(t, requireComposedParts(t, requireCc(t, requireAlias(t, literal), to, cc), to...), want)

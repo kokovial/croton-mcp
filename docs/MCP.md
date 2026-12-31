@@ -2311,9 +2311,9 @@ last suffix, in any ASCII case, and its content together:
 | Suffix | `contentType` | The content must |
 | --- | --- | --- |
 | `.png` | `image/png` | give at most 8192 pixels per side and at most 8,388,608 pixels in all in its header, checked before any pixel is decoded, then decode completely, through its final `IEND` chunk, with no bytes after it |
-| `.jpg` or `.jpeg` | `image/jpeg` | run marker by marker from its start through one baseline, extended or progressive 8-bit frame with positive dimensions and at least one scan to the end-of-image marker; anything may follow, such as the second JPEG some phones append |
+| `.jpg` or `.jpeg` | `image/jpeg` | run marker by marker from its start through one baseline, extended or progressive 8-bit frame with positive dimensions and at least one scan, each holding more than restart markers, to the end-of-image marker; anything may follow, such as the second JPEG some phones append |
 | `.pdf` | `application/pdf` | start with a `%PDF-` version header and end in `%%EOF`, with only white space after it |
-| `.heic` | `image/heic` | consist of whole boxes with explicit sizes up to its last byte, name the `heic` brand, list at most 2048 items, and have one primary item that is an `hvc1` image or a grid whose tiles, at least one, are all `hvc1` images |
+| `.heic` | `image/heic` | consist of whole boxes with explicit sizes up to its last byte, with whole boxes filling its item properties too, name the `heic` brand, list at most 2048 items, and have one primary item that is an `hvc1` image or a grid whose tiles, at least one, are all `hvc1` images |
 
 Any other file, including a damaged or truncated one, a larger PNG, another file
 type or one under another suffix, is not refused or dropped for it: it is saved as

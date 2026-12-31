@@ -914,7 +914,8 @@ func heicFile(size int, primary uint16, items []heicItem, references ...[]byte) 
 	return slices.Concat(isoBox("ftyp", []byte("heic\x00\x00\x00\x00mif1heic")),
 		isoBox("meta", make([]byte, 4), isoBox("hdlr", make([]byte, 8), []byte("pict"), make([]byte, 13)),
 			isoBox("pitm", make([]byte, 4), binary.BigEndian.AppendUint16(nil, primary)),
-			isoBox("iinf", entries), isoBox("iref", make([]byte, 4), slices.Concat(references...))),
+			isoBox("iinf", entries), isoBox("iprp", isoBox("ipco", isoBox("ispe", make([]byte, 12))), isoBox("ipma", make([]byte, 8))),
+			isoBox("iref", make([]byte, 4), slices.Concat(references...))),
 		isoBox("mdat", exportPayload(size)))
 }
 
@@ -1043,8 +1044,9 @@ func TestUploadTypes(t *testing.T) {
 	})
 
 	// A file whose name and content disagree, or whose content is not wholly a
-	// layout Croton recognizes, is a generic one.
+	// layout Croton recognizes, is saved unchanged as a generic one.
 	t.Run("Fallback", func(t *testing.T) {
+		const octets = "application/octet-stream"
 		// edit replaces the one old in content.
 		edit := func(content []byte, old, new string) []byte {
 			t.Helper()
@@ -1059,67 +1061,78 @@ func TestUploadTypes(t *testing.T) {
 		pair := append(three[:2:2], heicItem{3, "grid"})
 		frame, mdat := "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x02\x01", "\x00\x00\x01\xFCmdat"
 		pitm := string(isoBox("pitm", []byte{0, 0, 0, 0, 0, 1}))
-		for _, file := range []struct {
-			name    string
-			content []byte
-		}{
+		// rescan is a JPEG whose one scan is data.
+		rescan := func(data ...byte) []byte {
+			return slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), data, []byte{0xFF, 0xD9})
+		}
+		files := []sentFile{
 			// Mismatched suffixes.
-			{"jpeg.png", photo}, {"jpeg.heic", photo}, {"jpeg.jpg.bin", photo}, {"jpeg", photo},
-			{"heic.jpg", direct}, {"heic.heif", direct}, {"pdf.jpeg", report}, {"pdf.txt", report}, {"png.jpg", pngBytes(t, 3, 2)}, {"text.pdf", []byte("synthetic notes\n")},
-			// JPEG: no EOI, scan, frame or SOI at byte zero, an unsupported or
-			// empty frame, segments that are too long or too short, and a fill
-			// byte before a stuffed one, which is no marker.
-			{"eoi.jpg", photo[:len(photo)-2]}, {"cut.jpg", photo[:len(photo)-1]}, {"soi.jpg", photo[:2]}, {"late.jpg", append([]byte{0}, photo...)},
-			{"unscanned.jpg", slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), []byte{0xFF, 0xD9})},
-			{"frameless.jpg", slices.Concat(photo[:2], jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), []byte{0x5A, 0xFF, 0xD9})},
-			{"empty-scan.jpg", slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), []byte{0xFF, 0xD9})},
-			{"lossless.jpg", scannedJPEG(0xC3, nil)}, {"arithmetic.jpg", scannedJPEG(0xC9, nil)},
-			{"flat.jpg", edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x00\x00\x02\x01")},
-			{"thin.jpg", edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x00\x01")},
-			{"deep.jpg", edit(scan, frame, "\xFF\xC2\x00\x0B\x0C\x00\x03\x00\x02\x01")},
-			{"components.jpg", edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x02\x02")},
-			{"long.jpg", edit(scan, frame, "\xFF\xC2\xFF\xFF\x08\x00\x03\x00\x02\x01")},
-			{"short.jpg", edit(scan, frame, "\xFF\xC2\x00\x01\x08\x00\x03\x00\x02\x01")},
-			{"filled-stuffing.jpg", scannedJPEG(0xC2, []byte{0xFF, 0xFF, 0x00, 0x5A})},
-			{"two-frames.jpg", edit(scan, frame, string(jpegSegment(0xC2, 8, 0, 3, 0, 2, 1, 1, 0x11, 0))+frame)},
+			{"jpeg.png", octets, photo}, {"jpeg.heic", octets, photo}, {"jpeg.jpg.bin", octets, photo}, {"jpeg", octets, photo},
+			{"heic.jpg", octets, direct}, {"heic.heif", octets, direct}, {"pdf.jpeg", octets, report}, {"pdf.txt", octets, report}, {"png.jpg", octets, pngBytes(t, 3, 2)}, {"text.pdf", octets, []byte("synthetic notes\n")},
+			// JPEG: no EOI, scan, frame or SOI at byte zero, a scan of nothing
+			// or only restart markers, an unsupported or empty frame, segments
+			// that are too long or too short, and a fill byte before a stuffed
+			// one, which is no marker.
+			{"eoi.jpg", octets, photo[:len(photo)-2]}, {"cut.jpg", octets, photo[:len(photo)-1]}, {"soi.jpg", octets, photo[:2]}, {"late.jpg", octets, append([]byte{0}, photo...)},
+			{"unscanned.jpg", octets, slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), []byte{0xFF, 0xD9})},
+			{"frameless.jpg", octets, slices.Concat(photo[:2], jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), []byte{0x5A, 0xFF, 0xD9})},
+			{"empty-scan.jpg", octets, rescan()}, {"restart.jpg", octets, rescan(0xFF, 0xD0)}, {"restarts.jpg", octets, rescan(0xFF, 0xFF, 0xD0, 0xFF, 0xD1)},
+			{"lossless.jpg", octets, scannedJPEG(0xC3, nil)}, {"arithmetic.jpg", octets, scannedJPEG(0xC9, nil)},
+			{"flat.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x00\x00\x02\x01")},
+			{"thin.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x00\x01")},
+			{"deep.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x0C\x00\x03\x00\x02\x01")},
+			{"components.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x02\x02")},
+			{"long.jpg", octets, edit(scan, frame, "\xFF\xC2\xFF\xFF\x08\x00\x03\x00\x02\x01")},
+			{"short.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x01\x08\x00\x03\x00\x02\x01")},
+			{"filled-stuffing.jpg", octets, scannedJPEG(0xC2, []byte{0xFF, 0xFF, 0x00, 0x5A})},
+			{"two-frames.jpg", octets, edit(scan, frame, string(jpegSegment(0xC2, 8, 0, 3, 0, 2, 1, 1, 0x11, 0))+frame)},
 			// PDF: no end, more after it, and no version at byte zero.
-			{"cut.pdf", bytes.TrimSuffix(report, []byte("%%EOF\r\n"))}, {"trailing.pdf", append(slices.Clone(report), 'x')},
-			{"late.pdf", append([]byte("\n"), report...)}, {"version.pdf", edit(report, "%PDF-1.7", "%PDF-x.7")},
+			{"cut.pdf", octets, bytes.TrimSuffix(report, []byte("%%EOF\r\n"))}, {"trailing.pdf", octets, append(slices.Clone(report), 'x')},
+			{"late.pdf", octets, append([]byte("\n"), report...)}, {"version.pdf", octets, edit(report, "%PDF-1.7", "%PDF-x.7")},
 			// HEIC boxes that do not end exactly at the end of the file.
-			{"cut.heic", direct[:len(direct)-1]}, {"trailing.heic", append(slices.Clone(direct), 0)}, {"boxless.heic", direct[:4]},
-			{"long.heic", edit(direct, mdat, "\x00\x00\x01\xFDmdat")}, {"short.heic", edit(direct, mdat, "\x00\x00\x00\x07mdat")},
-			{"open.heic", edit(direct, mdat, "\x00\x00\x00\x00mdat")}, {"huge.heic", edit(direct, mdat, "\x00\x00\x00\x01mdat")},
-			{"inner.heic", edit(direct, "\x00\x00\x00\x0Epitm", "\x00\x00\x00\xFFpitm")},
+			{"cut.heic", octets, direct[:len(direct)-1]}, {"trailing.heic", octets, append(slices.Clone(direct), 0)}, {"boxless.heic", octets, direct[:4]},
+			{"long.heic", octets, edit(direct, mdat, "\x00\x00\x01\xFDmdat")}, {"short.heic", octets, edit(direct, mdat, "\x00\x00\x00\x07mdat")},
+			{"open.heic", octets, edit(direct, mdat, "\x00\x00\x00\x00mdat")}, {"huge.heic", octets, edit(direct, mdat, "\x00\x00\x00\x01mdat")},
+			{"inner.heic", octets, edit(direct, "\x00\x00\x00\x0Epitm", "\x00\x00\x00\xFFpitm")},
+			// Property boxes that do not end exactly at the end of their parent.
+			{"long-property.heic", octets, edit(direct, "\x00\x00\x00\x14ispe", "\x00\x00\x00\x15ispe")}, {"short-property.heic", octets, edit(direct, "\x00\x00\x00\x14ispe", "\x00\x00\x00\x13ispe")},
+			{"long-properties.heic", octets, edit(direct, "\x00\x00\x00\x1Cipco", "\x00\x00\x00\x2Dipco")},
 			// Another brand, no metadata, or metadata before the brand.
-			{"brand.heic", edit(direct, "heic\x00\x00\x00\x00mif1heic", "avif\x00\x00\x00\x00mif1avif")},
-			{"bare.heic", slices.Concat(isoBox("ftyp", []byte("heic\x00\x00\x00\x00mif1")), isoBox("mdat", exportPayload(20)))},
-			{"late.heic", slices.Concat(isoBox("free"), direct)},
+			{"brand.heic", octets, edit(direct, "heic\x00\x00\x00\x00mif1heic", "avif\x00\x00\x00\x00mif1avif")},
+			{"bare.heic", octets, slices.Concat(isoBox("ftyp", []byte("heic\x00\x00\x00\x00mif1")), isoBox("mdat", exportPayload(20)))},
+			{"late.heic", octets, slices.Concat(isoBox("free"), direct)},
 			// No primary, two, one unlisted, one listed twice, or one of
 			// another codec.
-			{"no-primary.heic", edit(direct, "pitm", "free")}, {"two-primaries.heic", edit(direct, string(isoBox("hdlr", make([]byte, 8), []byte("pict"), make([]byte, 13))), pitm+"\x00\x00\x00\x13free"+strings.Repeat("\x00", 11))},
-			{"unlisted.heic", heicFile(20, 2, []heicItem{{1, "hvc1"}})}, {"listed-twice.heic", heicFile(20, 1, []heicItem{{1, "hvc1"}, {1, "hvc1"}})},
-			{"two-metas.heic", append(slices.Clone(direct), direct[24:len(direct)-508]...)}, {"codec.heic", heicFile(20, 1, []heicItem{{1, "av01"}})},
-			{"untyped.heic", edit(direct, "infe\x02", "infe\x01")}, {"count.heic", edit(direct, "iinf\x00\x00\x00\x00\x00\x01", "iinf\x00\x00\x00\x00\x00\x02")},
+			{"no-primary.heic", octets, edit(direct, "pitm", "free")}, {"two-primaries.heic", octets, edit(direct, string(isoBox("hdlr", make([]byte, 8), []byte("pict"), make([]byte, 13))), pitm+"\x00\x00\x00\x13free"+strings.Repeat("\x00", 11))},
+			{"unlisted.heic", octets, heicFile(20, 2, []heicItem{{1, "hvc1"}})}, {"listed-twice.heic", octets, heicFile(20, 1, []heicItem{{1, "hvc1"}, {1, "hvc1"}})},
+			{"two-metas.heic", octets, append(slices.Clone(direct), direct[24:len(direct)-508]...)}, {"codec.heic", octets, heicFile(20, 1, []heicItem{{1, "av01"}})},
+			{"untyped.heic", octets, edit(direct, "infe\x02", "infe\x01")}, {"count.heic", octets, edit(direct, "iinf\x00\x00\x00\x00\x00\x01", "iinf\x00\x00\x00\x00\x00\x02")},
 			// A grid with no tile, an unlisted one, one of another type or
 			// itself, tiles given twice, and a reference count that is wrong.
-			{"no-reference.heic", heicFile(20, 3, pair)}, {"no-tile.heic", heicFile(20, 3, pair, heicReference("dimg", 3))},
-			{"other-grid.heic", heicFile(20, 3, pair, heicReference("dimg", 2, 1))},
-			{"unresolved.heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2, 4))}, {"nested.heic", heicFile(20, 3, pair, heicReference("dimg", 3, tiles...))},
-			{"mixed.heic", heicFile(20, 3, []heicItem{{1, "hvc1"}, {2, "av01"}, {3, "grid"}}, heicReference("dimg", 3, 1, 2))},
-			{"two-references.heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1), heicReference("dimg", 3, 2))},
-			{"references.heic", edit(grid, "dimg\x00\x31\x00\x30", "dimg\x00\x31\x00\x2F")},
-		} {
-			requireRecognized(t, []sentFile{{file.name, "application/octet-stream", file.content}})
+			{"no-reference.heic", octets, heicFile(20, 3, pair)}, {"no-tile.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3))},
+			{"other-grid.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 2, 1))},
+			{"unresolved.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2, 4))}, {"nested.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3, tiles...))},
+			{"mixed.heic", octets, heicFile(20, 3, []heicItem{{1, "hvc1"}, {2, "av01"}, {3, "grid"}}, heicReference("dimg", 3, 1, 2))},
+			{"two-references.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3, 1), heicReference("dimg", 3, 2))},
+			{"references.heic", octets, edit(grid, "dimg\x00\x31\x00\x30", "dimg\x00\x31\x00\x2F")},
+			// The unedited layouts are recognized, so only each edit excludes
+			// one. A scan may start with a restart marker or hold only a stuffed
+			// byte, and fill bytes may come before a restart marker.
+			{"scan.jpg", "image/jpeg", scan}, {"restarted.jpg", "image/jpeg", rescan(0xFF, 0xD0, 0x5A)}, {"stuffed.jpg", "image/jpeg", rescan(0xFF, 0x00)},
+			{"filled.jpg", "image/jpeg", scannedJPEG(0xC2, []byte{0x5A, 0xFF, 0xFF, 0xD1, 0x5A, 0xFF, 0xFF, 0xFF, 0xD2, 0x5A})},
+			{"report.pdf", "application/pdf", report}, {"direct.heic", "image/heic", direct}, {"grid.heic", "image/heic", grid},
+			{"pair.heic", "image/heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2))},
 		}
-		// The unedited layouts are recognized, so only each edit excludes one.
-		// Fill bytes may come before a restart marker as before any other.
-		requireRecognized(t, []sentFile{{"a.jpg", "image/jpeg", scan}, {"b.jpg", "image/jpeg", scannedJPEG(0xC2, []byte{0x5A, 0xFF, 0xFF, 0xD1, 0x5A, 0xFF, 0xFF, 0xFF, 0xD2, 0x5A})}, {"a.pdf", "application/pdf", report}, {"a.heic", "image/heic", grid},
-			{"b.heic", "image/heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2))}})
+		x := newUploadFixture(t)
+		for batch := range slices.Chunk(files, owneroauth.MaxUploadFiles) {
+			x.saveBatch(t, batch)
+		}
 	})
 
-	// Recognizing a full batch copies none of it.
+	// Recognizing a full batch, once warmed, copies none of it.
 	t.Run("Memory", func(t *testing.T) {
 		files := largeBatch()
+		requireRecognized(t, files)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		requireRecognized(t, files)
