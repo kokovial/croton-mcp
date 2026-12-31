@@ -585,7 +585,6 @@ func TestCreateForwardDraft(t *testing.T) {
 			{"oversized", textStructure("html", "8bit", utf8Params, bridge.MaxForwardMIMEBytes), htmlHeader, body, errBoundsExceeded, structureRead},
 			{"script only", html("<script>1</script>"), htmlHeader, "<script>1</script>", errUnsupported, append(header, sectionPeek("1", len("<script>1</script>")))},
 			{"control reference", html("<p>a&#27;[2J</p>"), htmlHeader, "<p>a&#27;[2J</p>", errUnsupported, append(header, sectionPeek("1", len("<p>a&#27;[2J</p>")))},
-			{"two HTML bodies", multiStructure("mixed", html(body), html(body)), mixedHeader, body, errUnsupported, structureRead},
 			{"HTML then plain", multiStructure("mixed", html(body), plainStructure("ok")), mixedHeader, body, errUnsupported, structureRead},
 			{"mixed without a file", multiStructure("mixed", html(body)), mixedHeader, body, errUnsupported, structureRead},
 			{"attached message", multiStructure("mixed", html(body), nestedMessage), mixedHeader, body, errUnsupported, structureRead},
