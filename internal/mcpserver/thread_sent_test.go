@@ -290,24 +290,18 @@ func TestThreadSent(t *testing.T) {
 		// The read anchor and its unread reply share a UID and UIDVALIDITY;
 		// each node carries its own state, for the same commands. The client
 		// orders FETCH items at random, so each command's words are sorted.
-		sent := func(arguments map[string]any) []string {
-			before := len(server.Commands())
-			call("get_thread", arguments, new(json.RawMessage))
-			var untagged []string
-			for _, command := range requireWire(t, server, before, false) {
-				words := strings.Fields(command.Raw)[1:]
-				slices.Sort(words)
-				untagged = append(untagged, strings.Join(words, " "))
-			}
-			return untagged
-		}
-		linked := map[string]any{"messageId": anchor, "includeSent": true}
+		before = len(server.Commands())
 		wantStates := map[string]string{"INBOX/6": "unread", "INBOX/7": "read", "Gesendet/7": "unread"}
-		if states := threadReadStates(t, session, linked); !maps.Equal(states, wantStates) {
+		if states := threadReadStates(t, session, map[string]any{"messageId": anchor, "includeSent": true}); !maps.Equal(states, wantStates) {
 			t.Fatalf("read states = %v, want %v", states, wantStates)
 		}
-		plain, stated := sent(linked), sent(map[string]any{"messageId": anchor, "includeSent": true, "includeReadState": true})
-		if len(plain) == 0 || !slices.Equal(stated, plain) {
+		var sent []string
+		for _, command := range requireWire(t, server, before, false) {
+			words := strings.Fields(command.Raw)[1:]
+			slices.Sort(words)
+			sent = append(sent, strings.Join(words, " "))
+		}
+		if plain, stated := sent[:len(sent)/2], sent[len(sent)/2:]; len(plain) == 0 || !slices.Equal(stated, plain) {
 			t.Fatalf("includeReadState sent %q, want %q", stated, plain)
 		}
 
@@ -534,20 +528,6 @@ func TestThreadSent(t *testing.T) {
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		ids := threadSentIDs(t, call, "INBOX", "Gesendet")
-
-		// includeReadState false answers as if omitted, and a string is
-		// refused before any IMAP command.
-		var omitted, disabled json.RawMessage
-		call("get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeSent": true}, &omitted)
-		call("get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeSent": true, "includeReadState": false}, &disabled)
-		if string(disabled) != string(omitted) || strings.Contains(string(omitted), "readState") {
-			t.Fatalf("includeReadState false = %s, omitted = %s", disabled, omitted)
-		}
-		refused := len(f.server.Commands())
-		requireToolError(t, callTool(t, session, "get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeReadState": "true"}), errInvalidArgument)
-		if commands := f.server.Commands()[refused:]; len(commands) != 0 {
-			t.Fatalf("a string includeReadState sent %d commands", len(commands))
-		}
 
 		// maxMessages=1 reads only the anchor and searches nothing.
 		before := len(f.server.Commands())

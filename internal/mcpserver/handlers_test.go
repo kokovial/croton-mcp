@@ -376,10 +376,12 @@ func TestGetThreadOmitsUnreadableSiblingsByReasonOnly(t *testing.T) {
 	headers := func(metadata bridge.MessageMetadata) bridge.MessageHeaders {
 		return bridge.MessageHeaders{Metadata: metadata, Headers: bridge.CanonicalHeaders{Subject: "Re: Plan", MessageID: "<" + metadata.ID + "@croton.test>"}}
 	}
+	target := identity("opaque-target", 5)
+	target.ReadState = bridge.ReadStateRead
 	mail := &fakeMail{
 		searched: []bridge.MessageMetadata{identity("opaque-stale", 4), identity("opaque-malformed", 3), identity("opaque-zero", 2), identity("opaque-ok", 1)},
 		headers: map[string]bridge.MessageHeaders{
-			"opaque-target": headers(identity("opaque-target", 5)),
+			"opaque-target": headers(target),
 			"opaque-zero":   headers(identity("opaque-zero", 0)),
 			"opaque-ok":     headers(identity("opaque-ok", 1)),
 		},
@@ -399,9 +401,6 @@ func TestGetThreadOmitsUnreadableSiblingsByReasonOnly(t *testing.T) {
 
 	// With includeReadState a node without known flags says unknown, and an
 	// omitted member still shows its reason alone.
-	seen := mail.headers["opaque-target"]
-	seen.Metadata.ReadState = bridge.ReadStateRead
-	mail.headers["opaque-target"] = seen
 	if states := threadReadStates(t, session, readCalls["get_thread"]); !maps.Equal(states, map[string]string{"INBOX/5": "read", "INBOX/1": "unknown"}) {
 		t.Fatalf("read states = %v, want the target read and its sibling unknown", states)
 	}
