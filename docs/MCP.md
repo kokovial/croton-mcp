@@ -3113,18 +3113,21 @@ concurrently, each from its `UID BODYSTRUCTURE` alone.
 `results` holds one row per requested ID, in request order. `status` is `ok`
 with `listing`, the object `messageId` alone returns; `error` with `code` for
 that message alone: `stale_id`, `not_found` when the message's mailbox no
-longer holds its UID, `bounds_exceeded` or `timed_out`; or `skipped` once the
-call's read deadline or budget has run out. The call deadline and the
-4-second cap on each message are those of [`get_messages`](#get_messages). A
-`partId` selects a file of the message whose `listing` holds it and of no
-other. File names are untrusted sender labels, not paths.
+longer holds its UID or, as in [`get_messages`](#get_messages), was renamed or
+removed, `bounds_exceeded` or `timed_out`; or `skipped` once the call's read
+deadline or budget has run out. `messageId` alone still returns `unavailable`
+for a missing mailbox. The call deadline and the 4-second cap on each message
+are those of `get_messages`. A `partId` selects a file of the message whose
+`listing` holds it and of no other. File names are untrusted sender labels, not
+paths.
 
 The caller's cancellation (`canceled`), a grant revoked over HTTP
 (`access_denied`), a Bridge session that reopened as another login than the
 first read's (`stale_id`), a message structure that cannot be parsed
-(`internal`), and any other Bridge failure, including a mailbox that Bridge
-refuses to open because it was renamed or removed (`unavailable`), fail the
-whole call with no partial results.
+(`internal`), and any other Bridge failure, such as a transport failure
+(`unavailable`), fail the whole call with no partial results. The grant is
+checked again before the results are returned, so one revoked during the last
+read also returns `access_denied`.
 
 `truncated` is always present, and is set when a row was skipped or a listing
 is truncated; an error row alone does not set it. When the result exceeds

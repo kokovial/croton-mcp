@@ -137,8 +137,8 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
-	// A stale, a missing and an oversized selection each fail their own row,
-	// and their neighbours are still listed.
+	// A stale, a missing and an oversized selection, and one whose mailbox is
+	// gone, each fail their own row, and their neighbours are still listed.
 	t.Run("Isolation", func(t *testing.T) {
 		t.Parallel()
 
@@ -168,6 +168,18 @@ func TestAttachmentInventory(t *testing.T) {
 		if got := inventoryStatuses(result); got != "error:not_found error:bounds_exceeded ok" || result.Truncated {
 			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
 		}
+
+		if err := f.server.RemoveMailbox("Folders/Gone"); err != nil {
+			t.Fatal(err)
+		}
+		result = listInventory(t, session, ids["Folders/Work/1"], ids["Folders/Gone/1"], ids["INBOX/1"])
+		if got := inventoryStatuses(result); got != "ok error:not_found ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
+		}
+		if files := result.Results[0].Listing.Attachments; len(files) != 1 || files[0].Filename != "invoice.pdf" || result.Results[2].Listing.UID != 1 {
+			t.Fatalf("neighbours = %+v and %+v", result.Results[0].Listing, result.Results[2].Listing)
+		}
+		requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageId": ids["Folders/Gone/1"]}), errUnavailable)
 	})
 
 	// A held message times out at its own cap and the next one is still
@@ -335,14 +347,16 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
-	// A grant revoked after the first message fails the call before the
-	// second is examined.
+	// A grant revoked during the first message's read fails the call before
+	// the second is examined, and one revoked during the last read, with no
+	// later lease to recheck it, fails the call without its rows.
 	t.Run("Grant", func(t *testing.T) {
 		t.Parallel()
 
-		var revoked, armed atomic.Bool
+		var revoked atomic.Bool
+		var fetches atomic.Int32
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
-		options.BeforeUIDFetch = func() { revoked.Store(armed.Load()) }
+		options.BeforeUIDFetch = func() { revoked.Store(fetches.Add(-1) == 0) }
 		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
 		if err != nil {
 			t.Fatal(err)
@@ -355,11 +369,14 @@ func TestAttachmentInventory(t *testing.T) {
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		ids := selectedIDs(t, session)
 
-		before := len(server.Commands())
-		armed.Store(true)
-		requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["INBOX/4"]}}), errAccessDenied)
-		if got := fmt.Sprint(examined(server, before)); got != "[INBOX]" {
-			t.Fatalf("examined %s after the grant was revoked", got)
+		for revokedDuring, want := range map[int32]string{1: "[INBOX]", 2: "[INBOX Folders/Work]"} {
+			revoked.Store(false)
+			fetches.Store(revokedDuring)
+			before := len(server.Commands())
+			requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"]}}), errAccessDenied)
+			if got := fmt.Sprint(examined(server, before)); got != want {
+				t.Fatalf("revoked during fetch %d, examined %s, want %s", revokedDuring, got, want)
+			}
 		}
 	})
 

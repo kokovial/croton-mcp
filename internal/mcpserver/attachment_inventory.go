@@ -75,6 +75,11 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 		result.Results = append(result.Results, row)
 	}
 
+	// A grant lost after the last lease, even one a skipped message never
+	// rechecked, fails the call without the listings read under it.
+	if !bridge.ReadAdmitted(ctx) {
+		return nil, errAccessDenied
+	}
 	return result, ""
 }
 
