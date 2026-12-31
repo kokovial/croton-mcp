@@ -1671,7 +1671,8 @@ returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
 message then refused only because its body is HTML returns
 [`html_only`](#html_only) at the same point. A
 selected part that is not a savable attachment of the current structure
-returns `unsupported` at the same point. Also from that `BODYSTRUCTURE`, a
+returns `unsupported` at the same point. Once that
+`BODYSTRUCTURE` yields a plain body to forward and every selected part, a
 part named in `partMetadata` must match the message exactly as a named part
 of [`send_mail_with_attachments`](#send_mail_with_attachments) does: projected
 whole, it must list the part under exactly its approved name and type,
