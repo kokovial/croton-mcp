@@ -120,7 +120,7 @@ func registerCreateDraft(server *mcp.Server, options Options, mail *bridge.Adapt
 // refused here before any of that, and gets no ID if it loses one later.
 func createDraft(ctx context.Context, mail *bridge.Adapter, uploads *DraftUploads, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	in, message, approved, code := checkDraft(args, uploads != nil)
-	if code == "" && in.ReturnID && !mayReopenDraft(ctx) {
+	if code == "" && in.ReturnID && !mayReopenDraft(ctx, createDraftTool) {
 		code = errAccessDenied
 	}
 	var wire, login string
@@ -152,7 +152,7 @@ func createDraft(ctx context.Context, mail *bridge.Adapter, uploads *DraftUpload
 		audit.ToolCall(ctx, createDraftTool, "refused", code, false)
 		return errorResult(code)
 	}
-	if messageID == "" || !in.ReturnID || !mayReopenDraft(ctx) {
+	if messageID == "" || !in.ReturnID || !mayReopenDraft(ctx, createDraftTool) {
 		return submitted(ctx, createDraftTool, outcome, nil, nil, audit)
 	}
 	audit.ToolCall(ctx, createDraftTool, outcome, "", false)
@@ -184,15 +184,15 @@ func checkDraft(args json.RawMessage, uploads bool) (createDraftCall, forwardPre
 	return in, message, approved, code
 }
 
-// mayReopenDraft reports whether the caller may both save a draft and read it
-// back. Over HTTP it rechecks the bearer; stdio always may.
-func mayReopenDraft(ctx context.Context) bool {
+// mayReopenDraft reports whether the caller may both save a draft with writer
+// and read it back. Over HTTP it rechecks the bearer; stdio always may.
+func mayReopenDraft(ctx context.Context, writer string) bool {
 	recheck, remote := ctx.Value(callerToolsKey{}).(func() func(string) bool)
 	if !remote {
 		return true
 	}
 	offered := recheck()
-	return offered(createDraftTool) && offered("get_message")
+	return offered(writer) && offered("get_message")
 }
 
 // toSchema bounds one To: one mailbox, or an ordered array that may fill

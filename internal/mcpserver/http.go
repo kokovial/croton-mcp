@@ -342,6 +342,19 @@ func validReceiptCall(args []byte, uploads bool) bool {
 	return code == ""
 }
 
+// validForwardReceiptCall is validReceiptCall for create_forward_draft.
+func validForwardReceiptCall(args []byte) bool {
+	var in forwardDraftInput
+	if json.Unmarshal(args, &in, json.RejectUnknownMembers(true)) != nil || !in.ReturnID {
+		return false
+	}
+	if _, code := draftRecipients(in.To); code != "" {
+		return false
+	}
+	_, _, code := checkForwardDraft(args)
+	return code == ""
+}
+
 // auditLimited records a registration, authorization or token request that
 // the public rate limit refused. The limit reads nothing of the request, so
 // the line names no client.
@@ -444,9 +457,11 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
-				// A valid create_draft that asks for the draft's ID also needs
-				// read access, decided before the write slot.
-				if name == createDraftTool && !allowed("get_message") && validReceiptCall(toolArguments(req.(*mcp.CallToolRequest)), uploads) {
+				// A valid create_draft or create_forward_draft that asks for the
+				// draft's ID also needs read access, decided before the write slot.
+				args := toolArguments(req.(*mcp.CallToolRequest))
+				if !allowed("get_message") && (name == createDraftTool && validReceiptCall(args, uploads) ||
+					name == createForwardDraftTool && validForwardReceiptCall(args)) {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
@@ -462,7 +477,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					access, valid := authorize(dispatch.token)
 					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
-				if name == createDraftTool {
+				if name == createDraftTool || name == createForwardDraftTool {
 					// A saved draft's ID goes only to a bearer that may also
 					// read it, rechecked at each use.
 					ctx = context.WithValue(ctx, callerToolsKey{}, recheck)

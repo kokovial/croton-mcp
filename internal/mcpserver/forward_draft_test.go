@@ -4,18 +4,26 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/quotedprintable"
 	"net/mail"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // plainSourceRead is the Bridge transcript of a forwarded single-part plain
@@ -42,6 +50,21 @@ func plainDraftText(t *testing.T, literal string) string {
 	text, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
 	requireForwardSetup(t, err)
 	return string(text)
+}
+
+// requireForwardReceipt requires exactly an accepted outcome, a message ID
+// and the count of omitted files, and returns the ID.
+func requireForwardReceipt(t *testing.T, result *mcp.CallToolResult, files int) string {
+	t.Helper()
+	var receipt struct {
+		MessageID string `json:"messageId"`
+	}
+	text := resultText(t, result)
+	if err := json.Unmarshal([]byte(text), &receipt); err != nil || result.IsError || receipt.MessageID == "" ||
+		text != fmt.Sprintf(`{"outcome":"accepted","messageId":%q,"omissions":{"htmlAlternatives":0,"files":%d,"attachedMessages":0}}`, receipt.MessageID, files) {
+		t.Fatalf("result = %s, want accepted with a message ID and %d omitted files", text, files)
+	}
+	return receipt.MessageID
 }
 
 func TestCreateForwardDraft(t *testing.T) {
@@ -358,6 +381,244 @@ func TestCreateForwardDraft(t *testing.T) {
 		const unknown = `{"event":"tool_call","tool":"create_forward_draft","outcome":"unknown","client_id":"o","client_name":""}` + "\n"
 		if audit.String()[before:] != unknown {
 			t.Fatalf("unexpected audit fields: %s", audit.String())
+		}
+	})
+
+	// Two forwards of one source, alike but for their intro and file, each
+	// reopen by their own ID with their own quote and file.
+	t.Run("Reopen", func(t *testing.T) {
+		const source = "From: source@sender.test\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\nSubject: Same subject\r\nMIME-Version: 1.0\r\n" +
+			"Content-Type: multipart/mixed; boundary=mixed\r\n\r\n" +
+			"--mixed\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nQuoted line\r\n" +
+			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.bin\r\n\r\nZmlyc3Q=\r\n" +
+			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=b.bin\r\n\r\nc2Vjb25kIGZpbGU=\r\n--mixed--\r\n"
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
+			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
+		}}})
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = server.Close() })
+		// A draft's From needs a login that is a mailbox.
+		config := integrationConfig(t, server, bridge.BoundsPatch{})
+		config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
+		adapter, err := bridge.NewAdapter(config)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		session := organizeStdio(t, adapter, nil)
+
+		var found wireSearch
+		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+		if len(found.Results) != 1 {
+			t.Fatal("expected the one synthetic source")
+		}
+		sourceID := found.Results[0].ID
+		parts := listParts(t, session, sourceID)
+		if len(parts) != 2 {
+			t.Fatalf("source attachments = %+v, want two", parts)
+		}
+
+		intros, files := []string{"First intro", "Second intro"}, [][]byte{[]byte("first"), []byte("second file")}
+		var ids []string
+		for index, intro := range intros {
+			ids = append(ids, requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{
+				"messageId": sourceID, "text": intro, "partIds": []string{parts[index].PartID}, "omitUnselected": true, "returnId": true}), 1))
+		}
+		for index, id := range ids {
+			var message getMessageResult
+			callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
+			text := strings.TrimSpace(strings.ReplaceAll(message.Text, "\r\n", "\n"))
+			if message.Mailbox != "Entwürfe" || message.UIDValidity != 9100 || message.UID != uint32(index+1) || message.Headers.Subject != "Fwd: Same subject" ||
+				!strings.HasPrefix(text, intros[index]+"\n\n---------- Forwarded message ----------\n") || !strings.HasSuffix(text, "\n\nQuoted line") {
+				t.Fatalf("reopened draft %d = %s UID %d, text %q", index, message.Mailbox, message.UID, message.Text)
+			}
+			var listed wireFingerprints
+			callJSON(t, session, "list_attachments", fingerprintArgs(id), &listed)
+			sum := sha256.Sum256(files[index])
+			if len(listed.Attachments) != 1 || listed.Attachments[0]["sha256"] != hex.EncodeToString(sum[:]) {
+				t.Fatalf("reopened draft %d holds %v, want its own file", index, listed.Attachments)
+			}
+		}
+		appends := 0
+		for _, recorded := range server.Commands() {
+			if testkit.ParseTranscriptCommand(recorded).Verb == "APPEND" {
+				appends++
+			}
+		}
+		if appends != len(ids) {
+			t.Fatalf("%d APPEND commands, want one per save", appends)
+		}
+	})
+
+	// Over HTTP the ID needs mail.read beside the forward grant alone, before
+	// the write slot, before the source is read and before the ID is returned.
+	t.Run("ReceiptAccess", func(t *testing.T) {
+		f := draftFixture(t)
+		const forwards, both = "mail.organize.forward_drafts", "mail.read,mail.organize.forward_drafts"
+		settings := owneroauth.Settings{RemoteWrites: true}
+		var narrowed atomic.Value
+		narrowed.Store("")
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if left := narrowed.Load().(string); left != "" {
+				token = left
+			}
+			return grantAccess(settings)(token)
+		}
+		var audit auditLog
+		server := httpEndpoint(t, f.store.adapter, settings, nil, "", nil, audit.Auditor(), access, 10*time.Second)
+		forwarder := seenClient(t, server, forwards, "2026-07-28")
+		reader := seenClient(t, server, both, "2026-07-28")
+		plain := map[string]any{"messageId": f.id}
+		args := map[string]any{"messageId": f.id, "returnId": true}
+
+		requireToolError(t, callTool(t, forwarder, createForwardDraftTool, args), errAccessDenied)
+		if want := `{"event":"tool_call","tool":"create_forward_draft","outcome":"error","code":"access_denied","client_id":"n","client_name":""}` + "\n"; audit.String() != want {
+			t.Fatalf("audit = %q, want %q", audit.String(), want)
+		}
+		// Malformed arguments keep their own refusal.
+		for _, change := range []map[string]any{{"text": "bell \a"}, {"text": "bare \r return"}, {"partIds": []string{}}, {"to": []string{}}, {"subject": "Chosen"}} {
+			change["messageId"], change["returnId"] = f.id, true
+			requireToolError(t, callTool(t, forwarder, createForwardDraftTool, change), errInvalidArgument)
+		}
+		// A bearer that loses either grant once the middleware has admitted
+		// the call is refused before the source is read.
+		encoded, err := json.Marshal(args)
+		requireForwardSetup(t, err)
+		for _, lost := range []string{"get_message", createForwardDraftTool} {
+			lapsed := context.WithValue(t.Context(), callerToolsKey{}, func() func(string) bool {
+				return func(name string) bool { return name != lost }
+			})
+			requireToolError(t, createForwardDraft(lapsed, f.store.adapter, encoded, nil), errAccessDenied)
+		}
+		f.requireNoBridge(t, "returnId without both grants")
+
+		// The refusal does not wait on the write slot, which another save
+		// holds here until Bridge replies.
+		entered, reply := make(chan struct{}), make(chan struct{})
+		f.locked(func() {
+			f.afterAppend = func() {
+				close(entered)
+				<-reply
+			}
+		})
+		saved := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, _ := reader.CallTool(context.Background(), &mcp.CallToolParams{Name: createForwardDraftTool, Arguments: plain})
+			saved <- result
+		}()
+		waitFor(t, entered, "the first save reaching Bridge")
+		contended := callTool(t, forwarder, createForwardDraftTool, args)
+		busy := callTool(t, forwarder, createForwardDraftTool, plain)
+		close(reply)
+		result := <-saved
+		requireToolError(t, contended, errAccessDenied)
+		requireToolError(t, busy, errBusy)
+		if result == nil {
+			t.Fatal("the first save failed")
+		}
+		requireForwardOutcome(t, result, "accepted", 0, 0)
+		f.locked(func() { f.afterAppend = nil })
+		f.requirePartsAppend(t, plainSourceRead)
+
+		// Without returnId the forward grant alone still saves.
+		requireForwardOutcome(t, callTool(t, forwarder, createForwardDraftTool, plain), "accepted", 0, 0)
+		f.requirePartsAppend(t, plainSourceRead)
+
+		id := requireForwardReceipt(t, callTool(t, reader, createForwardDraftTool, args), 0)
+		f.requirePartsAppend(t, plainSourceRead)
+
+		// Losing either grant once Bridge has the draft withholds only the ID.
+		for _, left := range []string{forwards, "mail.read"} {
+			narrowed.Store("")
+			f.locked(func() { f.afterAppend = func() { narrowed.Store(left) } })
+			requireForwardOutcome(t, callTool(t, reader, createForwardDraftTool, args), "accepted", 0, 0)
+			f.requirePartsAppend(t, plainSourceRead)
+		}
+		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), f.id) {
+			t.Fatal("audit carried an identifier")
+		}
+	})
+
+	// Only a usable APPENDUID on a tagged OK gives an ID. Anything else keeps
+	// its outcome and omissions, with one APPEND.
+	t.Run("ReceiptFallback", func(t *testing.T) {
+		f := draftFixture(t)
+		encoded := f.setForward(exportPayload(600), exportPayload(700))
+		args := map[string]any{"messageId": f.id, "partIds": f.partIDs(t)[:1], "omitUnselected": true, "returnId": true}
+		f.takeLog()
+		session := organizeStdio(t, f.store.adapter, nil)
+		reads := slices.Concat(sourceRead, []string{sectionPeek("2", len(encoded[0]))})
+		for _, tc := range []struct{ reply, want string }{
+			{"OK done", "accepted"},
+			{"OK [APPENDUID 42 0] done", "accepted"},
+			{"OK [APPENDUID 0 9] done", "accepted"},
+			{"early", bridge.DraftNotSaved},
+			{"NO", bridge.OutcomeUnknown},
+			{"OK [APPENDUID 42 nine] done", bridge.OutcomeUnknown},
+			{"drop", bridge.OutcomeUnknown},
+		} {
+			f.locked(func() { f.appendReply = tc.reply })
+			requireForwardOutcome(t, callTool(t, session, createForwardDraftTool, args), tc.want, 1, 0)
+			if tc.reply != "early" {
+				f.requirePartsAppend(t, reads)
+				continue
+			}
+			log, appended := f.takeLog()
+			lines := commandLines(log)
+			if len(appended) != 0 || len(lines) != len(reads)+2 || !slices.Equal(lines[:len(reads)+1], append(slices.Clone(reads), `LIST "" "*"`)) ||
+				!strings.HasPrefix(lines[len(reads)+1], draftAppendPrefix) {
+				t.Fatalf("Bridge commands = %q with %d complete literals, want one incomplete APPEND", lines, len(appended))
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+		f.requireNoBridge(t, "a save without a receipt")
+	})
+
+	// Absent and false keep the outcome and omissions alone though Bridge
+	// reports a UID.
+	t.Run("ReceiptInput", func(t *testing.T) {
+		f := draftFixture(t)
+		encoded := f.setForward(exportPayload(600), exportPayload(700))
+		args := map[string]any{"messageId": f.id, "partIds": f.partIDs(t)[:1], "omitUnselected": true}
+		f.takeLog()
+		session := organizeStdio(t, f.store.adapter, nil)
+		reads := slices.Concat(sourceRead, []string{sectionPeek("2", len(encoded[0]))})
+		requireForwardOutcome(t, callTool(t, session, createForwardDraftTool, args), "accepted", 1, 0)
+		f.requirePartsAppend(t, reads)
+		args["returnId"] = false
+		requireForwardOutcome(t, callTool(t, session, createForwardDraftTool, args), "accepted", 1, 0)
+		f.requirePartsAppend(t, reads)
+		for _, value := range []any{nil, "true"} {
+			args["returnId"] = value
+			requireToolError(t, callTool(t, session, createForwardDraftTool, args), errInvalidArgument)
+		}
+		f.requireNoBridge(t, "a returnId that is not a boolean")
+	})
+
+	// The check before the write slot stays linear in the arguments, where
+	// checkForwardDraft compares every pair of an object's keys.
+	t.Run("ReceiptBound", func(t *testing.T) {
+		var keys strings.Builder
+		for index := range 3000 {
+			fmt.Fprintf(&keys, `,"k%d":1`, index)
+		}
+		many := keys.String()
+		for name, args := range map[string]string{
+			"true": `{"messageId":"id","returnId":true` + many + `}`,
+			"to":   `{"messageId":"id","returnId":true,"to":{` + many[1:] + `}}`,
+		} {
+			started := time.Now()
+			checkForwardDraft(json.RawMessage(args))
+			full, screened := time.Since(started), time.Hour
+			for range 3 {
+				started = time.Now()
+				if validForwardReceiptCall([]byte(args)) {
+					t.Errorf("%s: malformed arguments passed", name)
+				}
+				screened = min(screened, time.Since(started))
+			}
+			if screened > full/4 {
+				t.Errorf("%s: the check before the slot took %v of a full validation's %v", name, screened, full)
+			}
 		}
 	})
 }

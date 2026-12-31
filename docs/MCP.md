@@ -2469,13 +2469,15 @@ settings. It never changes the source message.
 | `from` (optional) | the draft's From when it is not the login, under the `create_draft` `from` rules |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
+| `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
 parts return `bounds_exceeded`, both before any Bridge command. This
 includes a missing `messageId`, an empty `partIds`, the `to`, `cc` and
-`from` refusals of `create_draft`, and any other field such as `subject`,
-`bcc`, `uploadId` or `text_only`. Field names are case-sensitive. A part ID
-of another message, or the same part named twice, returns
+`from` refusals of `create_draft`, a `returnId` that is not a boolean, such
+as null or a string, and any other field such as `subject`, `bcc`,
+`uploadId` or `text_only`. Field names are case-sensitive. A part ID of
+another message, or the same part named twice, returns
 `invalid_argument`, and a message ID used as a part ID, or an ID this Croton
 process did not issue, returns `stale_id`, also before any Bridge command.
 There is no Bcc. Only the caller supplies the recipients and any other
@@ -2521,6 +2523,31 @@ The result is `outcome` with `omissions`, which counts the
 `htmlAlternatives`, unselected `files` and `attachedMessages` left out, for
 example
 `{"outcome":"accepted","omissions":{"htmlAlternatives":1,"files":0,"attachedMessages":0}}`.
+
+With `returnId` true, an `accepted` result also carries `messageId`, the
+opaque [message ID](#message-identity) of the draft just saved, never that of
+the forwarded message, when Bridge's own reply to the `APPEND` reports it:
+
+```json
+{"outcome":"accepted","messageId":"opaque","omissions":{"htmlAlternatives":1,"files":0,"attachedMessages":0}}
+```
+
+Pass it to [`get_message`](#get_message) to reopen exactly that draft, even
+among other forwards with the same subject, and compare its saved quote and
+files before asking for separate approval to send. When Bridge reports no
+usable ID, and after `not_saved` or `unknown`, the result keeps its outcome and
+omissions without one; that is never a reason to save again, so search
+Drafts instead. The ID shows neither that the draft has synced to Proton nor
+that the user approved sending it, and it can go stale after a sync or a
+restart; then search Drafts afresh.
+
+Over HTTP, `returnId` true needs `mail.read` beside the grant that saves the
+forward, and no other grant. As for `create_draft`, a client without it gets
+`access_denied` before Croton takes the write slot or sends any Bridge
+command, and Croton checks both grants again just before it reads the message
+and once more before returning the ID. If either is gone by that last check,
+the draft stays saved and only the ID is withheld.
+
 Any other refusal returns only its error code. Annotations, approval, the
 HTTP bearer checks and write slot, the outcomes `accepted`, `not_saved` and
 `unknown`, the draft save allowance and the never-append-again rule are
