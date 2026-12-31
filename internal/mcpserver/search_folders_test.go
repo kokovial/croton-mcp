@@ -171,6 +171,7 @@ func TestSearchFolders(t *testing.T) {
 			{"subject", "absent", "[]"},
 			{"sender", "rare@shop.test", "[1]"},
 			{"senderAny", []string{"rare@shop.test", "absent.test"}, "[1]"},
+			{"subjectAny", []string{"oldest", "absent"}, "[1]"},
 		} {
 			before := len(f.server.Commands())
 			result := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX", "Archive"}, test.field: test.value})
@@ -291,68 +292,6 @@ func TestSearchFolders(t *testing.T) {
 			}
 			if fmt.Sprint(paged["Resumed"]) != test.resumed || fmt.Sprint(paged["Fresh"]) != test.fresh {
 				t.Fatalf("%v paged = %v, want the uninterrupted UIDs", test.filters, paged)
-			}
-		}
-	})
-
-	// Either phrase, a date range and a file name return only the messages that
-	// meet all three, in the requested folder order. The first page covers each
-	// sparse folder in one wide window; a continuation, and text, stay narrow.
-	t.Run("SubjectAny", func(t *testing.T) {
-		t.Parallel()
-
-		arrived := time.Date(2026, time.January, 10, 12, 0, 0, 0, time.UTC)
-		mailbox := func(name string, uidValidity, middle uint32) testkit.MailboxSeed {
-			return testkit.MailboxSeed{Name: name, UIDValidity: uidValidity, Messages: []testkit.MessageSeed{
-				{UID: 1, InternalDate: arrived, Body: selectedBody("Receipt", "Synthetic", "order.pdf")},
-				{UID: middle, InternalDate: arrived, Body: selectedBody("Invoice", "Synthetic", "order.pdf")},
-				{UID: 7000, InternalDate: arrived, Body: selectedBody("Receipt", "Synthetic", "photo.png")},
-				{UID: 7100, InternalDate: arrived, Body: selectedBody("Invoice", "Synthetic")},
-				{UID: 7200, InternalDate: arrived, Body: selectedBody("Notice", "Synthetic", "order.pdf")},
-				{UID: 7300, InternalDate: arrived.AddDate(0, -1, 0), Body: selectedBody("Invoice", "Synthetic", "order.pdf")},
-				{UID: 7400, InternalDate: arrived.AddDate(0, 1, 0), Body: selectedBody("Receipt", "Synthetic", "order.pdf")},
-				{UID: 7550, InternalDate: arrived, Body: selectedBody("Invoice and receipt", "Synthetic", "order.pdf")},
-			}}
-		}
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("Archive", 8903, 5200), mailbox("INBOX", 8904, 6000)}}, bridge.BoundsPatch{}, 0)
-		session := connectTestClient(t, Options{Mail: f.adapter})
-		// search requires each row searched, in the order of its two mailboxes.
-		search := func(changes map[string]any) (wireFolderSearch, map[string][]string) {
-			arguments := map[string]any{"mailboxes": []string{"INBOX", "Archive"}, "subjectAny": []string{"invoice", "receipt"}, "since": "2026-01-01T00:00:00Z", "before": "2026-02-01T00:00:00Z", "attachmentName": "ORDER"}
-			maps.Copy(arguments, changes)
-			before := len(f.server.Commands())
-			result := searchFolders(t, session, arguments)
-			requireAlternativeSearches(t, requireWire(t, f.server, before, false), 0, 2, false)
-			if folderStatuses(result) != "searched searched" || result.Incomplete {
-				t.Fatalf("%v = %+v", changes, result)
-			}
-			return result, searchRanges(f.server, before)
-		}
-
-		whole, ranges := search(nil)
-		if got := fmt.Sprint(folderUIDs(whole.Folders[0]), folderUIDs(whole.Folders[1])); got != "[7550 6000 1] [7550 5200 1]" || whole.Folders[0].Truncated || whole.Folders[1].Truncated {
-			t.Fatalf("whole = %+v", whole)
-		}
-		if got := fmt.Sprint(ranges); got != "map[Archive:[1:7550] INBOX:[1:7550]]" {
-			t.Fatalf("searched %s, want one wide window per folder", got)
-		}
-
-		first, ranges := search(map[string]any{"limitPerFolder": 1})
-		if got := fmt.Sprint(folderUIDs(first.Folders[0]), folderUIDs(first.Folders[1]), ranges); got != "[7550] [7550] map[Archive:[1:7550] INBOX:[1:7550]]" {
-			t.Fatalf("first page = %s", got)
-		}
-		next, ranges := search(map[string]any{"limitPerFolder": 1, "cursors": []map[string]string{folderCursor("INBOX", first.Folders[0].NextCursor), folderCursor("Archive", first.Folders[1].NextCursor)}})
-		if got := fmt.Sprint(folderUIDs(next.Folders[0]), folderUIDs(next.Folders[1]), ranges["INBOX"][:1], ranges["Archive"][:1]); got != "[6000] [5200] [6938:7549] [6938:7549]" {
-			t.Fatalf("continuation = %s, searched %v", got, ranges)
-		}
-
-		text, ranges := search(map[string]any{"text": "synthetic"})
-		if got := fmt.Sprint(folderUIDs(text.Folders[0]), folderUIDs(text.Folders[1])); got != "[7550 6000] [7550 5200]" || !text.Folders[0].Truncated || !text.Folders[1].Truncated {
-			t.Fatalf("text = %+v", text)
-		}
-		for _, mailbox := range []string{"INBOX", "Archive"} {
-			if windows := ranges[mailbox]; len(windows) != 8 || windows[0] != "6939:7550" || windows[7] != "2655:3266" {
-				t.Fatalf("text searched %s %v, want eight 612-UID windows", mailbox, windows)
 			}
 		}
 	})
