@@ -867,6 +867,8 @@ func TestMessageHeadersOnly(t *testing.T) {
 		headersOnlySeed(6, repeatedCc, references),
 		// The two Cc fields are the 4th and the 101st.
 		headersOnlySeed(7, "Cc: <first@cc.test>\r\n", strings.Repeat("X-Filler: synthetic\r\n", 96), "Cc: <second@cc.test>\r\n"),
+		headersOnlySeed(8, "Cc: <first@cc.test>\r\ncc : <second@cc.test>\r\n"),
+		headersOnlySeed(9, "Cc: <first@cc.test>\r\nCc\r\n : <second@cc.test>\r\n"),
 	}}
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
 	var audit auditLog
@@ -935,17 +937,18 @@ func TestMessageHeadersOnly(t *testing.T) {
 	})
 
 	t.Run("Truncation", func(t *testing.T) {
-		for uid, want := range map[uint32]messageTruncation{2: {Headers: true}, 3: {References: true}, 4: {HeaderCount: true}, 6: {Headers: true, References: true}, 7: {Headers: true, HeaderCount: true}} {
+		for uid, want := range map[uint32]messageTruncation{2: {Headers: true}, 3: {References: true}, 4: {HeaderCount: true}, 6: {Headers: true, References: true}, 7: {Headers: true, HeaderCount: true}, 8: {Headers: true}, 9: {Headers: true}} {
 			text, headers := read(t, uid)
 			if headers.Truncation != want || !headers.Truncated || headers.Headers.To != "Reader <reader@croton.test>" || strings.Contains(text, "@cc.test") {
 				t.Fatalf("UID %d = %s", uid, text)
 			}
 			var full getMessageResult
 			callJSON(t, session, "get_message", map[string]any{"messageId": ids[uid]}, &full)
-			if uid == 7 {
-				// The ordinary read looks for a repeated Cc only in the kept fields.
-				if full.Headers.Cc != "<first@cc.test>" || full.Truncation != (messageTruncation{HeaderCount: true}) {
-					t.Fatalf("UID 7 ordinary read = %+v", full)
+			if uid >= 7 {
+				// The ordinary read ignores a second Cc past the kept fields or with
+				// whitespace before the colon.
+				if full.Headers.Cc != "<first@cc.test>" || full.Truncation != (messageTruncation{HeaderCount: uid == 7}) {
+					t.Fatalf("UID %d ordinary read = %+v", uid, full)
 				}
 				full.Headers.Cc, full.Truncation.Headers = "", true
 			}

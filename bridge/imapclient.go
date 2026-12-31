@@ -1511,7 +1511,8 @@ func (session *imapSession) fetchSection(ctx context.Context, uid uint32, sectio
 // and end at the header terminator; any other shape is refused, aborting the
 // transport when the response framing was left unconsumed. Under
 // WithWholeHeader, a malformed line anywhere in the header is refused too, and
-// a Cc repeated anywhere in it is omitted and reported as cut.
+// a Cc repeated anywhere in it, also with whitespace before the colon, is
+// omitted and reported as cut.
 func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, headerLimit int) (MessageHeaders, error) {
 	if uid == 0 || headerLimit < 1 {
 		return MessageHeaders{}, errorCode(CodeBoundsExceeded)
@@ -1579,7 +1580,14 @@ func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, hea
 		if err != nil {
 			return MessageHeaders{}, errorCode(CodeIMAPProtocol)
 		}
-		repeatedCc = len(whole.Header["Cc"]) > 1
+		// net/mail keeps whitespace before the colon, folded or not, in the key.
+		copies := 0
+		for name, values := range whole.Header {
+			if strings.EqualFold(strings.TrimRight(name, " \t"), "Cc") {
+				copies += len(values)
+			}
+		}
+		repeatedCc = copies > 1
 	}
 
 	item.uid = uid
