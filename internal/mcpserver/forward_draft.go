@@ -59,8 +59,8 @@ func registerCreateForwardDraft(server *mcp.Server, options Options, mail *bridg
 // subject and text must fit what send_draft takes, and the MIME
 // bridge.MaxDraftMIMEBytes. It reports the omissions the caller consented to.
 // scopedTools has already refused a returnId caller that may not read; one
-// that has lost either grant since is refused here before the source is read,
-// and gets no ID if it loses one later.
+// that has lost either grant since is refused before the source is read, even
+// if it lost it waiting for a session, and gets no ID if it loses one later.
 func createForwardDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	in, message, code := checkForwardDraft(args)
 	if code == "" && in.ReturnID && !mayReopenDraft(ctx, createForwardDraftTool) {
@@ -73,10 +73,15 @@ func createForwardDraft(ctx context.Context, mail *bridge.Adapter, args json.Raw
 	var login string
 	var closed <-chan struct{}
 	if code == "" {
+		read := ctx
+		if in.ReturnID {
+			// Either grant can also lapse while the read waits for a session.
+			read = bridge.WithReadAdmission(ctx, func() bool { return mayReopenDraft(ctx, createForwardDraftTool) })
+		}
 		// The source read checks that every part is a distinct section of
 		// this message before any Bridge command.
 		var rendered forwardPreview
-		rendered, closed, code = renderForwardParts(ctx, mail, args, forwardInput{MessageID: in.MessageID, Text: in.Text, TextOnly: in.OmitUnselected}, in.PartIDs, nil)
+		rendered, closed, code = renderForwardParts(read, mail, args, forwardInput{MessageID: in.MessageID, Text: in.Text, TextOnly: in.OmitUnselected}, in.PartIDs, nil)
 		switch {
 		case code != "":
 		case len(rendered.Subject) > maxSendSubjectBytes || len(strings.ReplaceAll(rendered.Body, "\r\n", "\n")) > maxSendTextBytes:

@@ -2544,9 +2544,11 @@ restart; then search Drafts afresh.
 Over HTTP, `returnId` true needs `mail.read` beside the grant that saves the
 forward, and no other grant. As for `create_draft`, a client without it gets
 `access_denied` before Croton takes the write slot or sends any Bridge
-command, and Croton checks both grants again just before it reads the message
-and once more before returning the ID. If either is gone by that last check,
-the draft stays saved and only the ID is withheld.
+command. Croton checks both grants again once the forward has a Bridge
+session, before it reads the message, so a client that loses either while
+waiting for one also gets `access_denied` and nothing is saved. It checks once
+more before returning the ID. If either is gone by that last check, the draft
+stays saved and only the ID is withheld.
 
 Any other refusal returns only its error code. Annotations, approval, the
 HTTP bearer checks and write slot, the outcomes `accepted`, `not_saved` and

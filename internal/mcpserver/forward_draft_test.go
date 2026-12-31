@@ -457,7 +457,9 @@ func TestCreateForwardDraft(t *testing.T) {
 		settings := owneroauth.Settings{RemoteWrites: true}
 		var narrowed atomic.Value
 		narrowed.Store("")
+		var checks atomic.Int32
 		access := func(token string) (owneroauth.BearerAccess, bool) {
+			defer checks.Add(1)
 			if left := narrowed.Load().(string); left != "" {
 				token = left
 			}
@@ -532,6 +534,44 @@ func TestCreateForwardDraft(t *testing.T) {
 			f.locked(func() { f.afterAppend = func() { narrowed.Store(left) } })
 			requireForwardOutcome(t, callTool(t, reader, createForwardDraftTool, args), "accepted", 0, 0)
 			f.requirePartsAppend(t, plainSourceRead)
+		}
+
+		// Losing either grant, or the whole bearer, while the forward waits
+		// for the only Bridge session refuses it before any Bridge command.
+		// The read holding that session sends none either.
+		for _, left := range []string{forwards, "mail.read", "revoked.test"} {
+			narrowed.Store("")
+			held, release := make(chan struct{}), make(chan struct{})
+			go func() {
+				_, _, _ = f.store.adapter.Sender(bridge.WithReadAdmission(context.Background(), func() bool {
+					close(held)
+					<-release
+					return false
+				}))
+			}()
+			waitFor(t, held, "the holder taking the session")
+			// HTTP admission, dispatch and the handler each check the bearer
+			// before the forward queues.
+			queued := checks.Load() + 3
+			refused := make(chan *mcp.CallToolResult, 1)
+			go func() {
+				result, _ := reader.CallTool(context.Background(), &mcp.CallToolParams{Name: createForwardDraftTool, Arguments: args})
+				refused <- result
+			}()
+			for deadline := time.Now().Add(5 * time.Second); checks.Load() < queued; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					close(release)
+					t.Fatal("the forward did not reach the session queue")
+				}
+			}
+			narrowed.Store(left)
+			close(release)
+			result := waitFor(t, refused, "the queued forward's refusal")
+			if result == nil {
+				t.Fatal("the queued forward failed")
+			}
+			requireToolError(t, result, errAccessDenied)
+			f.requireNoBridge(t, "a queued forward that lost a grant")
 		}
 		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), f.id) {
 			t.Fatal("audit carried an identifier")
