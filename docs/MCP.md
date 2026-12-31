@@ -320,11 +320,10 @@ the forward exactly as `prepare_forward` does, with the same source checks,
 bounds, omission consent and From taken from the Bridge login. Within the same
 call, it fixes the envelope and MIME and submits them on the same
 authenticated Bridge session. Only the caller supplies the recipient. Croton
-never takes one from message content. A stale `messageId` returns `stale_id`
-and a file or attached message without `text_only: true` returns
-`unsupported`, both before any SMTP connection. A message refused only
-because its body is HTML returns [`html_only`](#html_only), also before any
-SMTP connection, which `text_only` does not change.
+never takes one from message content. A stale `messageId` returns `stale_id`,
+a file or attached message without `text_only: true` returns `unsupported`
+and a message refused only because its body is HTML returns
+[`html_only`](#html_only), all before any SMTP connection.
 
 The tool is annotated as a destructive, non-idempotent, open-world write.
 There is no preview handle, form or other follow-up question from Croton.
@@ -523,11 +522,9 @@ not make it return `busy`, and both permissions are checked again after
 the wait.
 
 A bad argument, a stale `messageId`, a file or attached message without
-`text_only: true`, a message refused only because its body is HTML
-([`html_only`](#html_only), which `text_only` does not change) and a message
-over the size limit of `send_forward` return the code `send_forward` returns.
-A result over the
-100 000-byte limit returns
+`text_only: true`, a message refused only because its body is HTML and a
+message over the size limit of `send_forward` return the code `send_forward`
+returns. A result over the 100 000-byte limit returns
 `bounds_exceeded`; Croton never cuts the body to fit. A forward can therefore
 be small enough to send and still too large to preview.
 
@@ -1663,8 +1660,7 @@ are skipped automatically. Selected parts are no longer omitted. Any other
 file or attached message requires `omitUnselected: true`; without it the call
 returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
 message then refused only because its body is HTML returns
-[`html_only`](#html_only) at the same point, which `omitUnselected` does not
-change. A
+[`html_only`](#html_only) at the same point. A
 selected part that is not a savable attachment of the current structure
 returns `unsupported` at the same point. Also from that `BODYSTRUCTURE`, a
 part named in `partMetadata` must match the message exactly as a named part
@@ -2603,9 +2599,7 @@ With `convertHtml: true`, a message that has no plain text is saved as text
 converted from its HTML, for the user to review. A message with a usable
 plain body is quoted as it is, without conversion or notice. Only
 `create_forward_draft` converts: the tools that send or preview a forward
-refuse the argument. Without `convertHtml: true`, a message refused only for
-want of the conversion returns [`html_only`](#html_only), which
-`omitUnselected` does not change.
+refuse the argument.
 
 The HTML must be the whole message, or the first part of a top-level
 `multipart/mixed` body followed only by files, at least one. Any other form
