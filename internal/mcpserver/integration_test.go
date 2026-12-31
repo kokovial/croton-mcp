@@ -617,10 +617,8 @@ func TestDigestLimit(t *testing.T) {
 			if len(digest.Candidates) != tc.sampled || digest.TotalMessages != tc.messages || digest.UnseenCount != tc.messages || !digest.Truncated {
 				t.Fatalf("ordinary result = %s", omitted)
 			}
-			// Each call seals fresh opaque IDs; everything else is the same.
 			explicit, off := call(false)
-			sealed := regexp.MustCompile(`"id":"[^"]+"`)
-			if got, want := sealed.ReplaceAllString(explicit, ""), sealed.ReplaceAllString(omitted, ""); got != want {
+			if explicit != omitted {
 				t.Fatalf("senderSummaryOnly false = %s, omitted = %s", explicit, omitted)
 			}
 			summary, on := call(true)
