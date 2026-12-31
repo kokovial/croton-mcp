@@ -2315,13 +2315,14 @@ last suffix, in any ASCII case, and its content together:
 | `.pdf` | `application/pdf` | start with a `%PDF-` version header and have exactly `%%EOF` as its last line, with only white space after it |
 | `.heic` | `image/heic` | consist of whole boxes with explicit sizes up to its last byte, any `uuid` box having room for its user type, with whole boxes filling its item properties too, name the `heic` or `heix` brand, list at most 2048 items, each with a null-terminated name, and have one primary item that is an `hvc1` image or a grid whose tiles, at least one, are all `hvc1` images |
 
-Any other file, including a damaged or truncated one, a larger PNG, another file
-type or one under another suffix, is not refused or dropped for it: it is saved as
-`application/octet-stream`. Either way it stays an attachment, never shown
-inline, with its uploaded name and exact bytes, which Croton never re-encodes
-or converts. The type is only a label: Croton does not decode JPEG or HEIC
-pixels, look inside a PDF or check the data of a HEIC item, so it does not show
-that a file is valid or safe.
+A file that fails a check in the table, such as a larger PNG, another file type
+or one under another suffix, is not refused or dropped for it: it is saved as
+`application/octet-stream`. A damaged file that still passes them all keeps the
+specific type. Either way it stays an attachment, never shown inline, with its
+uploaded name and exact bytes, which Croton never re-encodes or converts. The
+type is only a label: Croton does not decode JPEG or HEIC pixels, look inside a
+PDF or check the data of a HEIC item, so it does not show that a file is valid
+or safe.
 
 `list_attachments` with `draftFingerprints` lists the saved type, and
 [`send_draft`](#send_draft) must approve exactly that type.
