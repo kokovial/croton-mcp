@@ -46,16 +46,13 @@ func requireInventory(t *testing.T, text string, ids ...string) attachmentInvent
 	if json.Unmarshal([]byte(text), &result) != nil || json.Unmarshal([]byte(text), &fields) != nil || len(text) > maxToolResultBytes || fields.Truncated == nil || len(result.Results) != len(ids) {
 		t.Fatalf("inventory of %d IDs = %d bytes: %.300s", len(ids), len(text), text)
 	}
-	keys := map[string]string{selectedMessageOK: "listing", selectedMessageError: "code"}
 	for index, row := range result.Results {
-		want := 2
-		if key := keys[row.Status]; key != "" {
-			want = 3
-			if fields.Results[index][key] == nil {
-				t.Fatalf("row %d has no %s: %+v", index, key, row)
-			}
+		want := 3
+		if row.Status == selectedMessageSkipped {
+			want = 2
 		}
-		if row.MessageID != ids[index] || len(fields.Results[index]) != want || row.Listing != nil && row.Listing.ID != row.MessageID {
+		if row.MessageID != ids[index] || len(fields.Results[index]) != want || (row.Status == selectedMessageOK) != (row.Listing != nil) ||
+			(row.Status == selectedMessageError) != (row.Code != "") || row.Listing != nil && row.Listing.ID != row.MessageID {
 			t.Fatalf("row %d = %+v, want messageId %q and %d keys", index, row, ids[index], want)
 		}
 	}
@@ -232,7 +229,7 @@ func TestAttachmentInventory(t *testing.T) {
 			if shortened {
 				cut++
 			}
-			if single.Truncated || shortened && kept == 0 || !slices.EqualFunc(row.Listing.Attachments, single.Attachments[:kept], func(a, b attachmentResult) bool { return reflect.DeepEqual(a, b) }) ||
+			if single.Truncated || shortened && kept == 0 || !reflect.DeepEqual(row.Listing.Attachments, single.Attachments[:kept]) ||
 				row.Listing.Truncation != (attachmentListTruncation{Output: shortened}) || row.Listing.Truncated != shortened {
 				t.Fatalf("row %d kept %d of %d attachments, truncation %+v", index, kept, len(single.Attachments), row.Listing.Truncation)
 			}
@@ -345,11 +342,7 @@ func TestAttachmentInventory(t *testing.T) {
 
 		var revoked, armed atomic.Bool
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
-		options.BeforeUIDFetch = func() {
-			if armed.Load() {
-				revoked.Store(true)
-			}
-		}
+		options.BeforeUIDFetch = func() { revoked.Store(armed.Load()) }
 		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
 		if err != nil {
 			t.Fatal(err)
@@ -406,10 +399,7 @@ func TestAttachmentInventory(t *testing.T) {
 			<-held
 			cancel()
 		}()
-		arguments, err := json.Marshal(map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Slow/1"], ids["INBOX/4"]}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		arguments := json.RawMessage(fmt.Sprintf(`{"messageIds":[%q,%q,%q]}`, ids["INBOX/1"], ids["Folders/Slow/1"], ids["INBOX/4"]))
 		if result, code := runListAttachments(ctx, Options{Mail: f.adapter}, arguments); code != errCanceled || result != nil {
 			t.Fatalf("a canceled call returned %v, %q", result, code)
 		}
