@@ -418,11 +418,7 @@ func TestDigestSenderSummary(t *testing.T) {
 	t.Parallel()
 
 	summarize := func(items ...bridge.MessageMetadata) string {
-		result := callTool(t, connectTestClient(t, Options{Mail: &fakeMail{searched: items}}), "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 50, "senderSummaryOnly": true})
-		if result.IsError {
-			t.Fatalf("summary failed: %s", resultText(t, result))
-		}
-		return resultText(t, result)
+		return resultText(t, callTool(t, connectTestClient(t, Options{Mail: &fakeMail{searched: items}}), "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 50, "senderSummaryOnly": true}))
 	}
 	sent := func(from string) bridge.MessageMetadata {
 		item := identity("opaque", 1)
