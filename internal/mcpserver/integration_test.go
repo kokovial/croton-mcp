@@ -944,16 +944,8 @@ func TestMessageHeadersOnly(t *testing.T) {
 			}
 			var full getMessageResult
 			callJSON(t, session, "get_message", map[string]any{"messageId": ids[uid]}, &full)
-			if uid >= 7 {
-				// The ordinary read ignores a second Cc past the kept fields or with
-				// whitespace before the colon.
-				if full.Headers.Cc != "<first@cc.test>" || full.Truncation != (messageTruncation{HeaderCount: uid == 7}) {
-					t.Fatalf("UID %d ordinary read = %+v", uid, full)
-				}
-				full.Headers.Cc, full.Truncation.Headers = "", true
-			}
 			if !reflect.DeepEqual(headers.Headers, full.Headers) || headers.Truncation != full.Truncation {
-				t.Fatalf("UID %d = %s, ordinary read %+v", uid, text, full)
+				t.Errorf("UID %d = %s, ordinary read %+v", uid, text, full)
 			}
 		}
 	})
