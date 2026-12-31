@@ -519,9 +519,7 @@ func TestForwardWithAttachments(t *testing.T) {
 		f.takeLog()
 		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, id)), errHTMLOnly)
 		f.requireNoAppend(t, structureRead)
-		if p.connections.Load() != 0 {
-			t.Fatal("an HTML-only source reached SMTP")
-		}
+		requireNoSMTP(t, p, "an HTML-only source")
 	})
 
 	// A PDF and a PNG beside an omitted file, both named in any order, only
