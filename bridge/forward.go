@@ -103,7 +103,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 
 		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, sections, approved)
 		if !convertHTML && CodeOf(err) == CodeUnsupported {
-			if converting, _, convertErr := selectForward(structure, bounds, textOnly, true, sections, approved); convertErr == nil && converting.section.source == TextSourceHTML {
+			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, sections, approved); convertErr == nil {
 				return errorCode(CodeHTMLOnly)
 			}
 		}
