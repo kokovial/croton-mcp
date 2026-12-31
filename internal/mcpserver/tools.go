@@ -90,10 +90,11 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "get_message",
-			description: "Fetch one message by opaque id: bounded headers, normalized text, and attachment metadata. With includeLinks true and an HTML body selected, also list up to ten anchors in order, each with its caption beside the literal host its destination names, so a caption such as bank.example can be compared with where the link points. Hosts are read offline, never visited or resolved, and captions are untrusted sender text. linkStatus is complete, partial or unavailable when no HTML body was inspected.",
+			description: "Fetch one message by opaque id: bounded headers, normalized text, and attachment metadata. With includeLinks true and an HTML body selected, also list up to ten anchors in order, each with its caption beside the literal host its destination names, so a caption such as bank.example can be compared with where the link points. Hosts are read offline, never visited or resolved, and captions are untrusted sender text. linkStatus is complete, partial or unavailable when no HTML body was inspected. With headersOnly true, return only headersOnly, the message's identity, size, headers and truncation, without loading the body or attachment metadata: use it to check who a message was sent to or its reply headers. Bcc is never shown. headersOnly true cannot be combined with includeLinks true.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"messageId":    stringSchema(maxMessageIDArgumentBytes),
 				"includeLinks": booleanSchema(),
+				"headersOnly":  booleanSchema(),
 			}, []string{"messageId"}),
 			run: runGetMessage,
 		},

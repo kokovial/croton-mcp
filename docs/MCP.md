@@ -538,7 +538,7 @@ client that may also send forwards has one more read,
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
-| `get_message` | `messageId` (required), `includeLinks` (default false) |
+| `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
@@ -846,6 +846,32 @@ an ambiguous destination was skipped, more than 10 anchors qualified, a
 nonempty caption was omitted, output shrinking cut any part of the result,
 or the section was cut by `N` or by decoding: an anchor still open where the
 section was cut is then never listed.
+
+With `headersOnly` true, the call answers who a message was sent to, or what
+it replies to, without loading its content. It confirms the ID as a full read
+does, then sends one `UID FETCH` of `FLAGS`, `RFC822.SIZE` and
+`BODY.PEEK[HEADER]` within `bounds.maxHeaderBytes`: no `BODYSTRUCTURE` and no
+body section is fetched, and no flag changes. The result holds only
+`headersOnly` (`true`), `id`, `mailbox`, `uidvalidity`, `uid`, `size`,
+`headers`, `truncation` and `truncated`; `text`, `textSource`, `attachments`,
+`links` and `linkStatus` are absent, which says nothing about whether the
+message has them. `headers` is what a full read returns, and `truncation`
+holds only `headers`, `headerCount` and `references`, set as in a full read,
+so a repeated Cc still omits `cc` and sets `headers`. The one difference is
+that a Cc repeated beyond the 100 fields, or in the obsolete form with
+whitespace before the colon, does so too, where a full read ignores that
+field. A header that a full read refuses fails here with the same code, a
+stale ID fails with `stale_id`, and neither falls back to a full read.
+
+```json
+{"messageId": "MESSAGE-ID", "headersOnly": true}
+```
+
+`headersOnly` true with `includeLinks` true, or a null or non-boolean
+`headersOnly`, fails with `invalid_argument` before any IMAP command. Omitted
+or false, the result and its reads are unchanged. `headersOnly` limits what is
+loaded, not who sees it: the sender, recipients, subject and message IDs still
+reach the client that asked, and any model behind it.
 
 ### `get_messages`
 

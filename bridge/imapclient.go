@@ -1509,7 +1509,10 @@ func (session *imapSession) fetchSection(ctx context.Context, uid uint32, sectio
 // BODY.PEEK[HEADER] in one FETCH. The response must carry the requested UID
 // and header section exactly once, and the header literal must fit the limit
 // and end at the header terminator; any other shape is refused, aborting the
-// transport when the response framing was left unconsumed.
+// transport when the response framing was left unconsumed. Under
+// WithWholeHeader, a malformed line anywhere in the header is refused too, and
+// a Cc repeated anywhere in it, also with whitespace before the colon, is
+// omitted and reported as cut.
 func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, headerLimit int) (MessageHeaders, error) {
 	if uid == 0 || headerLimit < 1 {
 		return MessageHeaders{}, errorCode(CodeBoundsExceeded)
@@ -1571,9 +1574,31 @@ func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, hea
 	if err != nil {
 		return MessageHeaders{}, err
 	}
+	repeatedCc := false
+	if ctx.Value(wholeHeaderKey{}) != nil {
+		whole, err := mail.ReadMessage(bytes.NewReader(header))
+		if err != nil {
+			return MessageHeaders{}, errorCode(CodeIMAPProtocol)
+		}
+		// net/mail keeps whitespace before the colon, folded or not, in the key.
+		copies := 0
+		for name, values := range whole.Header {
+			if strings.EqualFold(strings.TrimRight(name, " \t"), "Cc") {
+				copies += len(values)
+			}
+		}
+		repeatedCc = copies > 1
+	}
 
 	item.uid = uid
-	return selectedHeaderRecord(item, header, headerLimit)
+	record, err := selectedHeaderRecord(item, header, headerLimit)
+	if err != nil {
+		return MessageHeaders{}, err
+	}
+	if repeatedCc {
+		record.Headers.Cc, record.ccTruncated = "", true
+	}
+	return record, nil
 }
 
 // selectedHeaderRecord normalizes a complete header literal with the same

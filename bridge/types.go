@@ -112,6 +112,12 @@ type MessageHeaders struct {
 	ccTruncated bool
 }
 
+// CcTruncated reports a repeated, undecodable or cut Cc, for a result that
+// shows Headers.Cc.
+func (headers MessageHeaders) CcTruncated() bool {
+	return headers.ccTruncated
+}
+
 // AttachmentMetadata describes an attachment without retaining any attachment bytes.
 type AttachmentMetadata struct {
 	Filename        string `json:"filename,omitempty"`

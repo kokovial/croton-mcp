@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -836,6 +837,223 @@ func TestGetMessageLargeAttachments(t *testing.T) {
 	if message.Text != runes[:16<<10-1] || message.TextSource != "plain" || message.Truncation != (messageTruncation{Text: true}) {
 		t.Fatalf("long UTF-8 message text is %d bytes, truncation %+v", len(message.Text), message.Truncation)
 	}
+}
+
+// headersOnlySeed is one unseen synthetic message with the given header lines
+// after its From, To and Subject.
+func headersOnlySeed(uid uint32, lines ...string) testkit.MessageSeed {
+	return testkit.MessageSeed{UID: uid, Body: "From: Sender <sender@croton.test>\r\nTo: Reader <reader@croton.test>\r\nSubject: Plan\r\n" + strings.Join(lines, "") + "\r\nSynthetic plain body.\r\n"}
+}
+
+func TestMessageHeadersOnly(t *testing.T) {
+	t.Parallel()
+
+	const bodySentinel = "Synthetic headers-only body"
+	const repeatedCc = "Cc: <first@cc.test>\r\nCC: <second@cc.test>\r\n"
+	references := "References:"
+	for index := range 51 {
+		references += fmt.Sprintf(" <ref-%02d@croton.test>\r\n", index)
+	}
+	filler := strings.Repeat("X-Filler: synthetic\r\n", 100)
+	inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 7303, Messages: []testkit.MessageSeed{
+		{UID: 1, Body: "From: Sender <sender@croton.test>\r\nTo: Reader <reader@croton.test>\r\nCc: =?utf-8?q?Jos=C3=A9?= <copy@cc.test>\r\nBcc: Hidden <hidden@bcc.test>\r\n" +
+			"Subject: Plan\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\nMessage-ID: <plan@croton.test>\r\nIn-Reply-To: <ref-01@croton.test>\r\nReferences: <ref-00@croton.test> <ref-01@croton.test>\r\n" +
+			"Content-Type: multipart/mixed; boundary=mix\r\n\r\n--mix\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>" + bodySentinel + " <a href=\"https://other.example/\">bank.example</a></p>\r\n" +
+			"--mix\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=plan.bin\r\n\r\nAAAA\r\n--mix--\r\n"},
+		headersOnlySeed(2, repeatedCc),
+		headersOnlySeed(3, references),
+		headersOnlySeed(4, filler, "Cc: <late@cc.test>\r\n"),
+		headersOnlySeed(5),
+		headersOnlySeed(6, repeatedCc, references),
+		// The two Cc fields are the 4th and the 101st.
+		headersOnlySeed(7, "Cc: <first@cc.test>\r\n", strings.Repeat("X-Filler: synthetic\r\n", 96), "Cc: <second@cc.test>\r\n"),
+		headersOnlySeed(8, "Cc: <first@cc.test>\r\ncc : <second@cc.test>\r\n"),
+		headersOnlySeed(9, "Cc: <first@cc.test>\r\nCc\r\n : <second@cc.test>\r\n"),
+	}}
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
+	var audit auditLog
+	session := connectTestClient(t, Options{Mail: adapter, Audit: audit.Auditor()})
+	ids := threadSentIDs(t, func(name string, arguments map[string]any, target any) {
+		callJSON(t, session, name, arguments, target)
+	}, "INBOX")["INBOX"]
+	snapshot := server.Snapshot()
+
+	// read requires one FETCH, of the header alone.
+	read := func(t *testing.T, uid uint32) (string, messageHeadersResult) {
+		t.Helper()
+		before := len(server.Commands())
+		result := callTool(t, session, "get_message", map[string]any{"messageId": ids[uid], "headersOnly": true})
+		var headers messageHeadersResult
+		decodeResult(t, result, &headers)
+		var fetches []string
+		for _, command := range requireWire(t, server, before, false) {
+			if upper := strings.ToUpper(command.Raw); strings.Contains(upper, "FETCH") {
+				fetches = append(fetches, upper)
+			}
+		}
+		if len(fetches) != 1 || strings.Count(fetches[0], "BODY") != 1 || !strings.Contains(fetches[0], "BODY.PEEK[HEADER]") {
+			t.Fatalf("UID %d read sent %q, want one header PEEK", uid, fetches)
+		}
+		return resultText(t, result), headers
+	}
+
+	t.Run("Projection", func(t *testing.T) {
+		text, headers := read(t, 1)
+		if !bytes.Contains(audit.Bytes(), []byte(`"get_message"`)) {
+			t.Fatalf("audit missed the header read: %s", audit.Bytes())
+		}
+		for _, private := range []string{"croton.test", "cc.test", "José", "Plan"} {
+			if bytes.Contains(audit.Bytes(), []byte(private)) {
+				t.Fatalf("audit recorded %q: %s", private, audit.Bytes())
+			}
+		}
+
+		var full getMessageResult
+		callJSON(t, session, "get_message", map[string]any{"messageId": ids[1], "headersOnly": false, "includeLinks": true}, &full)
+		if full.Headers.Cc != "José <copy@cc.test>" || len(full.Headers.References) != 2 || !strings.Contains(full.Text, bodySentinel) || len(full.Attachments) != 1 || len(full.Links) != 1 {
+			t.Fatalf("ordinary read = %+v", full)
+		}
+		want := messageHeadersResult{HeadersOnly: true, ID: ids[1], Mailbox: "INBOX", UIDValidity: 7303, UID: 1, Size: full.Size, Headers: full.Headers}
+		if !reflect.DeepEqual(headers, want) || full.ID != ids[1] || full.UID != 1 || full.Size <= 0 {
+			t.Fatalf("headers = %+v, want %+v", headers, want)
+		}
+
+		var fields, headerFields map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(text), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, []string{"headers", "headersOnly", "id", "mailbox", "size", "truncation", "uid", "uidvalidity"}) {
+			t.Fatalf("result fields = %q", keys)
+		}
+		if err := json.Unmarshal(fields["headers"], &headerFields); err != nil {
+			t.Fatal(err)
+		}
+		if keys := slices.Sorted(maps.Keys(headerFields)); !slices.Equal(keys, []string{"cc", "date", "from", "inReplyTo", "messageId", "references", "subject", "to"}) {
+			t.Fatalf("header fields = %q", keys)
+		}
+		if strings.Contains(text, "Hidden") || strings.Contains(text, "hidden@bcc.test") {
+			t.Fatalf("header read showed Bcc: %s", text)
+		}
+	})
+
+	t.Run("Truncation", func(t *testing.T) {
+		for uid, want := range map[uint32]messageTruncation{2: {Headers: true}, 3: {References: true}, 4: {HeaderCount: true}, 6: {Headers: true, References: true}, 7: {Headers: true, HeaderCount: true}, 8: {Headers: true}, 9: {Headers: true}} {
+			text, headers := read(t, uid)
+			if headers.Truncation != want || !headers.Truncated || headers.Headers.To != "Reader <reader@croton.test>" || strings.Contains(text, "@cc.test") {
+				t.Fatalf("UID %d = %s", uid, text)
+			}
+			var full getMessageResult
+			callJSON(t, session, "get_message", map[string]any{"messageId": ids[uid]}, &full)
+			if uid >= 7 {
+				// The ordinary read ignores a second Cc past the kept fields or with
+				// whitespace before the colon.
+				if full.Headers.Cc != "<first@cc.test>" || full.Truncation != (messageTruncation{HeaderCount: uid == 7}) {
+					t.Fatalf("UID %d ordinary read = %+v", uid, full)
+				}
+				full.Headers.Cc, full.Truncation.Headers = "", true
+			}
+			if !reflect.DeepEqual(headers.Headers, full.Headers) || headers.Truncation != full.Truncation {
+				t.Fatalf("UID %d = %s, ordinary read %+v", uid, text, full)
+			}
+		}
+	})
+
+	t.Run("Arguments", func(t *testing.T) {
+		before := len(server.Commands())
+		for _, extra := range []string{`"headersOnly":true,"includeLinks":true`, `"headersOnly":"true"`} {
+			raw := json.RawMessage(`{"messageId":"` + ids[1] + `",` + extra + `}`)
+			requireToolError(t, callTool(t, session, "get_message", raw), errInvalidArgument)
+		}
+		if commands := server.Commands()[before:]; len(commands) != 0 {
+			t.Fatalf("rejected arguments reached the wire: %+v", commands)
+		}
+
+		// An explicit false is the same read as omission, with or without links.
+		for _, links := range []bool{false, true} {
+			var texts []string
+			var transcripts [][]string
+			for _, arguments := range []map[string]any{
+				{"messageId": ids[1], "includeLinks": links},
+				{"messageId": ids[1], "includeLinks": links, "headersOnly": false},
+			} {
+				before := len(server.Commands())
+				texts = append(texts, resultText(t, callTool(t, session, "get_message", arguments)))
+				transcripts = append(transcripts, fetchTranscript(server, before))
+			}
+			if texts[0] != texts[1] || !slices.Equal(transcripts[0], transcripts[1]) || !strings.Contains(texts[0], bodySentinel) || strings.Contains(texts[0], "headersOnly") || strings.Contains(texts[0], `"linkStatus"`) != links {
+				t.Fatalf("headersOnly false changed the read with includeLinks %v: %s / %s", links, texts[0], texts[1])
+			}
+		}
+
+		// Only includeLinks true conflicts with headersOnly true.
+		var headers messageHeadersResult
+		callJSON(t, session, "get_message", map[string]any{"messageId": ids[1], "headersOnly": true, "includeLinks": false}, &headers)
+		if !headers.HeadersOnly || headers.ID != ids[1] {
+			t.Fatalf("header read with includeLinks false = %+v", headers)
+		}
+	})
+
+	requireNoWrites(t, server, snapshot)
+
+	// A header the ordinary read refuses is refused with the same code, also
+	// when the malformed line lies past the 100 kept fields. The bodies change
+	// only after the search, which refuses such a header too.
+	t.Run("Refusals", func(t *testing.T) {
+		const badWord = "X-Kept: yes\r\nIn-Reply-To: =?utf-8?B?***?=\r\n"
+		const badLine = "synthetic line without a separator\r\n"
+		for _, tc := range []struct {
+			name  string
+			lines []string
+			want  string
+		}{
+			{"encoded word", []string{badWord}, errInternal},
+			{"late line", []string{filler, badLine}, errUnavailable},
+			{"encoded word and late line", []string{badWord, filler, badLine}, errUnavailable},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := server.SetMessageBody("INBOX", 5, headersOnlySeed(5, tc.lines...).Body); err != nil {
+					t.Fatal(err)
+				}
+				for _, headersOnly := range []bool{false, true} {
+					requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids[5], "headersOnly": headersOnly}), tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("Identity", func(t *testing.T) {
+		if err := server.ReplaceUIDValidity("INBOX", 7304); err != nil {
+			t.Fatal(err)
+		}
+		// A fallback to the ordinary read would examine the mailbox again before
+		// failing with the same code.
+		before := len(server.Commands())
+		requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids[1], "headersOnly": true}), errStaleID)
+		examines := 0
+		for _, command := range requireWire(t, server, before, false) {
+			switch command.Name {
+			case "EXAMINE":
+				examines++
+			case "UID":
+				t.Fatalf("stale ID reached a message command: %q", command.Raw)
+			}
+		}
+		if examines != 1 {
+			t.Fatalf("stale ID sent %d EXAMINE commands, want 1", examines)
+		}
+
+		// The ordinary read of each ID would succeed, so a fallback shows too.
+		for id, metadata := range map[string]bridge.MessageMetadata{
+			"opaque-target": identity("opaque-other", 7),
+			"opaque-bare":   {ID: "opaque-bare", Mailbox: "INBOX"},
+		} {
+			mail := &fakeMail{metadata: identity(id, 7), body: []byte("Subject: Plan\r\n\r\nbody\r\n"), headers: map[string]bridge.MessageHeaders{id: {Metadata: metadata}}}
+			requireToolError(t, callTool(t, connectTestClient(t, Options{Mail: mail}), "get_message", map[string]any{"messageId": id, "headersOnly": true}), errUnavailable)
+			if mail.headerReads != 1 {
+				t.Fatalf("%s took %d header reads, want 1", id, mail.headerReads)
+			}
+		}
+	})
 }
 
 func TestSearchMailCursorPages(t *testing.T) {
