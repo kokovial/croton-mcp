@@ -543,7 +543,7 @@ client that may also send forwards has one more read,
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
-| `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
+| `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
 | `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false) |
@@ -3270,6 +3270,23 @@ body fetch. Returns `mailbox`, `candidates` (same shape and order as
 two counters are mailbox STATUS values, not the number of matches examined.
 `truncated` means the limit was reached or older mail was not examined, not
 that more matches exist.
+
+With `senderSummaryOnly` true, the same reads answer who sent the sampled
+mail, with no subject, message ID or other per-message field:
+
+```json
+{"mailbox": "INBOX", "totalMessages": 40, "unseenCount": 12, "sampled": 5, "ungrouped": 1, "senders": [{"from": "News <news@example.test>", "count": 3}, {"from": "ada@example.test", "count": 1}], "truncated": false}
+```
+
+`sampled` is the number of messages ordinary mode would select, at most
+`limit`, counted before any output shrinking. `senders` groups them by exact
+`from` text, highest `count` first, then by ascending UTF-8 bytes, and lists at
+most ten. Messages from any further sender count only in `sampled`. `ungrouped`
+counts messages whose `from` is missing, blank or cut to its byte bound.
+`truncated` keeps its meaning above, is always present here, even when false,
+and says nothing about the ten-sender limit. The senders are labels the senders supplied, not verified people: one
+person writing under two names is two entries. The counts cover this sample,
+not the mailbox.
 
 ### `server_status`
 

@@ -1165,15 +1165,58 @@ type selectDigestResult struct {
 	Truncated     bool            `json:"truncated,omitempty"`
 }
 
+type digestSender struct {
+	From  string `json:"from"`
+	Count int    `json:"count"`
+}
+
+// digestSendersResult is the senderSummaryOnly result. Truncated describes the
+// sample, never the maxDigestSenders cut, and is present even when false.
+type digestSendersResult struct {
+	Mailbox       string         `json:"mailbox"`
+	TotalMessages int            `json:"totalMessages"`
+	UnseenCount   int            `json:"unseenCount"`
+	Sampled       int            `json:"sampled"`
+	Ungrouped     int            `json:"ungrouped"`
+	Senders       []digestSender `json:"senders"`
+	Truncated     bool           `json:"truncated"`
+}
+
+// rankDigestSenders counts candidates by exact From string, most frequent
+// first and then in byte order, keeping at most maxDigestSenders. It also
+// returns how many candidates have a missing, blank or cut From.
+func rankDigestSenders(candidates []messageResult) ([]digestSender, int) {
+	counts := make(map[string]int)
+	ungrouped := 0
+	for _, candidate := range candidates {
+		if candidate.MetadataTruncated || strings.TrimSpace(candidate.From) == "" {
+			ungrouped++
+			continue
+		}
+		counts[candidate.From]++
+	}
+
+	senders := make([]digestSender, 0, len(counts))
+	for from, count := range counts {
+		senders = append(senders, digestSender{From: from, Count: count})
+	}
+	slices.SortFunc(senders, func(a, b digestSender) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.From, b.From))
+	})
+
+	return senders[:min(len(senders), maxDigestSenders)], ungrouped
+}
+
 // runSelectDigestCandidates composes two existing read-only adapter
 // operations — STATUS counters and one bounded structured search — and stays
 // metadata-first: it never fetches message bodies.
 func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		Mailbox    string `json:"mailbox"`
-		SinceHours *int   `json:"sinceHours"`
-		Limit      *int   `json:"limit"`
-		UnreadOnly *bool  `json:"unreadOnly"`
+		Mailbox           string `json:"mailbox"`
+		SinceHours        *int   `json:"sinceHours"`
+		Limit             *int   `json:"limit"`
+		UnreadOnly        *bool  `json:"unreadOnly"`
+		SenderSummaryOnly bool   `json:"senderSummaryOnly"`
 	}
 	if !decodeArguments(arguments, &input) || !validMailboxArgument(input.Mailbox) {
 		return nil, errInvalidArgument
@@ -1214,6 +1257,19 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 	candidates, limited, errCode := flatMessageResults(page.Messages, limit)
 	if errCode != "" {
 		return nil, errCode
+	}
+
+	if input.SenderSummaryOnly {
+		senders, ungrouped := rankDigestSenders(candidates)
+		return &digestSendersResult{
+			Mailbox:       input.Mailbox,
+			TotalMessages: status.Messages,
+			UnseenCount:   status.Unseen,
+			Sampled:       len(candidates),
+			Ungrouped:     ungrouped,
+			Senders:       senders,
+			Truncated:     page.Truncated || limited,
+		}, ""
 	}
 
 	return &selectDigestResult{
