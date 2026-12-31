@@ -155,9 +155,9 @@ func scanSize(data []byte) int {
 }
 
 // recognizedHEIC reports whether content is a file of whole ISO BMFF boxes
-// under the heic or heix brand whose one primary item is an HEVC image, or a grid
-// whose tiles all are. It reads only metadata: it never checks an item's own
-// data or location.
+// under the heic or heix brand whose one primary item is an HEVC image, or a
+// grid whose tiles all are. It reads only metadata: it never checks an item's
+// own data or location.
 func recognizedHEIC(content []byte) bool {
 	var brands, meta []byte
 	if !eachBox(content, func(kind, body []byte) bool {
