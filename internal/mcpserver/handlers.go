@@ -16,8 +16,8 @@ import (
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
-// folderResult is one entry of the list_folders result. Only the entry
-// countsFor selects carries counters, zero included.
+// folderResult is one entry of the list_folders result. Only the entries
+// countsFor or countsForMany selects carry counters, zero included.
 type folderResult struct {
 	Name          string `json:"name"`
 	Delimiter     string `json:"delimiter,omitempty"`
@@ -60,26 +60,42 @@ func decodeArguments(arguments json.RawMessage, target any) bool {
 
 func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		CountsFor *string `json:"countsFor"`
+		CountsFor     *string  `json:"countsFor"`
+		CountsForMany []string `json:"countsForMany"`
 	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
 	}
-	if input.CountsFor != nil {
-		if !validMailboxArgument(*input.CountsFor) {
+	counted := input.CountsForMany
+	switch {
+	case input.CountsFor != nil:
+		// countsForMany replaces countsFor rather than adding to it, even an
+		// empty one.
+		if input.CountsForMany != nil || !validMailboxArgument(*input.CountsFor) {
 			return nil, errInvalidArgument
 		}
-		folder, status, err := deps.Mail.FolderCounts(ctx, *input.CountsFor)
+		counted = []string{*input.CountsFor}
+	case input.CountsForMany != nil:
+		if len(input.CountsForMany) < minCountedFolders || !validFolderNames(arguments, input.CountsForMany, maxCountedFolders) {
+			return nil, errInvalidArgument
+		}
+	}
+	if counted != nil {
+		counts, err := deps.Mail.FolderCounts(ctx, counted...)
 		if err != nil {
 			return nil, mapAdapterError(err)
 		}
-		return &listFoldersResult{Folders: []folderResult{{
-			Name:          folder.Name,
-			Delimiter:     folder.Delimiter,
-			Kind:          mailboxKind(folder.Name, folder.Delimiter),
-			TotalMessages: &status.Messages,
-			UnseenCount:   &status.Unseen,
-		}}}, ""
+		result := listFoldersResult{Folders: make([]folderResult, 0, len(counts))}
+		for _, count := range counts {
+			result.Folders = append(result.Folders, folderResult{
+				Name:          count.Folder.Name,
+				Delimiter:     count.Folder.Delimiter,
+				Kind:          mailboxKind(count.Folder.Name, count.Folder.Delimiter),
+				TotalMessages: &count.Status.Messages,
+				UnseenCount:   &count.Status.Unseen,
+			})
+		}
+		return &result, ""
 	}
 
 	folders, err := deps.Mail.ListFolders(ctx)
