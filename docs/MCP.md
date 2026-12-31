@@ -812,8 +812,10 @@ any opening quote or parenthesis, must be one whole RFC 2047 encoded word;
 `=?` inside another word, such as an address, is kept as text. `cc` is
 untrusted display text and authorizes no send. Without a kept, nonempty Cc
 field `cc` is omitted, and a Cc beyond the 100 fields sets `headerCount`. A
-repeated Cc, or one with an encoded word that is malformed or names an
-unknown charset, omits `cc` and sets `headers`; the message is still
+Cc repeated anywhere in the header, also beyond the 100 fields or in the
+obsolete form with whitespace before the colon, omits `cc` and sets
+`headers`, with `headersOnly` or without. So does a Cc with an encoded word
+that is malformed or names an unknown charset. The message is still
 returned. Bcc is never shown, and `get_thread` returns no Cc.
 
 `truncation` is always present and holds only `true` keys among `headers`,
@@ -867,11 +869,9 @@ body section is fetched, and no flag changes. The result holds only
 `links` and `linkStatus` are absent, which says nothing about whether the
 message has them. `headers` is what a full read returns, and `truncation`
 holds only `headers`, `headerCount` and `references`, set as in a full read,
-so a repeated Cc still omits `cc` and sets `headers`. The one difference is
-that a Cc repeated beyond the 100 fields, or in the obsolete form with
-whitespace before the colon, does so too, where a full read ignores that
-field. A header that a full read refuses fails here with the same code, a
-stale ID fails with `stale_id`, and neither falls back to a full read.
+so a Cc repeated anywhere in the header omits `cc` and sets `headers` in both.
+A header that a full read refuses fails here with the same code, a stale ID
+fails with `stale_id`, and neither falls back to a full read.
 
 ```json
 {"messageId": "MESSAGE-ID", "headersOnly": true}
