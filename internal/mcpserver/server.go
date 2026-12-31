@@ -211,6 +211,7 @@ func New(options Options) *Server {
 		}
 		if options.localWrite(editDraftTool) {
 			registerEditDraft(sdkServer, options, options.Forward.adapter)
+			listed[editDraftTool] = true
 		}
 		if options.localWrite(discardDraftTool) {
 			registerDiscardDraft(sdkServer, options, options.Forward.adapter)

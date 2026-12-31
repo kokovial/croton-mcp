@@ -164,7 +164,7 @@ func TestOrganizeScopes(t *testing.T) {
 						}
 						requireToolError(t, callTool(t, session, name, map[string]any{"unknown": true}), code)
 					}
-					requireStatus(t, session, false, false, "")
+					requireStatus(t, session, false, slices.Contains(want, editDraftTool), false, "")
 				}
 
 				// Alone, the scope brings no reads, nor the cleanup that needs them.
@@ -204,6 +204,14 @@ func TestOrganizeScopes(t *testing.T) {
 			dispatch("Omitted", bridge.WritesConfig{}, nil)
 			dispatch("Omitted with SMTP", bridge.WritesConfig{}, &smtp)
 		})
+	})
+
+	// A reader that can edit drafts but not create them is told so, with no
+	// upload route or limit, though the listener has every route.
+	t.Run("Staged", func(t *testing.T) {
+		server, _ := fullDraftEndpoint(t, draftFixture(t), nil, full)
+		session := seenClient(t, server, "mail.read,mail.organize.replace_drafts", "2026-07-28")
+		requireStatus(t, session, false, true, false, "")
 	})
 
 	t.Run("Limits", func(t *testing.T) {
