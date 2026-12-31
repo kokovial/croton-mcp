@@ -334,11 +334,14 @@ func (plain plainDraft) text(ctx context.Context, session bridgeSession, uid uin
 }
 
 // DraftEdit reports the two writes of one EditDraft separately. Replacement
-// is the AppendDraft outcome. Original is the single MOVE of the selected
+// is the AppendDraft outcome. MessageID is the replacement's ID, never the
+// selected draft's, and is empty unless the replacement was accepted with a
+// receipt that makes one. Original is the single MOVE of the selected
 // draft to Trash, under the per-UID triage vocabulary; it is
 // OutcomeNotAttempted whenever the replacement was not accepted.
 type DraftEdit struct {
 	Replacement string
+	MessageID   string
 	Original    TriageResult
 }
 
@@ -377,6 +380,7 @@ type DraftChoice struct {
 // prepared, and sender is the From of compose: login itself or an address
 // DraftSender approves for it. The IDs must have been issued for the same
 // account, which must still be current and unchanged since the edit queued.
+// An admit that ctx carries under WithReadAdmission must then still pass.
 // The server must advertise native MOVE. On that one session, each added file is first read
 // in order under the rules of ReadSelectedFiles, with no replay. Then a fresh
 // LIST must show a unique selectable \Drafts holder holding the ID's mailbox
@@ -422,6 +426,10 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 
 	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return DraftEdit{}, errorCode(CodeAuthentication)
+	}
+	// An exclusive lease runs no admit of its own.
+	if !ReadAdmitted(ctx) {
+		return DraftEdit{}, errorCode(CodeAccessDenied)
 	}
 	session := worker.session
 	if id.Account != worker.account {
@@ -518,7 +526,7 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 		return DraftEdit{}, &Error{Code: CodeBoundsExceeded, EncodedBytes: len(message)}
 	}
 
-	outcome, _, err := adapter.appendDraft(ctx, session, closed, drafts, message)
+	outcome, receipt, err := adapter.appendDraft(ctx, session, closed, drafts, message)
 	if err != nil {
 		return DraftEdit{}, err
 	}
@@ -528,7 +536,9 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 		return edit, nil
 	}
 
-	// Tagged OK is not sync. The replacement is saved whatever happens next.
+	// Tagged OK is not sync. The replacement is saved whatever happens next,
+	// and whether or not its receipt makes an ID.
+	edit.MessageID, _ = adapter.encodeMessageID(messageIDPayload{Mailbox: drafts, UIDValidity: receipt.UIDValidity, UID: uint32(receipt.UID), Account: worker.account})
 	if worker.session != session || worker.login != login || worker.account != id.Account || !sessionOpen(closed) {
 		edit.Original.Code = CodeAuthentication
 		return edit, nil

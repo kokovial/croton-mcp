@@ -2619,8 +2619,10 @@ before Bridge: stdio returns an unknown tool error and HTTP returns
 | `cc` (optional) | the replacement's Cc addresses, under the `create_draft` rules; `[]` saves no Cc; required when the original has any Cc field |
 | `attachments` (optional) | the replacement's files in order: zero to ten entries, each exactly `{"keep": partId}`, `{"keep": partId, "filename": name}`, `{"keep": partId, "filename": name, "contentType": type}`, `{"add": {"messageId": messageId, "partId": partId}}` or `{"add": {"messageId": messageId, "partId": partId}, "filename": name, "contentType": type}`; required when the original is multipart |
 | `from` (optional) | one bare mailbox address, under the `create_draft` `from` rules; omit it, or name the login, for the Bridge login, or name the original's From when the owner approved that address for the login in `writes.draftSenders` |
+| `returnId` (optional) | `true` to also return the replacement's `messageId` when Bridge reports it; omit it or give `false` for the two outcomes alone |
 
-Malformed arguments, including a `to` or `cc` that `create_draft` refuses
+Malformed arguments, including a `to` or `cc` that `create_draft` refuses,
+a `returnId` that is not a boolean, such as null or a string,
 and any other field such as `bcc`, `mailbox` or `MessageId`, return
 `invalid_argument`, and an oversize `subject` or `text` or too many
 recipients returns `bounds_exceeded`, both before any Bridge connection. The
@@ -2818,6 +2820,34 @@ The result reports the two writes separately:
   its reply was lost or late. Bridge can label the original Trash and still
   refuse the `MOVE`, and answers a bare OK when the original already left
   Drafts, so the original may be in Drafts, in Trash, in both or elsewhere.
+
+With `returnId` true, an `accepted` replacement also carries `messageId`,
+the opaque [message ID](#message-identity) of the draft just saved, never
+that of the original, when Bridge's own reply to the `APPEND` reports it.
+Whatever became of the original, its outcome and code are reported
+unchanged:
+
+```json
+{"replacement":{"outcome":"accepted","messageId":"opaque"},"original":{"outcome":"applied"}}
+```
+
+The `messageId` given to `edit_draft` names the original, so use the new one
+from here on. Pass it to [`get_message`](#get_message) to reopen exactly the
+replacement, and compare it with what the user approved before asking for
+separate approval to send. When Bridge reports no usable ID, and after
+`not_saved` or `unknown`, the result keeps both outcomes without one; that is
+never a reason to edit again, so search Drafts instead. The ID shows neither
+that the draft has synced to Proton nor that the user approved sending it,
+and it can go stale after a sync or a restart; then search Drafts afresh.
+
+Over HTTP, `returnId` true needs `mail.read` beside the grant that replaces
+the draft, and no other grant. As for `create_draft`, a client without it
+gets `access_denied` before Croton takes the write slot or sends any Bridge
+command. Croton checks both grants again each time the edit gets a Bridge
+session, before it selects any mailbox, so a client that loses either while
+waiting for one also gets `access_denied` and nothing is saved. It checks
+once more after both writes, before returning the ID. If either is gone by
+that last check, both outcomes stand and only the ID is withheld.
 
 Croton never repeats the `APPEND` or the `MOVE`, never deletes either
 message and never compensates. A lost `APPEND` completion leaves the

@@ -355,6 +355,19 @@ func validForwardReceiptCall(args []byte) bool {
 	return code == ""
 }
 
+// validEditReceiptCall is validReceiptCall for edit_draft.
+func validEditReceiptCall(args []byte) bool {
+	var in editDraftInput
+	if json.Unmarshal(args, &in, json.RejectUnknownMembers(true)) != nil || !in.ReturnID {
+		return false
+	}
+	if _, code := draftRecipients(in.To); code != "" {
+		return false
+	}
+	_, _, _, code := checkEditDraft(args)
+	return code == ""
+}
+
 // auditLimited records a registration, authorization or token request that
 // the public rate limit refused. The limit reads nothing of the request, so
 // the line names no client.
@@ -457,11 +470,13 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
-				// A valid create_draft or create_forward_draft that asks for the
-				// draft's ID also needs read access, decided before the write slot.
+				// A valid create_draft, create_forward_draft or edit_draft that asks
+				// for the saved draft's ID also needs read access, decided before
+				// the write slot.
 				args := toolArguments(req.(*mcp.CallToolRequest))
 				if !allowed("get_message") && (name == createDraftTool && validReceiptCall(args, uploads) ||
-					name == createForwardDraftTool && validForwardReceiptCall(args)) {
+					name == createForwardDraftTool && validForwardReceiptCall(args) ||
+					name == editDraftTool && validEditReceiptCall(args)) {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
@@ -477,7 +492,7 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					access, valid := authorize(dispatch.token)
 					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
-				if name == createDraftTool || name == createForwardDraftTool {
+				if name == createDraftTool || name == createForwardDraftTool || name == editDraftTool {
 					// A saved draft's ID goes only to a bearer that may also
 					// read it, rechecked at each use.
 					ctx = context.WithValue(ctx, callerToolsKey{}, recheck)

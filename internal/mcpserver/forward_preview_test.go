@@ -101,10 +101,11 @@ type forwardFixture struct {
 	// Papierkorb with no message and, as Bridge's Gluon does, fails a UID
 	// search there. afterTrashSearch runs, under mu, once each Message-ID
 	// search is answered. emptyDrafts selects Drafts with no message and
-	// likewise fails a UID search.
+	// likewise fails a UID search. afterMove runs, under mu, as each UID
+	// MOVE is received.
 	move, trashCopy, emptyTrash, emptyDrafts bool
 	moveReply                                string
-	afterAppend, afterTrashSearch            func()
+	afterAppend, afterTrashSearch, afterMove func()
 
 	// sourceStructure and sourceBodies, when set, answer BODYSTRUCTURE and
 	// numbered PEEKs in place of the message while INBOX is the mailbox
@@ -352,6 +353,9 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 		case strings.HasPrefix(command, "UID MOVE ") && authenticated:
 			f.mu.Lock()
 			reply := f.moveReply
+			if f.afterMove != nil {
+				f.afterMove()
+			}
 			f.mu.Unlock()
 			switch reply {
 			case "drop":

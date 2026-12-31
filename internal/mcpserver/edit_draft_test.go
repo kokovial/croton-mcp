@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -17,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 // editDraftListing adds the Trash role under a localized name, beside a
@@ -102,6 +105,31 @@ func requireEdit(t *testing.T, result *mcp.CallToolResult, replacement, original
 	if text := resultText(t, result); result.IsError || text != want {
 		t.Fatalf("result = %s, want %s", text, want)
 	}
+}
+
+// editReceiptArgs is editDraftArgs asking for the replacement's ID.
+func editReceiptArgs(id, subject, text string) map[string]any {
+	args := editDraftArgs(id, subject, text)
+	args["returnId"] = true
+	return args
+}
+
+// requireEditReceipt requires exactly an accepted replacement with a message
+// ID beside the original's own disposition, and returns the ID.
+func requireEditReceipt(t *testing.T, result *mcp.CallToolResult, original, code string) string {
+	t.Helper()
+	if code != "" {
+		code = `,"code":"` + code + `"`
+	}
+	var receipt editDraftResult
+	text := resultText(t, result)
+	err := json.Unmarshal([]byte(text), &receipt)
+	id := receipt.Replacement.MessageID
+	if err != nil || result.IsError || id == "" ||
+		text != `{"replacement":{"outcome":"accepted","messageId":"`+id+`"},"original":{"outcome":"`+original+`"`+code+`}}` {
+		t.Fatalf("result = %s, want accepted with a message ID and the original %s%s", text, original, code)
+	}
+	return id
 }
 
 // requireEditWire requires the Bridge commands since the last check to be
@@ -550,6 +578,233 @@ func TestEditDraft(t *testing.T) {
 		f.requireEditWire(t, 1, f.editMoved()...)
 		if strings.Contains(audit.String(), ".test") || strings.Contains(audit.String(), "Entw") || strings.Contains(audit.String(), "Papierkorb") {
 			t.Fatalf("audit carried mail content: %s", audit.String())
+		}
+	})
+
+	// The new ID reopens the edited draft, never the one selected, whatever
+	// became of the original.
+	t.Run("Reopen", func(t *testing.T) {
+		var server *testkit.Server
+		// copied, when positive, is the APPEND count from which Trash also
+		// holds the last original saved, as another client's copy would.
+		var copied atomic.Int32
+		examined := func() {
+			appended := server.Appended()
+			if want := int(copied.Load()); want == 0 || len(appended) < want {
+				return
+			}
+			if _, err := server.InsertMessage("Papierkorb", testkit.MessageSeed{Body: appended[len(appended)-2]}); err != nil {
+				t.Error(err)
+			}
+			copied.Store(0)
+		}
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Move: true, UIDPlus: true, MaxAppendBytes: 4096, BeforeExamine: examined, Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX"},
+			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
+			{Name: "Papierkorb", Attributes: []string{`\Trash`}},
+		}}})
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = server.Close() })
+		// A draft's From needs a login that is a mailbox.
+		config := integrationConfig(t, server, bridge.BoundsPatch{})
+		config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
+		adapter, err := bridge.NewAdapter(config)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		session := organizeStdio(t, adapter, nil)
+
+		for index, tc := range []struct {
+			original, code string
+			arrange        func(uid string)
+		}{
+			{bridge.OutcomeApplied, "", func(string) {}},
+			// Bridge refuses the MOVE.
+			{bridge.OutcomeUnknown, errUnavailable, func(uid string) {
+				_, err := server.InjectFault(testkit.MutationFault{Command: "UID MOVE", UIDs: uid, Refuse: true})
+				requireForwardSetup(t, err)
+			}},
+			// Croton sends none, for a copy in Trash since the APPEND.
+			{bridge.OutcomeRefused, errUnsupported, func(string) { copied.Store(int32(len(server.Appended()) + 1)) }},
+		} {
+			// Each case saves its original, then its replacement.
+			input, edited := uint32(2*index+1), fmt.Sprintf("Edited version %d", index)
+			saved := requireReceipt(t, callTool(t, session, createDraftTool, receiptArgs("Same subject", "Original version")))
+			tc.arrange(fmt.Sprint(input))
+			id := requireEditReceipt(t, callTool(t, session, editDraftTool, editReceiptArgs(saved, "Same subject", edited)), tc.original, tc.code)
+			var message getMessageResult
+			callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
+			if id == saved || message.Mailbox != "Entwürfe" || message.UIDValidity != 9100 || message.UID != input+1 ||
+				message.Headers.Subject != "Same subject" || strings.TrimSpace(message.Text) != edited {
+				t.Fatalf("reopened replacement %d = %s UID %d, body %q", index, message.Mailbox, message.UID, message.Text)
+			}
+		}
+	})
+
+	// Over HTTP the ID needs mail.read beside the edit grant alone, before the
+	// write slot, before Bridge and before the ID is returned.
+	t.Run("ReceiptAccess", func(t *testing.T) {
+		f, original := editDraftFixture(t, true)
+		const replaces, both = "mail.organize.replace_drafts", "mail.read,mail.organize.replace_drafts"
+		settings := owneroauth.Settings{RemoteWrites: true}
+		// Bearer checks past the first passes, when it is not negative, see
+		// only the grants narrowed names.
+		var narrowed atomic.Value
+		var passes, checks atomic.Int32
+		narrow := func(left string, after int32) {
+			narrowed.Store(left)
+			checks.Store(0)
+			passes.Store(after)
+		}
+		narrow("", -1)
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if after := passes.Load(); checks.Add(1) > after && after >= 0 {
+				token = narrowed.Load().(string)
+			}
+			return grantAccess(settings)(token)
+		}
+		var audit auditLog
+		server := httpEndpoint(t, f.store.adapter, settings, nil, "", nil, audit.Auditor(), access, 10*time.Second)
+		editor := seenClient(t, server, replaces, "2026-07-28")
+		reader := seenClient(t, server, both, "2026-07-28")
+		plain, args := editDraftArgs(original, draftSubject, draftText), editReceiptArgs(original, draftSubject, draftText)
+
+		requireToolError(t, callTool(t, editor, editDraftTool, args), errAccessDenied)
+		if want := `{"event":"tool_call","tool":"edit_draft","outcome":"error","code":"access_denied","client_id":"n","client_name":""}` + "\n"; audit.String() != want {
+			t.Fatalf("audit = %q, want %q", audit.String(), want)
+		}
+		// Malformed arguments keep their own refusal.
+		for key, value := range map[string]any{"to": []string{}, "attachments": []any{map[string]any{"keep": ""}}, "from": "", "mailbox": draftsMailbox} {
+			malformed := editReceiptArgs(original, draftSubject, draftText)
+			malformed[key] = value
+			requireToolError(t, callTool(t, editor, editDraftTool, malformed), errInvalidArgument)
+		}
+
+		// HTTP and dispatch check the bearer first. One that loses either
+		// grant, or lapses, by the handler's check, by the login read's session
+		// or by the edit's own is refused right there, before any command.
+		for _, left := range []string{replaces, "mail.read", "revoked.test"} {
+			for after := int32(2); after <= 4; after++ {
+				narrow(left, after)
+				requireToolError(t, callTool(t, reader, editDraftTool, args), errAccessDenied)
+				if checked := checks.Load(); checked != after+1 {
+					t.Fatalf("with %s left after %d checks, the edit was refused by check %d", left, after, checked)
+				}
+			}
+		}
+		narrow("", -1)
+		f.requireNoBridge(t, "returnId without both grants")
+
+		// The refusal does not wait on the write slot, which another edit
+		// holds here until Bridge replies.
+		entered, reply := make(chan struct{}), make(chan struct{})
+		f.locked(func() {
+			f.afterAppend = func() {
+				close(entered)
+				<-reply
+			}
+		})
+		saved := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, _ := reader.CallTool(context.Background(), &mcp.CallToolParams{Name: editDraftTool, Arguments: plain})
+			saved <- result
+		}()
+		waitFor(t, entered, "the first edit reaching Bridge")
+		contended := callTool(t, editor, editDraftTool, args)
+		busy := callTool(t, editor, editDraftTool, plain)
+		close(reply)
+		result := <-saved
+		requireToolError(t, contended, errAccessDenied)
+		requireToolError(t, busy, errBusy)
+		if result == nil {
+			t.Fatal("the first edit failed")
+		}
+		requireEdit(t, result, "accepted", bridge.OutcomeApplied, "")
+		f.locked(func() { f.afterAppend = nil })
+		f.requireEditWire(t, 1, f.editMoved()...)
+
+		// Without returnId the edit grant alone still edits.
+		requireEdit(t, callTool(t, editor, editDraftTool, plain), "accepted", bridge.OutcomeApplied, "")
+		f.requireEditWire(t, 1, f.editMoved()...)
+
+		id := requireEditReceipt(t, callTool(t, reader, editDraftTool, args), bridge.OutcomeApplied, "")
+		f.requireEditWire(t, 1, f.editMoved()...)
+
+		// Losing either grant once Bridge has both writes withholds only the ID.
+		for _, left := range []string{replaces, "mail.read"} {
+			narrow("", -1)
+			f.locked(func() { f.afterMove = func() { narrow(left, 0) } })
+			requireEdit(t, callTool(t, reader, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
+			f.requireEditWire(t, 1, f.editMoved()...)
+		}
+		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), original) {
+			t.Fatal("audit carried an identifier")
+		}
+	})
+
+	// Without a usable receipt there is no ID, and only a tagged OK lets the
+	// original move. Asking for the ID repeats nothing.
+	t.Run("ReceiptFallback", func(t *testing.T) {
+		f, id := editDraftFixture(t, true)
+		session := organizeStdio(t, f.store.adapter, nil)
+		args := editReceiptArgs(id, draftSubject, draftText)
+		for _, tc := range []struct {
+			reply, replacement, original string
+			literals                     int
+			after                        []string
+		}{
+			{"OK done", "accepted", bridge.OutcomeApplied, 1, f.editMoved()},
+			{"drop", bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, 1, nil},
+			{"early", bridge.DraftNotSaved, bridge.OutcomeNotAttempted, 0, nil},
+		} {
+			f.locked(func() { f.appendReply = tc.reply })
+			requireEdit(t, callTool(t, session, editDraftTool, args), tc.replacement, tc.original, "")
+			f.requireEditWire(t, tc.literals, tc.after...)
+			time.Sleep(100 * time.Millisecond)
+			f.requireNoBridge(t, "a repeated write")
+		}
+	})
+
+	// false keeps the two outcomes alone though Bridge reports a UID.
+	t.Run("ReceiptInput", func(t *testing.T) {
+		f, id := editDraftFixture(t, true)
+		session := organizeStdio(t, f.store.adapter, nil)
+		args := editDraftArgs(id, draftSubject, draftText)
+		args["returnId"] = false
+		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
+		f.requireEditWire(t, 1, f.editMoved()...)
+		for _, value := range []any{nil, "true"} {
+			args["returnId"] = value
+			requireToolError(t, callTool(t, session, editDraftTool, args), errInvalidArgument)
+		}
+		f.requireNoBridge(t, "a returnId that is not a boolean")
+	})
+
+	// The check before the write slot stays linear in the arguments, where
+	// checkEditDraft compares every pair of an object's keys.
+	t.Run("ReceiptBound", func(t *testing.T) {
+		var keys strings.Builder
+		for index := range 3000 {
+			fmt.Fprintf(&keys, `,"k%d":1`, index)
+		}
+		many := keys.String()
+		for name, args := range map[string]string{
+			"true":        `{"messageId":"id","subject":"","text":"","returnId":true` + many + `}`,
+			"to":          `{"messageId":"id","subject":"","text":"","returnId":true,"to":{` + many[1:] + `}}`,
+			"attachments": `{"messageId":"id","subject":"","text":"","returnId":true,"attachments":[{` + many[1:] + `}]}`,
+		} {
+			started := time.Now()
+			checkEditDraft(json.RawMessage(args))
+			full, screened := time.Since(started), time.Hour
+			for range 3 {
+				started = time.Now()
+				if validEditReceiptCall([]byte(args)) {
+					t.Errorf("%s: malformed arguments passed", name)
+				}
+				screened = min(screened, time.Since(started))
+			}
+			if screened > full/4 {
+				t.Errorf("%s: the check before the slot took %v of a full validation's %v", name, screened, full)
+			}
 		}
 	})
 }
