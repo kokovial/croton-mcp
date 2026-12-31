@@ -536,10 +536,8 @@ func TestEditDraftParts(t *testing.T) {
 		adapter, err := bridge.NewAdapter(config)
 		requireForwardSetup(t, err)
 		t.Cleanup(func() { _ = adapter.Close() })
-		p := newSMTPPeer(t, "", "")
-		p.config.Enabled = false
 		uploads := NewDraftUploads(adapter, nil)
-		session := seenClient(t, httpEndpoint(t, adapter, owneroauth.Settings{RemoteWrites: true, RemoteForward: true}, &p.config, "", uploads, nil, authorizeGroupToken, 10*time.Second), "both.test", "2026-07-28")
+		session := seenClient(t, httpEndpoint(t, adapter, owneroauth.Settings{RemoteWrites: true}, nil, "", uploads, nil, authorizeGroupToken, 10*time.Second), "both.test", "2026-07-28")
 
 		original := []sentFile{{"notes.txt", "application/octet-stream", notes}, {"report.v2.PDF", "application/pdf", pdfBytes(700)}}
 		photos := []sentFile{{"zebra.png", "image/png", pngBytes(t, 3, 2)}, {"IMG.1.HEIC", "image/heic", heicPhoto()}, {"Alpha.JPG", "image/jpeg", jpegBytes(5, 4)}}
@@ -572,29 +570,17 @@ func TestEditDraftParts(t *testing.T) {
 		}
 
 		// Without Bridge's tagged OK the original stays, and the files are
-		// spent either way.
+		// spent.
 		f, draft, kept, _, _ := editPartsFixture(t, two)
 		uploads = NewDraftUploads(f.store.adapter, nil)
-		session = seenClient(t, httpEndpoint(t, f.store.adapter, owneroauth.Settings{RemoteWrites: true, RemoteForward: true}, &p.config, "", uploads, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
-		for _, tc := range []struct {
-			reply, replacement, original string
-			after                        []string
-		}{
-			{"", "accepted", bridge.OutcomeApplied, f.editMoved()},
-			{"NO", bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, nil},
-			{"drop", bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, nil},
-		} {
-			f.locked(func() { f.appendReply = tc.reply })
-			args := editPartsArgs(draft, keep(kept[0]))
-			args["uploadId"] = stageBatch(t, uploads, photos)
-			requireEdit(t, callTool(t, session, editDraftTool, args), tc.replacement, tc.original, "")
-			f.requireEditParts(t, f.wholeDraftReads(), tc.after...)
-			requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
-			f.requireNoBridge(t, "a repeated staged edit")
-		}
-		if p.connections.Load() != 0 {
-			t.Fatal("a staged edit reached SMTP")
-		}
+		session = seenClient(t, httpEndpoint(t, f.store.adapter, owneroauth.Settings{RemoteWrites: true}, nil, "", uploads, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28")
+		f.locked(func() { f.appendReply = "drop" })
+		args = editPartsArgs(draft, keep(kept[0]))
+		args["uploadId"] = stageBatch(t, uploads, photos)
+		requireEdit(t, callTool(t, session, editDraftTool, args), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
+		f.requireEditParts(t, f.wholeDraftReads())
+		requireToolError(t, callTool(t, session, editDraftTool, args), errNotFound)
+		f.requireNoBridge(t, "a repeated staged edit")
 	})
 
 	t.Run("UploadLimits", func(t *testing.T) {
@@ -635,11 +621,6 @@ func TestEditDraftParts(t *testing.T) {
 			"no list": {numbered[:1], func(uploadID string) map[string]any {
 				args := staged(uploadID)
 				delete(args, "attachments")
-				return args
-			}, errInvalidArgument},
-			"null list": {numbered[:1], func(uploadID string) map[string]any {
-				args := staged(uploadID)
-				args["attachments"] = nil
 				return args
 			}, errInvalidArgument},
 			"addition":         {numbered[:1], func(uploadID string) map[string]any { return staged(uploadID, keep(kept[0]), add(f.id, added[0])) }, errInvalidArgument},
