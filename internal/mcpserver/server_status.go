@@ -15,9 +15,9 @@ const serverStatusTool = "server_status"
 // tools/list offers create_draft, edit_draft and send_draft. DraftUploadRoutes
 // is, only with CreateDraft, the configured ways to stage its files, never
 // whether the client can reach one, a file is there or the slot is free, and
-// DraftUploadLimits is present only beside a route. EditDraft changes neither.
-// SendQuota is present only with SendDraft: checked, missing or unavailable for
-// the existing quota state, never a balance or a tested connection.
+// DraftUploadLimits is present only beside a route. SendQuota is present only
+// with SendDraft: checked, missing or unavailable for the existing quota
+// state, never a balance or a tested connection.
 type serverStatusResult struct {
 	Version           string             `json:"version"`
 	CreateDraft       bool               `json:"createDraft"`
