@@ -75,22 +75,32 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 		result.Results = append(result.Results, row)
 	}
 
-	// A grant lost after the last lease, even one a skipped message never
-	// rechecked, fails the call without the listings read under it.
+	if code := recheckSelection(ctx); code != "" {
+		return nil, code
+	}
+	return result, ""
+}
+
+// recheckSelection returns the code that fails a call whose reads ran under
+// ctx's bridge.WithSelection, or none when its rows may still be returned. It
+// runs after the last row and sends no Bridge command.
+func recheckSelection(ctx context.Context) string {
+	// A grant lost after the last lease, even one a skipped row never
+	// rechecked, fails the call without the rows read under it.
 	if !bridge.ReadAdmitted(ctx) {
-		return nil, errAccessDenied
+		return errAccessDenied
 	}
 	// The caller can cancel while that check waits. A deadline that passes
 	// keeps the rows, the unread ones skipped.
 	if errors.Is(ctx.Err(), context.Canceled) {
-		return nil, errCanceled
+		return errCanceled
 	}
 	// Another connection can have logged in as another login since the last
-	// lease, which makes every ID listed here stale.
+	// lease, which makes every ID and cursor read here stale.
 	if !bridge.SelectionCurrent(ctx) {
-		return nil, errStaleID
+		return errStaleID
 	}
-	return result, ""
+	return ""
 }
 
 // Inventory shrinking halves the longest attachment list by whole entries,

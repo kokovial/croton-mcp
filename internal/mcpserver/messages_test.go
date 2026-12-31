@@ -725,9 +725,10 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// Over HTTP, a bearer without mail.read cannot call it, and
-	// a grant revoked between two messages fails the call before the second
-	// is examined.
+	// Over HTTP, a bearer without mail.read cannot call it, a grant revoked
+	// between two messages fails the call before the second is examined, and
+	// one revoked during the last read, with no later lease to recheck it,
+	// fails the call in every mode without its rows.
 	t.Run("Grants", func(t *testing.T) {
 		t.Parallel()
 
@@ -762,6 +763,12 @@ func TestGetMessages(t *testing.T) {
 		requireToolError(t, callTool(t, reader, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"], ids["INBOX/4"]}}), errAccessDenied)
 		if got := fmt.Sprint(examined(server, before)); got != "[INBOX INBOX]" {
 			t.Fatalf("examined %s after the grant was revoked", got)
+		}
+
+		for _, arguments := range []map[string]any{{}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}, {"includeLinks": true}} {
+			revoked.Store(false)
+			arguments["messageIds"] = []string{ids["INBOX/1"]}
+			requireToolError(t, callTool(t, reader, getMessagesTool, arguments), errAccessDenied)
 		}
 	})
 
@@ -801,8 +808,40 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// The caller's cancellation and a Bridge failure that a replay does not
-	// cure each fail the whole call, keeping no message read before it.
+	// Another Bridge connection that logs in as another login during the last
+	// message's read, with no later session to refuse, fails the call without
+	// its rows.
+	t.Run("OtherLogin", func(t *testing.T) {
+		t.Parallel()
+
+		var texts atomic.Int32
+		var f *threadSentFixture
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		options.BeforeUIDFetch = func() {
+			if fetchedText(f.server) && texts.Add(-1) == 0 {
+				if err := f.login("other@croton.test"); err != nil {
+					panic(err)
+				}
+				if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+					panic(err)
+				}
+			}
+		}
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		ids := selectedIDs(t, session)
+
+		before := len(f.server.Commands())
+		texts.Store(2)
+		requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"]}}), errStaleID)
+		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX INBOX Folders/Work Folders/Work]" {
+			t.Fatalf("examined %s, want both messages", got)
+		}
+	})
+
+	// The caller's cancellation, during a read or the last grant check, and a
+	// Bridge failure that a replay does not cure each fail the whole call,
+	// keeping no message read before it.
 	t.Run("Failure", func(t *testing.T) {
 		t.Parallel()
 
@@ -848,6 +887,21 @@ func TestGetMessages(t *testing.T) {
 		}
 		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX INBOX Folders/Slow]" {
 			t.Fatalf("examined %s after cancellation", got)
+		}
+
+		// Each of the message's two leases checks the grant, then the call
+		// checks it once more.
+		ctx, cancel = context.WithCancel(t.Context())
+		defer cancel()
+		checks := 0
+		ctx = bridge.WithReadAdmission(ctx, func() bool {
+			if checks++; checks == 3 {
+				cancel()
+			}
+			return true
+		})
+		if result, code := runGetMessages(ctx, Options{Mail: f.adapter}, json.RawMessage(fmt.Sprintf(`{"messageIds":[%q]}`, ids["INBOX/1"]))); code != errCanceled || result != nil || checks != 3 {
+			t.Fatalf("a call canceled in its last grant check returned %v, %q after %d checks", result, code, checks)
 		}
 
 		before = len(f.server.Commands())

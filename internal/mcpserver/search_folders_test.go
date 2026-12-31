@@ -1019,6 +1019,36 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
+	// Another Bridge connection that logs in as another login during the last
+	// folder's search, with no later session to refuse, fails the call without
+	// its rows or cursors.
+	t.Run("OtherLogin", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var f *threadSentFixture
+		options := &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}
+		options.BeforeUIDFetch = func() {
+			if lastExamined(f.server) == "Folders/Work" && armed.CompareAndSwap(true, false) {
+				if err := f.login("other@croton.test"); err != nil {
+					panic(err)
+				}
+				if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+					panic(err)
+				}
+			}
+		}
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+
+		before := len(f.server.Commands())
+		armed.Store(true)
+		requireToolError(t, callTool(t, session, searchFoldersTool, map[string]any{"mailboxes": []string{"INBOX", "Folders/Work"}, "limitPerFolder": 1}), errStaleID)
+		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Work]" {
+			t.Fatalf("examined %s, want both folders", got)
+		}
+	})
+
 	// A structure batch that fails reconnects within the page. A folder
 	// removed by then is unavailable and keeps its cursor beside the rows
 	// searched before it; a login changed by then fails the whole call.
@@ -1133,8 +1163,9 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
-	// The caller's cancellation and a Bridge failure that a replay does not
-	// cure each fail the whole call, keeping no folder searched before it.
+	// The caller's cancellation, during a search or the last grant check, and a
+	// Bridge failure that a replay does not cure each fail the whole call,
+	// keeping no folder searched before it.
 	t.Run("Failure", func(t *testing.T) {
 		t.Parallel()
 
@@ -1179,6 +1210,21 @@ func TestSearchFolders(t *testing.T) {
 		}
 		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Slow]" {
 			t.Fatalf("examined %s after cancellation", got)
+		}
+
+		// Each folder's lease checks the grant, then the call checks it once
+		// more.
+		ctx, cancel = context.WithCancel(t.Context())
+		defer cancel()
+		checks := 0
+		ctx = bridge.WithReadAdmission(ctx, func() bool {
+			if checks++; checks == 3 {
+				cancel()
+			}
+			return true
+		})
+		if result, code := runSearchFolders(ctx, Options{Mail: f.adapter}, json.RawMessage(`{"mailboxes":["INBOX","Folders/Work"]}`)); code != errCanceled || result != nil || checks != 3 {
+			t.Fatalf("a call canceled in its last grant check returned %v, %q after %d checks", result, code, checks)
 		}
 
 		before = len(f.server.Commands())

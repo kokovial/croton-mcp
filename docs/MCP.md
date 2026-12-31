@@ -927,7 +927,10 @@ The caller's cancellation (`canceled`), a grant revoked over HTTP
 first read's (`stale_id`, so results from two logins are never combined), a
 message read lacking a positive identity (`unavailable`), and any other
 Bridge failure, such as a transport failure, fail the whole call with no
-partial results.
+partial results. The grant and the login are checked again before the results
+are returned, so a grant revoked during the last read also returns
+`access_denied`, and another Bridge connection logging in as another login by
+then also returns `stale_id`.
 
 With `includeLinks` true, each `message` also has the `links` and
 `linkStatus` that [`get_message`](#get_message) describes, `unavailable` when
@@ -1093,7 +1096,10 @@ The caller's cancellation (`canceled`), a grant revoked over HTTP
 first search's (`stale_id`, so results from two logins are never combined),
 a result lacking a positive identity (`unavailable`), and any other Bridge
 failure, such as a transport or protocol failure, fail the whole call with
-no partial results.
+no partial results. The grant and the login are checked again before the
+results are returned, so a grant revoked during the last search also returns
+`access_denied`, and another Bridge connection logging in as another login by
+then also returns `stale_id`.
 
 When the result exceeds 100 000 bytes, output shrinking keeps every row. It
 halves the results of the mailbox with the most, keeping at least one, and
