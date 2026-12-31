@@ -30,6 +30,9 @@ const (
 	sendForwardTool     = "send_forward"
 	previewForwardTool  = "preview_forward"
 	forwardConfirmation = "confirmation"
+
+	// convertedNotice is the line above a quote rendered from HTML.
+	convertedNotice = "[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n"
 )
 
 type forwardInput struct {
@@ -37,6 +40,9 @@ type forwardInput struct {
 	To        string `json:"to"`
 	Text      string `json:"text"`
 	TextOnly  bool   `json:"text_only"`
+	// ConvertHTML renders an HTML-only source as text. Only
+	// create_forward_draft sets it.
+	ConvertHTML bool `json:"-"`
 }
 
 type forwardPreview struct {
@@ -194,7 +200,7 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 
-	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, partIDs, approved)
+	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, in.ConvertHTML, partIDs, approved)
 	if err != nil {
 		return forwardPreview{}, nil, mapAdapterError(err)
 	}
@@ -204,6 +210,9 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 
 	if authored != "" {
 		authored += "\n\n"
+	}
+	if source.Converted {
+		authored += convertedNotice
 	}
 	body := fmt.Sprintf("%s---------- Forwarded message ----------\nFrom: %s\nDate: %s\nSubject: %s\n\n%s",
 		authored, source.From, source.Date, source.Subject, source.Text)

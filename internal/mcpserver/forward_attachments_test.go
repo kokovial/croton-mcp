@@ -303,6 +303,7 @@ func TestForwardWithAttachments(t *testing.T) {
 			{withArgs(func(args map[string]any) { args["PartIds"] = args["partIds"]; delete(args, "partIds") }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["text_only"] = true; delete(args, "omitUnselected") }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["cc"] = []string{"second@copy.test"} }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["convertHtml"] = true }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["path"] = "/etc/passwd" }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["url"] = "https://sender.test/x" }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["to"] = "" }), errInvalidArgument},
@@ -328,10 +329,9 @@ func TestForwardWithAttachments(t *testing.T) {
 			requireCommands("an unapproved omission", structureRead...)
 		}
 		// So does an attached message, even with every file selected.
-		const nested = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL ("attachment" NIL) NIL NIL)`
 		f.mu.Lock()
 		structure := f.structure
-		f.structure = strings.TrimSuffix(structure, ` "mixed" NIL NIL NIL NIL)`) + " " + nested + ` "mixed" NIL NIL NIL NIL)`
+		f.structure = strings.TrimSuffix(structure, ` "mixed" NIL NIL NIL NIL)`) + " " + nestedMessage + ` "mixed" NIL NIL NIL NIL)`
 		f.mu.Unlock()
 		unapproved := forwardAttachArgs(f.id, ids...)
 		delete(unapproved, "omitUnselected")

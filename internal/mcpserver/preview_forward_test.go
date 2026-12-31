@@ -348,6 +348,10 @@ func TestPreviewForward(t *testing.T) {
 			return args
 		}
 
+		f.takeLog()
+		requirePreviewError(t, callTool(t, session, previewForwardTool, with("convertHtml", true)), errInvalidArgument)
+		f.requireNoBridgeCommands(t, "a preview converting HTML")
+
 		for _, tc := range []struct {
 			name  string
 			setup func(t *testing.T)
