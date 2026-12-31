@@ -58,10 +58,10 @@ type previewSummaryResult struct {
 // previewInspectRow carries ReadState and Starred, false included, for a
 // present UID and only Outcome for a missing one.
 type previewInspectRow struct {
-	UID       uint32 `json:"uid"`
-	ReadState string `json:"readState,omitempty"`
-	Starred   *bool  `json:"starred,omitempty"`
-	Outcome   string `json:"outcome,omitempty"`
+	UID       uint32           `json:"uid"`
+	ReadState bridge.ReadState `json:"readState,omitempty"`
+	Starred   *bool            `json:"starred,omitempty"`
+	Outcome   string           `json:"outcome,omitempty"`
 }
 
 type previewInspectResult struct {
@@ -171,9 +171,9 @@ func inspectFlags(states []bridge.FlagState) *previewInspectResult {
 	for _, state := range states {
 		row := previewInspectRow{UID: state.UID}
 		if state.Present {
-			row.ReadState = "unread"
+			row.ReadState = bridge.ReadStateUnread
 			if state.Seen {
-				row.ReadState = "read"
+				row.ReadState = bridge.ReadStateRead
 			}
 			row.Starred = &state.Flagged
 		} else {

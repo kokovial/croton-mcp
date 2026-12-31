@@ -22,9 +22,12 @@ func previewArgs(uids []uint32, action string) map[string]any {
 
 func TestCleanupPreviewBounds(t *testing.T) {
 	seeds := starSeeds()
-	// 103 is read and unstarred, so a summary counts the pairs apart.
+	// 103 is read and unstarred and 106 unread and starred, so a summary or
+	// inspection reports the pairs apart.
 	seeds.Mailboxes[0].Messages[2].Flags = []string{`\Seen`}
+	seeds.Mailboxes[0].Messages[5].Flags = []string{`\Flagged`}
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+	before := server.Snapshot()
 	session := connectTestClient(t, Options{Mail: adapter})
 
 	// Each refusal comes before any IMAP command.
@@ -88,24 +91,15 @@ func TestCleanupPreviewBounds(t *testing.T) {
 
 	// An inspection lists each UID's own flags in input order, explicit false
 	// included, from the same single read.
-	t.Run("Inspect", func(t *testing.T) {
-		seeds := starSeeds()
-		seeds.Mailboxes[0].Messages[2].Flags = []string{`\Seen`}
-		seeds.Mailboxes[0].Messages[3].Flags = []string{`\Flagged`}
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
-		before := server.Snapshot()
-		session := connectTestClient(t, Options{Mail: adapter})
-
-		sent := len(server.Commands())
-		requireInspect(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{104, 101, 999, 103, 102}, previewInspect)),
-			`{"uid":104,"readState":"unread","starred":true}`,
-			`{"uid":101,"readState":"unread","starred":false}`,
-			`{"uid":999,"outcome":"not_found"}`,
-			`{"uid":103,"readState":"read","starred":false}`,
-			`{"uid":102,"readState":"read","starred":true}`)
-		requireOneFlagRead(t, server.Commands()[sent:])
-		requireState(t, server, before)
-	})
+	sent = len(server.Commands())
+	requireInspect(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{106, 101, 999, 103, 102}, previewInspect)),
+		`{"uid":106,"readState":"unread","starred":true}`,
+		`{"uid":101,"readState":"unread","starred":false}`,
+		`{"uid":999,"outcome":"not_found"}`,
+		`{"uid":103,"readState":"read","starred":false}`,
+		`{"uid":102,"readState":"read","starred":true}`)
+	requireOneFlagRead(t, server.Commands()[sent:])
+	requireState(t, server, before)
 }
 
 // requireOneFlagRead requires one EXAMINE and one flags-only UID FETCH over
