@@ -78,23 +78,17 @@ func projectArrivals(page bridge.InboxArrivalsPage, limit int, excludeRead bool)
 	if errCode != "" {
 		return nil, errCode
 	}
+	kept := 0
 	for index, item := range page.Messages {
+		if excludeRead && item.ReadState == bridge.ReadStateRead {
+			continue
+		}
+		messages[kept], page.Resume[kept] = messages[index], page.Resume[index]
 		// A subject the adapter halved to its output bound is marked even
 		// without a sender.
-		messages[index].MetadataTruncated = messages[index].MetadataTruncated || item.MetadataTruncated
+		messages[kept].MetadataTruncated = messages[kept].MetadataTruncated || item.MetadataTruncated
+		kept++
 	}
 
-	resume := page.Resume
-	if excludeRead {
-		kept := 0
-		for index, message := range messages {
-			if message.ReadState != bridge.ReadStateRead {
-				messages[kept], resume[kept] = message, resume[index]
-				kept++
-			}
-		}
-		messages, resume = messages[:kept], resume[:kept]
-	}
-
-	return &inboxArrivalsResult{Messages: messages, Truncated: page.Truncated, NextCursor: page.NextCursor, resume: resume}, ""
+	return &inboxArrivalsResult{Messages: messages[:kept], Truncated: page.Truncated, NextCursor: page.NextCursor, resume: page.Resume[:kept]}, ""
 }
