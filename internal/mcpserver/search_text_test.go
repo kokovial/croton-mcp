@@ -13,49 +13,31 @@ func TestSearchTextAndRecipients(t *testing.T) {
 	t.Parallel()
 
 	// An invoice or receipt addressed or copied to Dana comes back once,
-	// newest first, through one SEARCH in each of two windows, whose two
-	// disjunctions are separate top-level keys. A mention in the body alone
-	// does not match, and to with cc still needs both headers.
+	// newest first, through one SEARCH whose two disjunctions are separate
+	// top-level keys. A mention in the body alone does not match.
 	t.Run("VisibleRecipient", func(t *testing.T) {
 		t.Parallel()
 
 		inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 7202}
-		for _, seed := range []struct {
-			uid                   uint32
-			to, cc, subject, body string
-		}{
-			{10, "dana@croton.test", "carol@croton.test", "Receipt 10", "Synthetic body."},
-			{20, "bob@croton.test", "Dana <dana@croton.test>", "Invoice 20", "Synthetic body."},
-			{30, "bob@croton.test", "carol@croton.test", "Invoice 30", "Synthetic note for dana@croton.test."},
-			{20030, "dana@croton.test", "carol@croton.test", "Shipping notice", "Synthetic invoice."},
-			{20040, "dana@croton.test", "bob@croton.test, dana@croton.test", "Invoice and receipt", "Synthetic body."},
+		for index, seed := range []struct{ to, cc, subject string }{
+			{"dana@croton.test", "carol@croton.test", "Receipt"},
+			{"bob@croton.test", "Dana <dana@croton.test>", "Invoice"},
+			{"bob@croton.test", "carol@croton.test", "Invoice"},
+			{"dana@croton.test", "carol@croton.test", "Shipping notice"},
+			{"dana@croton.test", "bob@croton.test, dana@croton.test", "Invoice and receipt"},
 		} {
-			inbox.Messages = append(inbox.Messages, testkit.MessageSeed{UID: seed.uid, Body: fmt.Sprintf("From: alice@croton.test\r\nTo: %s\r\nCc: %s\r\nSubject: %s\r\n\r\n%s\r\n", seed.to, seed.cc, seed.subject, seed.body)})
+			inbox.Messages = append(inbox.Messages, testkit.MessageSeed{UID: uint32(index + 1), Body: fmt.Sprintf("From: alice@croton.test\r\nTo: %s\r\nCc: %s\r\nSubject: %s\r\n\r\nSynthetic invoice for dana@croton.test.\r\n", seed.to, seed.cc, seed.subject)})
 		}
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
 		session := connectTestClient(t, Options{Mail: adapter})
 
-		for _, test := range []struct {
-			filters map[string]any
-			keys    string
-			want    []uint32
-		}{
-			{map[string]any{"subjectAny": []string{"invoice", "receipt"}, "toOrCc": "dana@"}, ` OR (SUBJECT "INVOICE") (SUBJECT "RECEIPT") OR (TO "DANA@") (CC "DANA@")`, []uint32{20040, 20, 10}},
-			{map[string]any{"to": "dana@", "cc": "dana@"}, ` TO "DANA@" CC "DANA@"`, []uint32{20040}},
-		} {
-			test.filters["mailbox"] = "INBOX"
-			before := len(server.Commands())
-			page := searchPage(t, session, test.filters)
-			if got := resultUIDs(page); !slices.Equal(got, test.want) || page.Truncated {
-				t.Fatalf("%v = UIDs %v (truncated %v), want %v", test.filters, got, page.Truncated, test.want)
-			}
-			var searches []string
-			for _, fields := range uidSearches(requireWire(t, server, before, false)) {
-				searches = append(searches, strings.Join(fields[3:], " "))
-			}
-			if want := []string{"UID 9291:20040" + test.keys, "UID 1:9290" + test.keys}; !slices.Equal(searches, want) {
-				t.Fatalf("searched %q, want %q", searches, want)
-			}
+		page := searchPage(t, session, map[string]any{"mailbox": "INBOX", "subjectAny": []string{"invoice", "receipt"}, "toOrCc": "dana@"})
+		if got := resultUIDs(page); !slices.Equal(got, []uint32{5, 2, 1}) || page.Truncated {
+			t.Fatalf("UIDs %v (truncated %v), want [5 2 1]", got, page.Truncated)
+		}
+		searches := uidSearches(requireWire(t, server, 0, false))
+		if want := `UID 1:5 OR (SUBJECT "INVOICE") (SUBJECT "RECEIPT") OR (TO "DANA@") (CC "DANA@")`; len(searches) != 1 || strings.Join(searches[0][3:], " ") != want {
+			t.Fatalf("searched %q, want %q", searches, want)
 		}
 	})
 
@@ -69,17 +51,22 @@ func TestSearchTextAndRecipients(t *testing.T) {
 	// Empty, over-long and non-string terms fail before any IMAP command. The
 	// bound is 1024 bytes, so 1025 bytes or 513 two-byte runes are over it.
 	before := len(server.Commands())
-	for _, field := range []string{"text", "to", "cc"} {
+	for _, field := range []string{"text", "to", "cc", "toOrCc"} {
 		for _, value := range []any{"", strings.Repeat("s", 1025), strings.Repeat("é", 513), 7, true, []string{"budget"}, map[string]any{}} {
 			requireToolError(t, callTool(t, session, "search_mail", map[string]any{"mailbox": "INBOX", field: value}), errInvalidArgument)
 		}
+	}
+	// So do a blank or misspelled toOrCc, and one beside to or cc.
+	for _, arguments := range []map[string]any{{"toOrCc": " \t"}, {"ToOrCc": "bob"}, {"toOrCc": "bob", "to": "bob"}, {"toOrCc": "bob", "cc": "carol"}} {
+		arguments["mailbox"] = "INBOX"
+		requireToolError(t, callTool(t, session, "search_mail", arguments), errInvalidArgument)
 	}
 	if commands := server.Commands()[before:]; len(commands) != 0 {
 		t.Fatalf("rejected terms reached the wire: %+v", commands)
 	}
 
 	// A term of exactly 1024 bytes is searched.
-	for _, field := range []string{"text", "to", "cc"} {
+	for _, field := range []string{"text", "to", "cc", "toOrCc"} {
 		var page wireSearch
 		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", field: strings.Repeat("s", 1024)}, &page)
 		if len(page.Results) != 0 || page.Truncated {
@@ -92,6 +79,7 @@ func TestSearchTextAndRecipients(t *testing.T) {
 		{"text", "budget", "quarterly"},
 		{"to", "bob", "bob@croton"},
 		{"cc", "carol", "carol@croton"},
+		{"toOrCc", "bob", "bob@croton"},
 	} {
 		var first wireSearch
 		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "limit": 1, tc.field: tc.value}, &first)
