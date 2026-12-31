@@ -46,7 +46,7 @@ func TestDraftRoutes(t *testing.T) {
 			{"read-only grant", remote(writesOn, uploads, "reader.test"), false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				requireStatus(t, tc.session, tc.createDraft, false, "")
+				requireStatus(t, tc.session, tc.createDraft, tc.createDraft, false, "")
 				if tc.createDraft && draftTakesUploads(t, tc.session) {
 					t.Fatal("create_draft offers an uploadId that no route can supply")
 				}
@@ -79,7 +79,7 @@ func TestDraftRoutes(t *testing.T) {
 				uploads := NewDraftUploads(f.store.adapter, authority.UploadRoutes(tc.local))
 				server := httpEndpoint(t, f.store.adapter, settings, nil, "", uploads, nil, authorizeGroupToken, 10*time.Second)
 				session := seenClient(t, server, "both.test", "2026-07-28")
-				requireStatus(t, session, true, false, "", tc.routes...)
+				requireStatus(t, session, true, true, false, "", tc.routes...)
 				if !draftTakesUploads(t, session) {
 					t.Fatal("create_draft offers no uploadId for its routes")
 				}
@@ -113,10 +113,10 @@ func TestDraftRoutes(t *testing.T) {
 		settings.RemoteForward = true
 		server := httpEndpoint(t, adapter, settings, &p.config, "", uploads, nil, access, 10*time.Second)
 		session := seenClient(t, server, "client.test", "2026-07-28")
-		requireStatus(t, session, true, true, "checked", "localHost")
+		requireStatus(t, session, true, true, true, "checked", "localHost")
 
 		result := statusDuringQuota(t, session, p.config.StateDir, &checks, func() { narrowed.Store(true) })
-		if want := statusText(false, false, ""); result.IsError || resultText(t, result) != want {
+		if want := statusText(false, false, false, ""); result.IsError || resultText(t, result) != want {
 			t.Fatalf("server_status = %s, want %s", resultText(t, result), want)
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {

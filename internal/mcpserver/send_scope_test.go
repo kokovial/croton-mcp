@@ -51,7 +51,7 @@ func TestSendScopes(t *testing.T) {
 				}
 				requireCatalog(t, session, slices.Concat(reads, tools)...)
 				requireWithheld(t, f, p, &audit, session, scopedWriters, tools)
-				requireStatus(t, session, false, sends, quota)
+				requireStatus(t, session, false, false, sends, quota)
 
 				// Alone, the scope brings no reads.
 				session = seenClient(t, server, scope, "2026-07-28")
@@ -63,7 +63,7 @@ func TestSendScopes(t *testing.T) {
 					session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
 					requireCatalog(t, session, readTools...)
 					requireRefused(t, session, scopedWriters...)
-					requireStatus(t, session, false, false, "")
+					requireStatus(t, session, false, false, false, "")
 				}
 			})
 		}
