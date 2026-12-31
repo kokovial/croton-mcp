@@ -80,8 +80,6 @@ func TestCleanupPreviewBounds(t *testing.T) {
 	}
 	requireOutcomes(t, callTool(t, session, previewCleanupTool, previewArgs(fifty, unstarMailTool)), fifty, want...)
 
-	// A summary sends one EXAMINE and one flags-only FETCH, and nothing that
-	// reads a body or writes.
 	sent := len(server.Commands())
 	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 101, 999}, previewSummary)), 1, 1, 1, 1, 1)
 	requireOneFlagRead(t, server.Commands()[sent:])
