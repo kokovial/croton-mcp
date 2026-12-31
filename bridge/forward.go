@@ -291,6 +291,12 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		plan.omissions.AttachedMessages++
 		return nil
 	}
+	// Beside a converted body, only what list_attachments lists is a file. An
+	// inline resource with an absent, empty or unreadable file name is not.
+	if plan.section != nil && plan.section.source == TextSourceHTML && entity.disposition != "attachment" &&
+		entity.dispositionParameters["filename"] == "" && entity.parameters["name"] == "" {
+		return errorCode(CodeUnsupported)
+	}
 	if attached {
 		plan.omitFile(path)
 		return nil
@@ -358,11 +364,6 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 	default:
 		if parent != mixed || strings.HasPrefix(entity.mediaType, "multipart/") ||
 			strings.HasPrefix(entity.mediaType, "text/") || strings.HasPrefix(entity.mediaType, "message/") {
-			return errorCode(CodeUnsupported)
-		}
-		// Beside a converted body, an inline resource with no file name is not
-		// a file attachment, and list_attachments does not show it.
-		if plan.section != nil && plan.section.source == TextSourceHTML {
 			return errorCode(CodeUnsupported)
 		}
 		plan.omitFile(path)

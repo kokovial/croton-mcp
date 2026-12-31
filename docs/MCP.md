@@ -2560,7 +2560,7 @@ The HTML must be the whole message, or the first part of a top-level
 `multipart/mixed` body followed only by files, at least one. Any other form
 returns `unsupported`, including `multipart/related`, `multipart/alternative`
 with only HTML, a second inline text body, an attached message and an inline
-image or other resource with no file name, even with
+image or other resource with no file name or an empty one, even with
 `omitUnselected: true`. Files follow the consent and `partIds` rules above.
 
 The HTML has the same size limit, header checks and strict decoding as plain
@@ -2586,11 +2586,13 @@ This line stands above the forwarded-message header:
   adjacent breaks give one line end. Each `li` starts with `- `, and a tab
   separates the cells of a row. A `p`, `div`, `br`, heading, `tr` or `pre`
   that opens a list item, or a cell after the first, adds no line end there,
-  but one that ends a cell still puts the next cell on a new line.
+  and one that ends a cell adds none before the next cell's tab.
 - Every other element is inline. Markup that HTML itself treats as plain
   text, such as the content of `iframe` or `textarea`, is kept as written,
   with any address in it.
-- Whitespace in `pre` is kept. Elsewhere each run becomes one space.
+- Whitespace in `pre` is kept, except one line end directly after the opening
+  tag, which HTML does not count as content. Elsewhere each run becomes one
+  space.
 - Text is never truncated. With its notice and quote it must fit the limit of
   16 384 bytes above.
 

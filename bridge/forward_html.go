@@ -37,7 +37,7 @@ type forwardRenderer struct {
 }
 
 func (out *forwardRenderer) render(node *html.Node, pre bool) {
-	block := false
+	block, cell, start := false, false, out.text.Len()
 	switch node.Type {
 	case html.TextNode:
 		out.write(node.Data, pre)
@@ -59,6 +59,7 @@ func (out *forwardRenderer) render(node *html.Node, pre bool) {
 				out.flush()
 				out.prefix = "\t"
 			}
+			cell = true
 		case "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "pre":
 			out.lineBreak()
 			block = true
@@ -68,6 +69,11 @@ func (out *forwardRenderer) render(node *html.Node, pre bool) {
 
 	for child := range node.ChildNodes() {
 		out.render(child, pre)
+	}
+	// The tab or the row's own break follows a cell, not a break that ends its
+	// content. A break still pending before an empty cell starts the row.
+	if cell && out.text.Len() > start {
+		out.brk = false
 	}
 	if block {
 		// An empty item or last cell still shows its marker.

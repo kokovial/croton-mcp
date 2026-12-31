@@ -40,13 +40,13 @@ func forwardQuote(text string) string {
 const forwardDraftAccepted = `{"event":"tool_call","tool":"create_forward_draft","outcome":"accepted","client_id":"o","client_name":""}` + "\n"
 
 // plainDraftText requires literal to be one plain quoted-printable message
-// with no To or Cc, and returns its decoded text.
-func plainDraftText(t *testing.T, literal string) string {
+// with exactly the To given, if any, and no Cc, and returns its decoded text.
+func plainDraftText(t *testing.T, literal string, to ...string) string {
 	t.Helper()
 	msg, err := mail.ReadMessage(strings.NewReader(literal))
 	requireForwardSetup(t, err)
-	if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || len(msg.Header["To"]) != 0 || len(msg.Header["Cc"]) != 0 || len(msg.Header["Bcc"]) != 0 {
-		t.Fatalf("unaddressed draft header = %v", msg.Header)
+	if msg.Header.Get("Content-Type") != "text/plain; charset=UTF-8" || !slices.Equal(msg.Header["To"], to) || len(msg.Header["Cc"]) != 0 || len(msg.Header["Bcc"]) != 0 {
+		t.Fatalf("draft header = %v, want To %v", msg.Header, to)
 	}
 	text, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
 	requireForwardSetup(t, err)
@@ -464,7 +464,8 @@ func TestCreateForwardDraft(t *testing.T) {
 	})
 
 	// An HTML-only source, whose meta charset contradicts its MIME one, is
-	// saved once as text under the notice and reopens by its ID.
+	// saved once as text under the notice and reopens by its ID. The draft has
+	// a recipient, without which no submission could reach SMTP.
 	t.Run("Convert", func(t *testing.T) {
 		const source = "From: source@sender.test\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\nSubject: Receipt\r\nMIME-Version: 1.0\r\n" +
 			"Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
@@ -481,12 +482,12 @@ func TestCreateForwardDraft(t *testing.T) {
 			"First café, bold text\nSecond & caption\nHidden text\n- One\n- Two\nTotal\t€ 5\n  a\n\n    b"
 		server, peer, session, sourceID := forwardMailbox(t, source)
 		id := requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{
-			"messageId": sourceID, "text": "My note", "convertHtml": true, "returnId": true}), 0)
+			"messageId": sourceID, "to": forwardTo, "text": "My note", "convertHtml": true, "returnId": true}), 0)
 		appended := server.Appended()
 		if len(appended) != 1 {
 			t.Fatalf("%d complete APPENDs, want one", len(appended))
 		}
-		if text := plainDraftText(t, appended[0]); text != strings.ReplaceAll(want, "\n", "\r\n") {
+		if text := plainDraftText(t, appended[0], forwardTo); text != strings.ReplaceAll(want, "\n", "\r\n") {
 			t.Fatalf("text = %q, want %q", text, want)
 		}
 		var message getMessageResult
@@ -520,6 +521,7 @@ func TestCreateForwardDraft(t *testing.T) {
 		for _, tc := range []struct{ source, want string }{
 			{"<ul><li></li><li>a<ol><li>b</ol></ul>c", "- \n- a\n- b\nc"},
 			{"<table><tr><td>a<td><th>b<tr><td><td></table>", "a\t\tb\n\t"},
+			{"a<table><tr><td><p>Item</p></td><td><p>Price<br></p></td></tr><tr><td><p></p></td><td><p>b</p><p>c</p></td><td>d</td></tr></table>e", "a\nItem\tPrice\n\tb\nc\td\ne"},
 			{"<h1>a</h1><br><br><div><div>b</div></div>c<br>d", "a\nb\nc\nd"},
 			{"a<i> </i>b <noscript>no</noscript><template>no</template><!-- no --> c", "a b c"},
 			{"<li><pre>  a\tb  \r\n</pre>c", "-   a\tb  \n\nc"},
@@ -594,6 +596,7 @@ func TestCreateForwardDraft(t *testing.T) {
 			{"control reference", html("<p>a&#27;[2J</p>"), htmlHeader, "<p>a&#27;[2J</p>", errUnsupported, append(header, sectionPeek("1", len("<p>a&#27;[2J</p>")))},
 			{"two HTML bodies", multiStructure("mixed", html(body), html(body)), mixedHeader, body, errUnsupported, structureRead},
 			{"unnamed inline image", multiStructure("mixed", html(body), image), mixedHeader, body, errUnsupported, structureRead},
+			{"empty inline file name", multiStructure("mixed", html(body), strings.Replace(image, `("inline" NIL)`, `("inline" ("filename" ""))`, 1)), mixedHeader, body, errUnsupported, structureRead},
 			{"HTML then plain", multiStructure("mixed", html(body), plainStructure("ok")), mixedHeader, body, errUnsupported, structureRead},
 			{"mixed without a file", multiStructure("mixed", html(body)), mixedHeader, body, errUnsupported, structureRead},
 			{"attached message", multiStructure("mixed", html(body), nestedMessage), mixedHeader, body, errUnsupported, structureRead},
