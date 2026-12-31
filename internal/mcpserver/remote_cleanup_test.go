@@ -166,31 +166,31 @@ func TestRemoteCleanupPlans(t *testing.T) {
 	// A summary or inspection of other UIDs issues no plan and leaves the
 	// caller's pending one, which apply_cleanup refuses to run under either
 	// action and then still applies once.
-	for action, want := range map[string]string{
-		previewSummary: `{"read":1,"unread":1,"starred":1,"unstarred":1,"notFound":1}`,
-		previewInspect: `{"results":[{"uid":102,"readState":"read","starred":true},{"uid":105,"readState":"unread","starred":false},{"uid":999,"outcome":"not_found"}]}`,
+	for _, tc := range []struct{ name, action, want string }{
+		{"Summary", previewSummary, `{"read":1,"unread":1,"starred":1,"unstarred":1,"notFound":1}`},
+		{"Inspect", previewInspect, `{"results":[{"uid":102,"readState":"read","starred":true},{"uid":105,"readState":"unread","starred":false},{"uid":999,"outcome":"not_found"}]}`},
 	} {
-		t.Run(action, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
 			before := server.Snapshot()
 			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "both.test", "2026-07-28")
 			uids := []uint32{101, 103}
 			handle := previewPlan(t, session, uids, markReadTool)
-			result := callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 105, 999}, action))
-			if got := resultText(t, result); result.IsError || got != want {
-				t.Fatalf("%s = %s, want %s", action, got, want)
+			result := callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 105, 999}, tc.action))
+			if got := resultText(t, result); result.IsError || got != tc.want {
+				t.Fatalf("%s = %s, want %s", tc.action, got, tc.want)
 			}
 
 			for name, listed := range map[string]bool{previewCleanupTool: true, applyCleanupTool: false} {
 				properties := listedTool(t, session, name).InputSchema.(map[string]any)["properties"].(map[string]any)
-				if actions := properties["action"].(map[string]any)["enum"].([]any); slices.Contains(actions, any(action)) != listed {
-					t.Fatalf("%s actions = %v, want %s listed %v", name, actions, action, listed)
+				if actions := properties["action"].(map[string]any)["enum"].([]any); slices.Contains(actions, any(tc.action)) != listed {
+					t.Fatalf("%s actions = %v, want %s listed %v", name, actions, tc.action, listed)
 				}
 			}
 			commands := len(server.Commands())
-			requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, action)), errInvalidArgument)
+			requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, tc.action)), errInvalidArgument)
 			if len(server.Commands()) != commands {
-				t.Fatalf("applying %s reached Bridge", action)
+				t.Fatalf("applying %s reached Bridge", tc.action)
 			}
 			requireState(t, server, before)
 
