@@ -1242,6 +1242,13 @@ limits apply to every tool that submits mail: `send_mail`,
 `reply_mail_with_attachments`, both `send_forward` tools,
 `forward_with_attachments`, `send_draft` and a `mailto` `unsubscribe`.
 
+### Delivered file order
+
+Croton submits files to Bridge in the order the caller approved: files 1, 2
+and 3 go into the message as 1, 2 and 3. Proton Bridge or Proton may still
+deliver them in another order, which Croton does not control. A different
+order alone does not mean the send failed and is not a reason to send again.
+
 ### `send_mail_with_attachments`
 
 `send_mail_with_attachments` sends one new message with the caller's text,
@@ -1356,7 +1363,8 @@ duplicate, stale, unsupported or oversize selection, a refused name and a
 failed read, so a
 corrected call can still use the last slot. Once reserved, the slot stays
 spent whatever the outcome. After `unknown`, Croton never resends; check Sent
-yourself.
+yourself. The files may arrive in another order; see
+[Delivered file order](#delivered-file-order).
 
 ### `reply_mail`
 
@@ -1514,7 +1522,8 @@ approval, the HTTP bearer checks and write slot, the shared daily quota, the
 outcomes and the never-resend rule are those of `send_mail_with_attachments`:
 Croton reserves the call's one slot only at submission, a refusal before that
 point spends none, and after `unknown` Croton never resends; check Sent
-yourself.
+yourself. The files may arrive in another order; see
+[Delivered file order](#delivered-file-order).
 
 ### `forward_with_attachments`
 
@@ -1616,7 +1625,9 @@ Any other refusal returns only its error code. Annotations, approval, the HTTP b
 checks and write slot, the shared daily quota, the outcomes and the
 never-resend rule are those of `send_mail_with_attachments`: Croton reserves
 the call's one slot only at submission, a refusal before that point spends
-none, and after `unknown` Croton never resends; check Sent yourself.
+none, and after `unknown` Croton never resends; check Sent yourself. The
+files may arrive in another order; see
+[Delivered file order](#delivered-file-order).
 
 ### `reply_all_mail`
 
@@ -1735,7 +1746,8 @@ slot. The client's approval of `reply_all_mail`, including an existing
 **Always allow**, also covers calls with `partIds` and `partMetadata`,
 which then send the selected files under the approved names without the
 owner seeing them, so show the user the final ordered selection with its
-names before the call, as for `reply_mail_with_attachments`.
+names before the call, as for `reply_mail_with_attachments`. The files may
+arrive in another order; see [Delivered file order](#delivered-file-order).
 
 ### `send_draft`
 
@@ -1905,7 +1917,8 @@ before SMTP, even when it matches. The login, session, quota, outcome and
 no-resend rules are those of a plain draft, so a lost final
 reply is `unknown`, spends the slot and is never resent. Reading a large
 draft runs within `imap.commandTimeoutMs`, and submitting it within the time
-limits of [`send_mail`](#send_mail).
+limits of [`send_mail`](#send_mail). The files may arrive in another order;
+see [Delivered file order](#delivered-file-order).
 
 #### Example: send a draft from an approved address
 
@@ -3500,6 +3513,13 @@ Even when `truncated` is false, `matched` says nothing of mail outside the
 inspected messages, and no reason is grounds to send again. A transport or
 protocol failure returns an error, never `not_seen`, and the check is not
 retried on a new login.
+
+`not_seen` covers only Sent: no other mailbox is checked, and a filter may
+have moved the copy elsewhere. When [`list_folders`](#list_folders) shows All
+Mail, searching it with [`search_mail`](#search_mail) is a better second look
+than checking Sent again. A hit there may be a draft or a received copy, and
+is not proof of delivery. Finding nothing there is still no reason to send
+again.
 
 ### `apply_cleanup`
 
