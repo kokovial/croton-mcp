@@ -712,8 +712,9 @@ Bridge command. So does `subjectAny` spelled in another case, or beside any
 argument that is.
 
 For example, these `search_mail` arguments find January's invoices or
-receipts from either shop that carry a PDF. Read the bodies of the results
-with [`get_messages`](#get_messages):
+receipts from either shop with an attachment filename that contains `.pdf`,
+which `invoice.pdf.zip` also does. Read the bodies of the results with
+[`get_messages`](#get_messages):
 
 ```json
 {

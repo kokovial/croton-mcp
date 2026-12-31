@@ -632,9 +632,14 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 }
 
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
-// sealed payload carries.
+// sealed payload carries. SubjectAny is added only when present, so cursors
+// issued without it keep their encoding.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
-	encoded, err := json.Marshal([]any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.Starred, query.LargerThan, query.SmallerThan, query.HasAttachments, query.AttachmentName, query.SenderAny, query.ExcludeSubject, query.SubjectAny})
+	fields := []any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.Starred, query.LargerThan, query.SmallerThan, query.HasAttachments, query.AttachmentName, query.SenderAny, query.ExcludeSubject}
+	if len(query.SubjectAny) > 0 {
+		fields = append(fields, query.SubjectAny)
+	}
+	encoded, err := json.Marshal(fields)
 	if err != nil {
 		return nil, errorCode(CodeInvalidRequest)
 	}

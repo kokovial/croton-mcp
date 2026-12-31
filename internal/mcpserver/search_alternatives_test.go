@@ -12,10 +12,10 @@ import (
 )
 
 // requireAlternativeSearches checks that each UID SEARCH among commands
-// starts with a UID window and carries one disjunction of the senders as
-// nested ORs and, when exclude is set, one negation, and returns how many
-// were sent.
-func requireAlternativeSearches(t *testing.T, commands []testkit.Command, senders int, exclude bool) int {
+// starts with a UID window and carries one disjunction of the senders and one
+// of the subjects, when there are any, as nested ORs and, when exclude is
+// set, one negated subject, and returns how many were sent.
+func requireAlternativeSearches(t *testing.T, commands []testkit.Command, senders, subjects int, exclude bool) int {
 	t.Helper()
 
 	searches := uidSearches(commands)
@@ -28,8 +28,8 @@ func requireAlternativeSearches(t *testing.T, commands []testkit.Command, sender
 			negations = 1
 		}
 		if len(fields) < 5 || fields[3] != "UID" || !strings.Contains(fields[4], ":") ||
-			count("FROM") != senders || count("OR") != senders-1 || count("NOT") != negations {
-			t.Fatalf("searched %q, want one UID window, %d FROM alternatives and %d NOT", strings.Join(fields, " "), senders, negations)
+			count("FROM") != senders || count("SUBJECT") != subjects+negations || count("OR") != max(senders-1, 0)+max(subjects-1, 0) || count("NOT") != negations {
+			t.Fatalf("searched %q, want one UID window, %d FROM alternatives, %d SUBJECT alternatives and %d NOT", strings.Join(fields, " "), senders, subjects, negations)
 		}
 	}
 	return len(searches)
@@ -37,6 +37,95 @@ func requireAlternativeSearches(t *testing.T, commands []testkit.Command, sender
 
 func TestSearchAlternatives(t *testing.T) {
 	t.Parallel()
+
+	// Invoices or receipts from A or B, without the newsletter, come back once
+	// each, newest first, through one SEARCH in each of two windows.
+	t.Run("SubjectAny", func(t *testing.T) {
+		t.Parallel()
+
+		inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 7403}
+		for _, seed := range []struct {
+			uid           uint32
+			from, subject string
+		}{
+			{10, "orders@shopa.test", "Receipt 10"},
+			{20, "orders@shopc.test", "Invoice 20"},
+			{30, "orders@shopb.test", "Your invoice and receipt"},
+			{40, "orders@shopa.test", "Shipping notice"},
+			{20010, "orders@shopb.test", "Invoice 20010"},
+			{20020, "orders@shopa.test", "Newsletter: invoice tips"},
+			{20030, "orders@shopa.test, orders@shopb.test", "Receipt for invoice 20030"},
+			{20040, "orders@shopc.test", "Receipt for invoice 20040"},
+		} {
+			inbox.Messages = append(inbox.Messages, testkit.MessageSeed{UID: seed.uid, Body: fmt.Sprintf("From: %s\r\nSubject: %s\r\n\r\nSynthetic body.\r\n", seed.from, seed.subject)})
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
+		session := connectTestClient(t, Options{Mail: adapter})
+
+		before := len(server.Commands())
+		page := searchPage(t, session, map[string]any{"mailbox": "INBOX", "senderAny": []string{"shopa.test", "shopb.test"}, "subjectAny": []string{"invoice", "receipt"}, "excludeSubject": "newsletter"})
+		if got := resultUIDs(page); !slices.Equal(got, []uint32{20030, 20010, 30, 10}) || page.Truncated {
+			t.Fatalf("UIDs %v (truncated %v), want [20030 20010 30 10]", got, page.Truncated)
+		}
+		if windows := requireAlternativeSearches(t, requireWire(t, server, before, false), 2, 2, true); windows != 2 {
+			t.Fatalf("sent %d UID SEARCH commands, want 2", windows)
+		}
+	})
+
+	// A cursor resumes under another limit without a gap, and is bound to the
+	// ordered phrases on both tools, in a later folder too.
+	t.Run("SubjectCursor", func(t *testing.T) {
+		t.Parallel()
+
+		mailbox := func(name string, uidValidity uint32) testkit.MailboxSeed {
+			seed := testkit.MailboxSeed{Name: name, UIDValidity: uidValidity}
+			for uid, subject := range []string{"Invoice", "Receipt", "Notice", "Invoice receipt", "Statement", "Receipt", "Invoice"} {
+				seed.Messages = append(seed.Messages, testkit.MessageSeed{UID: uint32(uid + 1), Body: selectedBody(subject, "Synthetic")})
+			}
+			return seed
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("INBOX", 7404), mailbox("Archive", 7405)}}})
+		session := connectTestClient(t, Options{Mail: adapter})
+		phrases := []string{"invoice", "receipt", "statement"}
+		want := []uint32{7, 6, 5, 4, 2, 1}
+
+		first := searchPage(t, session, map[string]any{"mailbox": "INBOX", "subjectAny": phrases, "limit": 1})
+		second := searchPage(t, session, map[string]any{"mailbox": "INBOX", "subjectAny": phrases, "limit": 3, "cursor": first.NextCursor})
+		rest := searchPage(t, session, map[string]any{"mailbox": "INBOX", "subjectAny": phrases, "cursor": second.NextCursor})
+		if got := slices.Concat(resultUIDs(first), resultUIDs(second), resultUIDs(rest)); !slices.Equal(got, want) || len(first.Results) != 1 || len(second.Results) != 3 || rest.NextCursor != "" {
+			t.Fatalf("search_mail pages = UIDs %v, cursor %q, want %v", got, rest.NextCursor, want)
+		}
+
+		mailboxes := []string{"INBOX", "Archive"}
+		started := searchFolders(t, session, map[string]any{"mailboxes": mailboxes, "subjectAny": phrases, "limitPerFolder": 2})
+		cursors := []map[string]string{folderCursor("INBOX", started.Folders[0].NextCursor), folderCursor("Archive", started.Folders[1].NextCursor)}
+		resumed := searchFolders(t, session, map[string]any{"mailboxes": mailboxes, "subjectAny": phrases, "limitPerFolder": 5, "cursors": cursors})
+		for index, row := range resumed.Folders {
+			if got := slices.Concat(folderUIDs(started.Folders[index]), folderUIDs(row)); !slices.Equal(got, want) || len(started.Folders[index].Results) != 2 || row.NextCursor != "" {
+				t.Fatalf("%s pages = UIDs %v, cursor %q, want %v", row.Mailbox, got, row.NextCursor, want)
+			}
+		}
+
+		// A cursor issued without phrases does not resume with them.
+		plain := searchPage(t, session, map[string]any{"mailbox": "Archive", "limit": 1}).NextCursor
+		before := len(server.Commands())
+		requireToolError(t, callTool(t, session, "search_mail", map[string]any{"mailbox": "Archive", "subjectAny": phrases, "cursor": plain}), errInvalidArgument)
+		for _, changed := range [][]string{{"invoice", "receipt", "notice"}, {"receipt", "invoice", "statement"}, {"invoice", "receipt"}, nil} {
+			mail := map[string]any{"mailbox": "INBOX", "cursor": first.NextCursor}
+			folders := map[string]any{"mailboxes": mailboxes, "cursors": cursors}
+			// Only the later folder has a cursor.
+			later := map[string]any{"mailboxes": mailboxes, "cursors": cursors[1:]}
+			if changed != nil {
+				mail["subjectAny"], folders["subjectAny"], later["subjectAny"] = changed, changed, changed
+			}
+			requireToolError(t, callTool(t, session, "search_mail", mail), errInvalidArgument)
+			requireToolError(t, callTool(t, session, searchFoldersTool, folders), errInvalidArgument)
+			requireToolError(t, callTool(t, session, searchFoldersTool, later), errInvalidArgument)
+		}
+		if commands := server.Commands()[before:]; len(commands) != 0 {
+			t.Fatalf("a mismatched cursor reached the wire: %+v", commands)
+		}
+	})
 
 	// INBOX holds a receipt from A, a newsletter from A, a receipt from B, a
 	// receipt from C, a receipt whose From names both A and B, and a
@@ -84,7 +173,7 @@ func TestSearchAlternatives(t *testing.T) {
 	if got := resultUIDs(page); !slices.Equal(got, []uint32{105, 103, 101}) || page.Truncated {
 		t.Fatalf("alternatives = UIDs %v (truncated %v), want [105 103 101]", got, page.Truncated)
 	}
-	if windows := requireAlternativeSearches(t, server.Commands()[before:], 2, true); windows != 1 {
+	if windows := requireAlternativeSearches(t, server.Commands()[before:], 2, 0, true); windows != 1 {
 		t.Fatalf("alternatives sent %d UID SEARCH commands, want 1", windows)
 	}
 
@@ -111,7 +200,7 @@ func TestSearchAlternatives(t *testing.T) {
 	if len(intersection) != 20 || intersection[0]-intersection[len(intersection)-1] < 100 || !slices.Equal(got, intersection) {
 		t.Fatalf("intersection pages = UIDs %v, want %v", got, intersection)
 	}
-	if windows := requireAlternativeSearches(t, server.Commands()[before:], 4, false); windows == 0 {
+	if windows := requireAlternativeSearches(t, server.Commands()[before:], 4, 0, false); windows == 0 {
 		t.Fatal("intersection sent no UID SEARCH")
 	}
 	for _, search := range uidSearches(server.Commands()[before:]) {
@@ -120,9 +209,9 @@ func TestSearchAlternatives(t *testing.T) {
 		}
 	}
 
-	// A cursor is bound to each filter, the order of its terms included.
+	// A cursor is bound to both filters, the order of senderAny included.
 	limited := maps.Clone(alternatives)
-	limited["subjectAny"], limited["limit"] = []string{"receipt 103", "receipt 105"}, 1
+	limited["limit"] = 1
 	var first wireSearch
 	callJSON(t, session, "search_mail", limited, &first)
 	if got := resultUIDs(first); !slices.Equal(got, []uint32{105}) || first.NextCursor == "" {
@@ -159,9 +248,6 @@ func TestSearchAlternatives(t *testing.T) {
 		{"senderAny": []string{"shopb.test", "shopa.test"}},
 		{"senderAny": []string{"shopa.test", "shopc.test"}},
 		{"senderAny": nil},
-		{"subjectAny": []string{"receipt 105", "receipt 103"}},
-		{"subjectAny": []string{"receipt 103", "receipt 101"}},
-		{"subjectAny": nil},
 		{"senderAny": nil, "sender": "shopa.test"},
 		{"excludeSubject": "receipt"},
 		{"excludeSubject": nil},
