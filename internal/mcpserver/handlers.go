@@ -1165,7 +1165,6 @@ type selectDigestResult struct {
 	Truncated     bool            `json:"truncated,omitempty"`
 }
 
-// digestSender is one exact From string and how many sampled messages carry it.
 type digestSender struct {
 	From  string `json:"from"`
 	Count int    `json:"count"`
