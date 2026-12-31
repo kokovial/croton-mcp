@@ -528,8 +528,7 @@ read-only `preview_forward` (see
 [MCP.md](MCP.md#preview_forward)), and one paired with both `mail.read` and
 either `mail.send` or `mail.send.unsubscribe` the read-only
 `preview_unsubscribe` (see [MCP.md](MCP.md#preview_unsubscribe)), which shows
-where an unsubscribe request would go; a client already paired for both
-permissions needs no new pairing. Request every group the
+where an unsubscribe request would go. Request every group the
 client needs when pairing: a tool that later joins an approved group, such as
 `save_attachment` after you name an export directory, needs no new pairing,
 but a group you did not approve does. A client paired before groups for any
