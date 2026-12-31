@@ -865,6 +865,8 @@ func TestMessageHeadersOnly(t *testing.T) {
 		headersOnlySeed(4, filler, "Cc: <late@cc.test>\r\n"),
 		headersOnlySeed(5),
 		headersOnlySeed(6, repeatedCc, references),
+		// The two Cc fields are the 4th and the 101st.
+		headersOnlySeed(7, "Cc: <first@cc.test>\r\n", strings.Repeat("X-Filler: synthetic\r\n", 96), "Cc: <second@cc.test>\r\n"),
 	}}
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
 	var audit auditLog
@@ -914,26 +916,39 @@ func TestMessageHeadersOnly(t *testing.T) {
 			t.Fatalf("headers = %+v, want %+v", headers, want)
 		}
 
-		var fields map[string]json.RawMessage
+		var fields, headerFields map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(text), &fields); err != nil {
 			t.Fatal(err)
 		}
 		if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, []string{"headers", "headersOnly", "id", "mailbox", "size", "truncation", "uid", "uidvalidity"}) {
 			t.Fatalf("result fields = %q", keys)
 		}
-		if strings.Contains(text, "hidden@bcc.test") {
+		if err := json.Unmarshal(fields["headers"], &headerFields); err != nil {
+			t.Fatal(err)
+		}
+		if keys := slices.Sorted(maps.Keys(headerFields)); !slices.Equal(keys, []string{"cc", "date", "from", "inReplyTo", "messageId", "references", "subject", "to"}) {
+			t.Fatalf("header fields = %q", keys)
+		}
+		if strings.Contains(text, "Hidden") || strings.Contains(text, "hidden@bcc.test") {
 			t.Fatalf("header read showed Bcc: %s", text)
 		}
 	})
 
 	t.Run("Truncation", func(t *testing.T) {
-		for uid, want := range map[uint32]messageTruncation{2: {Headers: true}, 3: {References: true}, 4: {HeaderCount: true}, 6: {Headers: true, References: true}} {
+		for uid, want := range map[uint32]messageTruncation{2: {Headers: true}, 3: {References: true}, 4: {HeaderCount: true}, 6: {Headers: true, References: true}, 7: {Headers: true, HeaderCount: true}} {
 			text, headers := read(t, uid)
 			if headers.Truncation != want || !headers.Truncated || headers.Headers.To != "Reader <reader@croton.test>" || strings.Contains(text, "@cc.test") {
 				t.Fatalf("UID %d = %s", uid, text)
 			}
 			var full getMessageResult
 			callJSON(t, session, "get_message", map[string]any{"messageId": ids[uid]}, &full)
+			if uid == 7 {
+				// The ordinary read looks for a repeated Cc only in the kept fields.
+				if full.Headers.Cc != "<first@cc.test>" || full.Truncation != (messageTruncation{HeaderCount: true}) {
+					t.Fatalf("UID 7 ordinary read = %+v", full)
+				}
+				full.Headers.Cc, full.Truncation.Headers = "", true
+			}
 			if !reflect.DeepEqual(headers.Headers, full.Headers) || headers.Truncation != full.Truncation {
 				t.Fatalf("UID %d = %s, ordinary read %+v", uid, text, full)
 			}
@@ -962,7 +977,7 @@ func TestMessageHeadersOnly(t *testing.T) {
 				texts = append(texts, resultText(t, callTool(t, session, "get_message", arguments)))
 				transcripts = append(transcripts, fetchTranscript(server, before))
 			}
-			if texts[0] != texts[1] || !slices.Equal(transcripts[0], transcripts[1]) || !strings.Contains(texts[0], bodySentinel) || strings.Contains(texts[0], `"linkStatus"`) != links {
+			if texts[0] != texts[1] || !slices.Equal(transcripts[0], transcripts[1]) || !strings.Contains(texts[0], bodySentinel) || strings.Contains(texts[0], "headersOnly") || strings.Contains(texts[0], `"linkStatus"`) != links {
 				t.Fatalf("headersOnly false changed the read with includeLinks %v: %s / %s", links, texts[0], texts[1])
 			}
 		}

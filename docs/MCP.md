@@ -857,9 +857,11 @@ body section is fetched, and no flag changes. The result holds only
 `links` and `linkStatus` are absent, which says nothing about whether the
 message has them. `headers` is what a full read returns, and `truncation`
 holds only `headers`, `headerCount` and `references`, set as in a full read,
-so a repeated Cc still omits `cc` and sets `headers`. A header that a full
-read refuses fails here with the same code, a stale ID fails with `stale_id`,
-and neither falls back to a full read.
+so a repeated Cc still omits `cc` and sets `headers`. The one difference is
+that a Cc repeated beyond the 100 fields does so too, where a full read looks
+only at the fields it keeps. A header that a full read refuses fails here with
+the same code, a stale ID fails with `stale_id`, and neither falls back to a
+full read.
 
 ```json
 {"messageId": "MESSAGE-ID", "headersOnly": true}
