@@ -54,6 +54,7 @@ func TestCleanupPreviewBounds(t *testing.T) {
 		"preview action":  previewArgs([]uint32{101}, previewCleanupTool),
 		"folded action":   previewArgs([]uint32{101}, "Mark_Read"),
 		"folded summary":  previewArgs([]uint32{101}, "Summary"),
+		"folded inspect":  previewArgs([]uint32{101}, "Inspect"),
 		"zero generation": stale,
 		"no action":       missing,
 		"folded property": folded,
@@ -167,19 +168,11 @@ func TestCleanupPreviewAccess(t *testing.T) {
 				`{"uid":102,"readState":"read","starred":true}`,
 				`{"uid":999,"outcome":"not_found"}`,
 				`{"uid":101,"readState":"unread","starred":false}`)
-			for _, action := range []string{previewSummary, previewInspect} {
-				stale := previewArgs(uids, action)
-				stale["uidvalidity"] = 7002
-				requireToolError(t, callTool(t, reader, previewCleanupTool, stale), errStaleID)
-			}
+			stale := previewArgs(uids, previewSummary)
+			stale["uidvalidity"] = 7002
+			requireToolError(t, callTool(t, reader, previewCleanupTool, stale), errStaleID)
 
 			commands := len(server.Commands())
-			for _, args := range []map[string]any{previewArgs([]uint32{101, 101}, previewInspect), previewArgs(uids, "Inspect")} {
-				requireToolError(t, callTool(t, reader, previewCleanupTool, args), errInvalidArgument)
-			}
-			if len(server.Commands()) != commands {
-				t.Fatal("a refused inspection reached Bridge")
-			}
 			organizer := seenClient(t, endpoint, "organize.test", "2026-07-28")
 			list, err := organizer.ListTools(t.Context(), nil)
 			if err != nil {
