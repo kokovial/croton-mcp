@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -568,6 +570,24 @@ func uploadBatch(n int) []sentFile {
 	return files
 }
 
+// stageBatch keeps files in the free slot, as every upload route does, and
+// returns their upload ID.
+func stageBatch(t *testing.T, uploads *DraftUploads, files []sentFile) string {
+	t.Helper()
+	names, contents := make([]string, len(files)), make([][]byte, len(files))
+	for index, file := range files {
+		names[index], contents[index] = file.filename, file.content
+	}
+	if !uploads.Reserve() {
+		t.Fatal("the upload slot is occupied")
+	}
+	upload, ok := uploads.Keep(t.Context(), names, contents, nil)
+	if !ok {
+		t.Fatal("the upload was refused")
+	}
+	return upload.ID
+}
+
 // requireHeldBatch takes the batch id names and requires it to hold
 // exactly the contents of files, in order.
 func (x *uploadFixture) requireHeldBatch(t *testing.T, id string, files []sentFile) {
@@ -755,6 +775,196 @@ func TestDraftUploadBatch(t *testing.T) {
 		requireToolError(t, callTool(t, session, createDraftTool, uploadArgs(id)), errNotFound)
 		x.requireNoBridge(t, "a retry after an unknown save")
 		x.requireEmpty(t, "an unknown save")
+	})
+
+	// edit_draft takes a batch only for a caller that may also create a draft,
+	// checked before the take and as each command is dispatched.
+	t.Run("EditAuthority", func(t *testing.T) {
+		f, draft := editDraftFixture(t, true)
+		f.setDraftParts("Hello", filePart("report.pdf", "application/pdf", uploadedReport(0)))
+		x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter, nil)}
+		const replaces, writes = "mail.read,mail.organize.replace_drafts", "mail.organize.replace_drafts,mail.draft"
+		// Bearer checks past the first passes, when it is not negative, see
+		// only the grants narrowed names.
+		var narrowed atomic.Value
+		var passes, checks atomic.Int32
+		narrow := func(left string, after int32) {
+			narrowed.Store(left)
+			checks.Store(0)
+			passes.Store(after)
+		}
+		narrow("", -1)
+		settings := owneroauth.Settings{RemoteWrites: true}
+		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if after := passes.Load(); checks.Add(1) > after && after >= 0 {
+				token = narrowed.Load().(string)
+			}
+			return grantAccess(settings)(token)
+		}
+		var audit auditLog
+		server := httpEndpoint(t, f.store.adapter, settings, nil, "", x.uploads, audit.Auditor(), access, 10*time.Second)
+		editor, writer, both := seenClient(t, server, replaces, "2026-07-28"), seenClient(t, server, writes, "2026-07-28"), seenClient(t, server, "mail.read,"+writes, "2026-07-28")
+		files := uploadBatch(2)
+		staged := func(id string) map[string]any {
+			args := editPartsArgs(draft)
+			args["text"], args["uploadId"] = partsText, id
+			return args
+		}
+		receipt := func(id string) map[string]any {
+			args := staged(id)
+			args["returnId"] = true
+			return args
+		}
+
+		id := stageBatch(t, x.uploads, files)
+		for label, refuse := range map[string]func() *mcp.CallToolResult{
+			"an edit-only caller":            func() *mcp.CallToolResult { return callTool(t, editor, editDraftTool, staged(id)) },
+			"returnId without read access":   func() *mcp.CallToolResult { return callTool(t, writer, editDraftTool, receipt(id)) },
+			"returnId from an edit-only one": func() *mcp.CallToolResult { return callTool(t, editor, editDraftTool, receipt(id)) },
+		} {
+			audit.Reset()
+			requireToolError(t, refuse(), errAccessDenied)
+			if want := `{"event":"tool_call","tool":"edit_draft","outcome":"error","code":"access_denied","client_id":"n","client_name":""}` + "\n"; audit.String() != want {
+				t.Fatalf("audit = %q, want %q", audit.String(), want)
+			}
+			x.requireHeld(t, id, label)
+			x.requireNoBridge(t, label)
+		}
+
+		// The refused batch still works once, and an edit-only caller is
+		// refused without waiting on the write slot.
+		var contended *mcp.CallToolResult
+		f.locked(func() {
+			f.afterAppend = func() {
+				contended, _ = editor.CallTool(context.Background(), &mcp.CallToolParams{Name: editDraftTool, Arguments: staged(id)})
+			}
+		})
+		requireEditReceipt(t, callTool(t, both, editDraftTool, receipt(id)), bridge.OutcomeApplied, "")
+		f.locked(func() { f.afterAppend = nil })
+		requireToolError(t, contended, errAccessDenied)
+		requireFiles(t, requireComposedParts(t, x.requireEditParts(t, x.wholeDraftReads(), x.editMoved()...)), files)
+		requireToolError(t, callTool(t, both, editDraftTool, receipt(id)), errNotFound)
+		x.requireNoBridge(t, "a replay")
+
+		// Expiry, a closed session and another login each end a batch.
+		id = stageBatch(t, x.uploads, files)
+		x.setClock(func() time.Time { return time.Now().Add(draftUploadLifetime) })
+		requireToolError(t, callTool(t, writer, editDraftTool, staged(id)), errNotFound)
+		x.requireNoBridge(t, "an expired batch")
+		x.setClock(time.Now)
+		for _, login := range []string{forwardLogin, draftAlias, forwardLogin} {
+			id = stageBatch(t, x.uploads, files)
+			f.login(t, login)
+			_, closed, err := f.store.adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+			f.locked(func() { f.conn.Close() })
+			waitFor(t, closed, "the Bridge client closing its session")
+			requireToolError(t, callTool(t, writer, editDraftTool, staged(id)), errNotFound)
+			x.requireNoBridge(t, "a batch of a closed session")
+			_, _, err = f.store.adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+		}
+		draft = x.draftID(t, f.client)
+
+		// So does another login after the take, before either SELECT of
+		// Drafts, the APPEND or its final byte: nothing is saved from it.
+		for at := 1; at <= 4; at++ {
+			id = stageBatch(t, x.uploads, files)
+			_, closing, err := f.store.adapter.Sender(t.Context())
+			requireForwardSetup(t, err)
+			dispatches := 0
+			switched := seenClient(t, x.endpoint(t, x.uploads, func() bool {
+				if dispatches++; dispatches == at {
+					f.login(t, draftAlias)
+					f.locked(func() { f.conn.Close() })
+					<-closing
+				}
+				return true
+			}), "organize.test", "2026-07-28")
+			requireToolError(t, callTool(t, switched, editDraftTool, staged(id)), errUnavailable)
+			if _, appended := x.takeLog(); len(appended) != 0 || dispatches != at {
+				t.Fatalf("a login change at dispatch %d saved %d drafts after %d", at, len(appended), dispatches)
+			}
+			x.requireEmpty(t, "an edit across a login change")
+			f.login(t, forwardLogin)
+		}
+
+		// A caller that loses either grant is refused by the next check,
+		// wherever that falls. Until the APPEND completes nothing is saved,
+		// and after it only the MOVE is withheld.
+		for _, left := range []string{replaces, "mail.read,mail.draft"} {
+			kept, spent, partial := 0, 0, 0
+			for after := int32(2); ; after++ {
+				id = stageBatch(t, x.uploads, files)
+				narrow(left, after)
+				result := callTool(t, writer, editDraftTool, staged(id))
+				narrow("", -1)
+				log, appended := x.takeLog()
+				moved := slices.ContainsFunc(log, func(c sessionCommand) bool { return strings.HasPrefix(c.command, "UID MOVE") })
+				if moved {
+					requireEdit(t, result, "accepted", bridge.OutcomeApplied, "")
+					break
+				}
+				if len(appended) != 0 {
+					requireEdit(t, result, "accepted", bridge.OutcomeNotAttempted, errAccessDenied)
+					partial++
+					continue
+				}
+				requireToolError(t, result, errAccessDenied)
+				if _, _, code := x.uploads.take(id, f.store.adapter, nil); code == "" {
+					if spent != 0 || len(log) != 0 {
+						t.Fatalf("with %s left after %d checks, a started edit kept the batch", left, after)
+					}
+					kept++
+				} else {
+					spent++
+				}
+			}
+			if kept == 0 || spent == 0 || partial == 0 {
+				t.Fatalf("losing all but %s kept %d batches, spent %d and stopped %d moves", left, kept, spent, partial)
+			}
+		}
+		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), draft) || strings.Contains(audit.String(), files[0].filename) {
+			t.Fatal("audit carried an identifier or filename")
+		}
+	})
+
+	// Every caller offered edit_draft where files can be staged sees uploadId
+	// and what it needs. Nowhere else is it a field.
+	t.Run("EditDiscovery", func(t *testing.T) {
+		f, draft := editDraftFixture(t, true)
+		settings := owneroauth.Settings{RemoteWrites: true}
+		staging := httpEndpoint(t, f.store.adapter, settings, nil, "", NewDraftUploads(f.store.adapter, nil), nil, grantAccess(settings), 10*time.Second)
+		plain := httpEndpoint(t, f.store.adapter, settings, nil, "", nil, nil, grantAccess(settings), 10*time.Second)
+		advertised := func(session *mcp.ClientSession) (bool, string) {
+			t.Helper()
+			tool := listedTool(t, session, editDraftTool)
+			schema, err := json.Marshal(tool.InputSchema)
+			requireForwardSetup(t, err)
+			return strings.Contains(string(schema), `"uploadId"`), tool.Description
+		}
+		for _, token := range []string{"mail.organize.replace_drafts", "mail.read,mail.organize"} {
+			if listed, description := advertised(seenClient(t, staging, token, "2026-07-28")); !listed || !strings.Contains(description, "It needs both the edit_draft and the create_draft grant") {
+				t.Fatalf("with staging, edit_draft for %s does not advertise uploadId and both grants", token)
+			}
+		}
+
+		args := editPartsArgs(draft)
+		args["uploadId"] = strings.Repeat("A", draftUploadIDLength)
+		for label, session := range map[string]*mcp.ClientSession{
+			"stdio":               organizeStdio(t, f.store.adapter, nil),
+			"HTTP":                seenClient(t, plain, "mail.read,mail.organize", "2026-07-28"),
+			"an edit-only caller": seenClient(t, plain, "mail.organize.replace_drafts", "2026-07-28"),
+		} {
+			if listed, description := advertised(session); listed || strings.Contains(description, "uploadId") {
+				t.Fatalf("without staging, edit_draft over %s advertises uploadId", label)
+			}
+			for _, returnID := range []bool{false, true} {
+				args["returnId"] = returnID
+				requireToolError(t, callTool(t, session, editDraftTool, args), errInvalidArgument)
+			}
+			f.requireNoBridge(t, "uploadId without staging")
+		}
 	})
 }
 

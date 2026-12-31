@@ -746,7 +746,7 @@ func TestDraftSaveDeadline(t *testing.T) {
 		args, err := json.Marshal(editDraftArgs(id, draftSubject, draftText))
 		requireForwardSetup(t, err)
 		started := time.Now()
-		requireEdit(t, editDraft(ctx, f.store.adapter, args, nil), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
+		requireEdit(t, editDraft(ctx, f.store.adapter, nil, args, nil), bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, "")
 		if elapsed := time.Since(started); elapsed > 5*time.Second {
 			t.Fatalf("edit_draft took %v, past the caller's deadline", elapsed)
 		}

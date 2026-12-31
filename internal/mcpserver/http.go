@@ -65,8 +65,9 @@ func (dispatch httpDispatch) readCall(method string, req mcp.Request) bool {
 // also needs mail.read. The read preview_forward is registered with
 // send_forward and needs mail.read and a scope that grants send_forward. Each
 // of owneroauth.NarrowScopes in a bearer grants only its own tools. With
-// uploads, the owner's upload slot, create_draft also takes an uploadId. A
-// public listener queues reads as bounds sets out.
+// uploads, the owner's upload slot, create_draft also takes an uploadId, and
+// so does edit_draft from a bearer that may call both. A public listener
+// queues reads as bounds sets out.
 func NewHTTP(origin string, settings owneroauth.Settings, public bool, mail Mail, dispatchWrite func(scope, token string, send func()) bool, forward *bridge.ForwardConfig, exportDir string, uploads *DraftUploads, audit *Auditor, timeout time.Duration, bounds bridge.Bounds, authorize func(string) (owneroauth.BearerAccess, bool), oauth http.Handler) (http.Handler, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" || authorize == nil || oauth == nil || timeout <= 0 {
@@ -357,8 +358,20 @@ func validForwardReceiptCall(args []byte) bool {
 
 // validEditReceiptCall is validReceiptCall for edit_draft.
 func validEditReceiptCall(args []byte) bool {
+	return validEditCall(args, func(in editDraftInput) bool { return in.ReturnID })
+}
+
+// validStagedEditCall is validEditReceiptCall for an uploadId, with or without
+// returnId.
+func validStagedEditCall(args []byte) bool {
+	return validEditCall(args, func(in editDraftInput) bool { return in.UploadID != nil })
+}
+
+// validEditCall reports whether args are a valid edit_draft call that asks
+// accepts, checked in the order validReceiptCall explains.
+func validEditCall(args []byte, asks func(editDraftInput) bool) bool {
 	var in editDraftInput
-	if json.Unmarshal(args, &in, json.RejectUnknownMembers(true)) != nil || !in.ReturnID {
+	if json.Unmarshal(args, &in, json.RejectUnknownMembers(true)) != nil || !asks(in) {
 		return false
 	}
 	if _, code := draftRecipients(in.To); code != "" {
@@ -402,7 +415,7 @@ func grantedScope(access owneroauth.BearerAccess, name string) string {
 }
 
 // All paired clients of this account share one write slot. uploads reports
-// whether create_draft takes an uploadId.
+// whether create_draft and edit_draft take an uploadId.
 func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offered func(string) bool, uploads bool, authorize func(string) (owneroauth.BearerAccess, bool), audit *Auditor) mcp.Middleware {
 	writeSlot := make(chan struct{}, 1)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -471,12 +484,15 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					return errorResult(errAccessDenied), nil
 				}
 				// A valid create_draft, create_forward_draft or edit_draft that asks
-				// for the saved draft's ID also needs read access, decided before
-				// the write slot.
+				// for the saved draft's ID also needs read access, and an
+				// edit_draft that takes an upload also needs create_draft,
+				// decided before the write slot. Without uploads, uploadId is an
+				// unknown field and left for the handler to refuse.
 				args := toolArguments(req.(*mcp.CallToolRequest))
 				if !allowed("get_message") && (name == createDraftTool && validReceiptCall(args, uploads) ||
 					name == createForwardDraftTool && validForwardReceiptCall(args) ||
-					name == editDraftTool && validEditReceiptCall(args)) {
+					name == editDraftTool && validEditReceiptCall(args) && (uploads || !validStagedEditCall(args))) ||
+					name == editDraftTool && uploads && !allowed(createDraftTool) && validStagedEditCall(args) {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
 					return errorResult(errAccessDenied), nil
 				}
@@ -494,7 +510,8 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 				})
 				if name == createDraftTool || name == createForwardDraftTool || name == editDraftTool {
 					// A saved draft's ID goes only to a bearer that may also
-					// read it, rechecked at each use.
+					// read it, and an edit takes an upload only for one that
+					// may also create a draft, rechecked at each use.
 					ctx = context.WithValue(ctx, callerToolsKey{}, recheck)
 				}
 			} else if !allowed(name) {

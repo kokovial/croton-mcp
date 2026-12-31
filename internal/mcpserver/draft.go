@@ -187,12 +187,18 @@ func checkDraft(args json.RawMessage, uploads bool) (createDraftCall, forwardPre
 // mayReopenDraft reports whether the caller may both save a draft with writer
 // and read it back. Over HTTP it rechecks the bearer; stdio always may.
 func mayReopenDraft(ctx context.Context, writer string) bool {
+	return mayCall(ctx, writer, "get_message")
+}
+
+// mayCall reports whether the caller may call every one of tools. Over HTTP
+// it rechecks the bearer; stdio always may.
+func mayCall(ctx context.Context, tools ...string) bool {
 	recheck, remote := ctx.Value(callerToolsKey{}).(func() func(string) bool)
 	if !remote {
 		return true
 	}
 	offered := recheck()
-	return offered(writer) && offered("get_message")
+	return !slices.ContainsFunc(tools, func(name string) bool { return !offered(name) })
 }
 
 // toSchema bounds one To: one mailbox, or an ordered array that may fill
