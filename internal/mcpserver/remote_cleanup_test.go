@@ -164,7 +164,7 @@ func TestRemoteCleanupPlans(t *testing.T) {
 	})
 
 	// A summary issues no plan and leaves the caller's pending one, which
-	// apply_cleanup refuses to run as a summary and then still applies.
+	// apply_cleanup refuses to run as a summary and then still applies once.
 	t.Run("Summary", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
 		before := server.Snapshot()
@@ -187,6 +187,7 @@ func TestRemoteCleanupPlans(t *testing.T) {
 		requireState(t, server, before)
 
 		requireOutcomes(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), uids, "applied", "applied")
+		requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), errStaleID)
 	})
 
 	// An expired plan frees its client's place and is stale before Bridge.

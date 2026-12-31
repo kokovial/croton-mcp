@@ -77,6 +77,33 @@ func TestCleanupPreviewBounds(t *testing.T) {
 	}
 	requireOutcomes(t, callTool(t, session, previewCleanupTool, previewArgs(fifty, unstarMailTool)), fifty, want...)
 
+	// A summary sends one EXAMINE and one flags-only FETCH, and nothing that
+	// reads a body or writes.
+	sent := len(server.Commands())
+	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 101, 999}, previewSummary)), 1, 1, 1, 1, 1)
+	var examines, fetches int
+	for _, recorded := range server.Commands()[sent:] {
+		command := testkit.ParseTranscriptCommand(recorded)
+		if !command.TLS {
+			t.Fatalf("plaintext %s", command.Verb)
+		}
+		switch command.Verb {
+		case "EXAMINE":
+			examines++
+		case "UID FETCH":
+			fetches++
+			if !strings.HasSuffix(command.Raw, " (UID FLAGS)") {
+				t.Fatalf("summary fetched more than flags: %s", command.Raw)
+			}
+		case "CAPABILITY", "LOGIN", "NOOP", "UNSELECT":
+		default:
+			t.Fatalf("unexpected summary command %s", command.Verb)
+		}
+	}
+	if examines != 1 || fetches != 1 {
+		t.Fatalf("summary sent %d EXAMINE and %d UID FETCH, want one each", examines, fetches)
+	}
+
 	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 103, 104}, previewSummary)), 3, 0, 2, 1, 0)
 	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{998, 999}, previewSummary)), 0, 0, 0, 0, 2)
 }
