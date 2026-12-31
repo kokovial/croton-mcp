@@ -581,9 +581,24 @@ func TestEditDraft(t *testing.T) {
 		}
 	})
 
-	// The new ID reopens the edited draft, never the one selected.
+	// The new ID reopens the edited draft, never the one selected, whatever
+	// became of the original.
 	t.Run("Reopen", func(t *testing.T) {
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Move: true, UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
+		var server *testkit.Server
+		// copied, when positive, is the APPEND count from which Trash also
+		// holds the last original saved, as another client's copy would.
+		var copied atomic.Int32
+		examined := func() {
+			appended := server.Appended()
+			if want := int(copied.Load()); want == 0 || len(appended) < want {
+				return
+			}
+			if _, err := server.InsertMessage("Papierkorb", testkit.MessageSeed{Body: appended[len(appended)-2]}); err != nil {
+				t.Error(err)
+			}
+			copied.Store(0)
+		}
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Move: true, UIDPlus: true, MaxAppendBytes: 4096, BeforeExamine: examined, Mailboxes: []testkit.MailboxSeed{
 			{Name: "INBOX"},
 			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
 			{Name: "Papierkorb", Attributes: []string{`\Trash`}},
@@ -598,13 +613,30 @@ func TestEditDraft(t *testing.T) {
 		t.Cleanup(func() { _ = adapter.Close() })
 		session := organizeStdio(t, adapter, nil)
 
-		saved := requireReceipt(t, callTool(t, session, createDraftTool, receiptArgs("Same subject", "Original version")))
-		id := requireEditReceipt(t, callTool(t, session, editDraftTool, editReceiptArgs(saved, "Same subject", "Edited version")), bridge.OutcomeApplied, "")
-		var message getMessageResult
-		callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
-		if id == saved || message.Mailbox != "Entwürfe" || message.UIDValidity != 9100 || message.UID != 2 ||
-			message.Headers.Subject != "Same subject" || strings.TrimSpace(message.Text) != "Edited version" {
-			t.Fatalf("reopened replacement = %s UID %d, body %q", message.Mailbox, message.UID, message.Text)
+		for index, tc := range []struct {
+			original, code string
+			arrange        func(uid string)
+		}{
+			{bridge.OutcomeApplied, "", func(string) {}},
+			// Bridge refuses the MOVE.
+			{bridge.OutcomeUnknown, errUnavailable, func(uid string) {
+				_, err := server.InjectFault(testkit.MutationFault{Command: "UID MOVE", UIDs: uid, Refuse: true})
+				requireForwardSetup(t, err)
+			}},
+			// Croton sends none, for a copy in Trash since the APPEND.
+			{bridge.OutcomeRefused, errUnsupported, func(string) { copied.Store(int32(len(server.Appended()) + 1)) }},
+		} {
+			// Each case saves its original, then its replacement.
+			input, edited := uint32(2*index+1), fmt.Sprintf("Edited version %d", index)
+			saved := requireReceipt(t, callTool(t, session, createDraftTool, receiptArgs("Same subject", "Original version")))
+			tc.arrange(fmt.Sprint(input))
+			id := requireEditReceipt(t, callTool(t, session, editDraftTool, editReceiptArgs(saved, "Same subject", edited)), tc.original, tc.code)
+			var message getMessageResult
+			callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
+			if id == saved || message.Mailbox != "Entwürfe" || message.UIDValidity != 9100 || message.UID != input+1 ||
+				message.Headers.Subject != "Same subject" || strings.TrimSpace(message.Text) != edited {
+				t.Fatalf("reopened replacement %d = %s UID %d, body %q", index, message.Mailbox, message.UID, message.Text)
+			}
 		}
 	})
 
@@ -709,19 +741,27 @@ func TestEditDraft(t *testing.T) {
 		}
 	})
 
-	// Without a usable receipt the original still moves, and with one the ID
-	// stands whatever became of the original.
+	// Without a usable receipt there is no ID, and only a tagged OK lets the
+	// original move. Asking for the ID repeats nothing.
 	t.Run("ReceiptFallback", func(t *testing.T) {
 		f, id := editDraftFixture(t, true)
 		session := organizeStdio(t, f.store.adapter, nil)
 		args := editReceiptArgs(id, draftSubject, draftText)
-		f.locked(func() { f.appendReply = "OK done" })
-		requireEdit(t, callTool(t, session, editDraftTool, args), "accepted", bridge.OutcomeApplied, "")
-		f.requireEditWire(t, 1, f.editMoved()...)
-		f.locked(func() { f.appendReply, f.moveReply = "", "NO" })
-		requireEditReceipt(t, callTool(t, session, editDraftTool, args), bridge.OutcomeUnknown, errUnavailable)
-		f.locked(func() { f.moveReply, f.afterAppend = "", func() { f.trashCopy = true } })
-		requireEditReceipt(t, callTool(t, session, editDraftTool, args), bridge.OutcomeRefused, errUnsupported)
+		for _, tc := range []struct {
+			reply, replacement, original string
+			literals                     int
+			after                        []string
+		}{
+			{"OK done", "accepted", bridge.OutcomeApplied, 1, f.editMoved()},
+			{"drop", bridge.OutcomeUnknown, bridge.OutcomeNotAttempted, 1, nil},
+			{"early", bridge.DraftNotSaved, bridge.OutcomeNotAttempted, 0, nil},
+		} {
+			f.locked(func() { f.appendReply = tc.reply })
+			requireEdit(t, callTool(t, session, editDraftTool, args), tc.replacement, tc.original, "")
+			f.requireEditWire(t, tc.literals, tc.after...)
+			time.Sleep(100 * time.Millisecond)
+			f.requireNoBridge(t, "a repeated write")
+		}
 	})
 
 	// false keeps the two outcomes alone though Bridge reports a UID.
