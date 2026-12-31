@@ -537,7 +537,7 @@ client that may also send forwards has one more read,
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
@@ -705,6 +705,16 @@ and `text` matches the message body, each through the IMAP `SEARCH` key of
 the same meaning (`FROM`, `SUBJECT`, `TO`, `CC`, `BODY`). Bridge decides how a
 term matches. An empty `text`, `to` or `cc` fails with `invalid_argument`.
 
+`toOrCc` keeps messages whose visible `To` or `Cc` header, or both, contains
+its one term, matched like `to` and `cc`, as one `OR` of a `TO` and a `CC` key
+in each window's `UID SEARCH`; `to` with `cc` instead needs both headers to
+match. The term is a substring, not an exact address. Senders supply both
+headers, so a match proves neither identity nor delivery, and Bcc is not
+searched. `toOrCc` with `to` or `cc`, an empty, blank or longer term, `null`,
+or a value that is not a string fails with `invalid_argument` before any
+Bridge command. So does `toOrCc` spelled in another case, or beside any
+argument that is.
+
 `text` compares the encoded message, not the text a reader sees. A
 quoted-printable soft line break can split a word and base64 hides every
 word, so an empty result does not prove a word is absent. To check, search by
@@ -767,7 +777,7 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
-same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
 page; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,

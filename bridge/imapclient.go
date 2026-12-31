@@ -847,6 +847,12 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 		}
 		criteria.And(anyOf(leaves))
 	}
+	if query.ToOrCc != "" {
+		criteria.And(anyOf([]imap.SearchCriteria{
+			{Header: []imap.SearchCriteriaHeaderField{{Key: "TO", Value: query.ToOrCc}}},
+			{Header: []imap.SearchCriteriaHeaderField{{Key: "CC", Value: query.ToOrCc}}},
+		}))
+	}
 	if query.ExcludeSubject != "" {
 		criteria.Not = append(criteria.Not, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "SUBJECT", Value: query.ExcludeSubject}}})
 	}
