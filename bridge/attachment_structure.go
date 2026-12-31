@@ -44,7 +44,8 @@ type AttachmentStructureEntry struct {
 // projects the structure of one bounded UID FETCH. The body is never read.
 // Each part ID binds the login generation, mailbox, UIDVALIDITY, UID and
 // exact MIME section. A message ID from a previous login is refused before
-// EXAMINE.
+// EXAMINE. Under WithSelection, a mailbox that is gone is reported as
+// checkMessage describes.
 func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, identifier string) (MessageAttachmentStructure, error) {
 	payload, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -53,7 +54,7 @@ func (adapter *Adapter) GetMessageAttachmentStructure(ctx context.Context, ident
 
 	var structure bodyStructure
 	err = adapter.execute(ctx, "get_message_attachment_structure", func(operationContext context.Context, worker *bridgeWorker) error {
-		if err := payload.checkUID(operationContext, worker); err != nil {
+		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
 		}
 

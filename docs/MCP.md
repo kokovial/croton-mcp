@@ -542,7 +542,7 @@ client that may also send forwards has one more read,
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
-| `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
+| `list_attachments` | `messageId`, with `draftFingerprints` (default false), or `messageIds` (2–5 distinct IDs of 1–1366 bytes) alone; exactly one of the two is required |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
@@ -3076,7 +3076,7 @@ never empties Trash or deletes from it.
 
 ### `list_attachments`
 
-Without `draftFingerprints`, it reads only `UID BODYSTRUCTURE`, never the body, within a 128 KiB response
+With `messageId` and without `draftFingerprints`, it reads only `UID BODYSTRUCTURE`, never the body, within a 128 KiB response
 budget, and returns `id`, `mailbox`, `uidvalidity`, `uid`, `attachments` and
 `truncation` (keys `mimeParts`, `mimeDepth`, `attachments`, `output`). Each
 entry has `filename`, `contentType`, `disposition` and `hasDeclaredSize`;
@@ -3104,6 +3104,65 @@ own message, [`forward_with_attachments`](#forward_with_attachments) or
 same `partId`. No bytes, headers or read state are returned. An empty list with
 an empty `truncation` means the structure declared no attachments; with any
 reason it is incomplete.
+
+`messageIds` instead lists the files of 2 to 5 messages in one call, for
+example to find one PDF in a short selection. A null value, fewer than 2 or
+more than 5 IDs, a duplicate, a blank or overlong ID, `messageIds` spelled in
+another case, or `messageIds` beside `messageId` or `draftFingerprints`, even
+`false`, fails with `invalid_argument` before any IMAP command, as does a call
+with neither ID argument. The messages are read one after another, never
+concurrently, each from its `UID BODYSTRUCTURE` alone.
+
+```json
+{"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2", "MESSAGE-ID-3"]}
+```
+
+```json
+{
+  "results": [
+    {
+      "messageId": "MESSAGE-ID-1",
+      "status": "ok",
+      "listing": {
+        "id": "MESSAGE-ID-1", "mailbox": "INBOX", "uidvalidity": 7, "uid": 12,
+        "attachments": [{"filename": "invoice.pdf", "contentType": "application/pdf", "disposition": "attachment", "hasDeclaredSize": false, "partId": "PART-ID"}],
+        "truncation": {}
+      }
+    },
+    {"messageId": "MESSAGE-ID-2", "status": "error", "code": "stale_id"},
+    {"messageId": "MESSAGE-ID-3", "status": "skipped"}
+  ],
+  "truncated": true
+}
+```
+
+`results` holds one row per requested ID, in request order. `status` is `ok`
+with `listing`, the object `messageId` alone returns; `error` with `code` for
+that message alone: `stale_id`, `not_found` when the message's mailbox no
+longer holds its UID or, as in [`get_messages`](#get_messages), was renamed or
+removed, `bounds_exceeded` or `timed_out`; or `skipped` once the call's read
+deadline or budget has run out. `messageId` alone still returns `unavailable`
+for a missing mailbox. The call deadline and the 4-second cap on each message
+are those of `get_messages`. A `partId` selects a file of the message whose
+`listing` holds it and of no other. File names are untrusted sender labels, not
+paths.
+
+The caller's cancellation (`canceled`), a grant revoked over HTTP
+(`access_denied`), a Bridge session that reopened as another login than the
+first read's (`stale_id`), a message structure that cannot be parsed
+(`internal`), and any other Bridge failure, such as a transport failure
+(`unavailable`), fail the whole call with no partial results. The grant and the
+login are checked again before the results are returned, so a grant revoked
+during the last read also returns `access_denied`, and another Bridge
+connection logging in as another login by then also returns `stale_id`.
+
+`truncated` is always present, and is set when a row was skipped or a listing
+is truncated; an error row alone does not set it. When the result exceeds
+100 000 bytes, output shrinking halves the longest attachment list by whole
+entries, setting that listing's `truncation.output` and `truncated`, until the
+result fits. If it still does not fit once every list is empty, the listing
+with the longest mailbox name becomes a `bounds_exceeded` row. Every requested
+ID keeps its row, and shrinking sets the overall `truncated`.
 
 `draftFingerprints: true` instead identifies the files of one draft by their
 bytes, so a client can tell exactly which files it would approve. It is a read

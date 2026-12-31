@@ -87,12 +87,13 @@ type Options struct {
 	// includeSent. Only tests set it; zero uses
 	// defaultThreadFolderTimeout.
 	threadFolderTimeout time.Duration
-	// messageReadTimeout caps each message get_messages reads. Only tests
-	// set it; zero uses defaultMessageReadTimeout.
+	// messageReadTimeout caps each message get_messages, or list_attachments
+	// with messageIds, reads. Only tests set it; zero uses
+	// defaultMessageReadTimeout.
 	messageReadTimeout time.Duration
-	// messagesDeadline is a get_messages call's read deadline where the
-	// transport sets none. Only tests set it; zero uses
-	// defaultMessagesDeadline.
+	// messagesDeadline is the read deadline of a get_messages call, or a
+	// list_attachments call with messageIds, where the transport sets none.
+	// Only tests set it; zero uses defaultMessagesDeadline.
 	messagesDeadline time.Duration
 	// folderSearchTimeout caps each folder search_folders searches. Only
 	// tests set it; zero uses defaultFolderSearchCap.

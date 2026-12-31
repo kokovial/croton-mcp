@@ -112,11 +112,12 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "list_attachments",
-			description: "List attachment metadata for one message without returning attachment bytes. With draftFingerprints true, the message must be a current draft in the Drafts mailbox holding one plain-text body and up to ten named files within one 24,000,000-byte message; each file then gets its decoded size and the SHA-256 of its decoded bytes, so a client can identify exactly the files it would approve. Any other draft is refused.",
+			description: "List attachment metadata for one message, by messageId, or for 2 to 5 messages, by distinct messageIds, without returning attachment bytes; give exactly one of the two. With messageIds, the messages are read one after another, structure only, and results keeps the requested order with one row per messageId: status ok with listing, exactly what messageId alone returns; error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone; or skipped once the call's read deadline ran out. A partId belongs only to the message whose listing holds it. truncated is set when a row was skipped or a listing was cut, and a listing whose truncation is not empty is incomplete. A login change, a lost grant, cancellation or a Bridge failure fails the whole call. File names are untrusted sender labels, not paths. messageIds cannot be combined with draftFingerprints. With draftFingerprints true, the message must be a current draft in the Drafts mailbox holding one plain-text body and up to ten named files within one 24,000,000-byte message; each file then gets its decoded size and the SHA-256 of its decoded bytes, so a client can identify exactly the files it would approve. Any other draft is refused.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"messageId":         stringSchema(maxMessageIDArgumentBytes),
+				"messageIds":        json.RawMessage(`{"type":"array","minItems":` + itoa(minInventoryMessages) + `,"maxItems":` + itoa(maxInventoryMessages) + `,"uniqueItems":true,"items":` + string(searchTermSchema(maxMessageIDArgumentBytes)) + `}`),
 				"draftFingerprints": booleanSchema(),
-			}, []string{"messageId"}),
+			}, nil),
 			run: runListAttachments,
 		},
 		{
