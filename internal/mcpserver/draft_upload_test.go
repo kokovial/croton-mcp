@@ -5,11 +5,13 @@ package mcpserver
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"mime/multipart"
@@ -19,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -785,6 +788,38 @@ func (x *uploadFixture) saveBatch(t *testing.T, files []sentFile) string {
 	return literal
 }
 
+// requireApproval requires send_draft to refuse the reopened draft, before
+// any SMTP, when the approved type of any one file is changed, and to deliver
+// exactly files, in order, once its listed fingerprints are approved.
+func (x *uploadFixture) requireApproval(t *testing.T, draft string, files []sentFile) {
+	t.Helper()
+	p := newSMTPPeer(t, "", "")
+	session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
+	approve := func(files []map[string]any) map[string]any {
+		args := sendPartsArgs(draft, files)
+		args["to"] = uploadTo
+		return args
+	}
+	x.takeLog()
+	for index, file := range files {
+		changed := listFingerprints(t, session, draft)
+		changed[index]["contentType"] = "application/octet-stream"
+		if file.contentType == "application/octet-stream" {
+			changed[index]["contentType"] = "text/plain"
+		}
+		requireToolError(t, callTool(t, session, sendDraftTool, approve(changed)), errInvalidArgument)
+		requireNoSMTP(t, p, "a changed type of "+file.filename)
+	}
+
+	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, approve(listFingerprints(t, session, draft))), "accepted")
+	requireFiles(t, requireSentParts(t, <-p.deliveries, uploadTo...), files)
+	time.Sleep(100 * time.Millisecond)
+	if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
+		t.Fatal("expected exactly one SMTP transaction")
+	}
+	x.requireNoWrite(t)
+}
+
 func TestUploadPNG(t *testing.T) {
 	// Verified PNGs are saved as image/png beside a generic file, in order
 	// and unchanged.
@@ -816,37 +851,326 @@ func TestUploadPNG(t *testing.T) {
 		x := newUploadFixture(t)
 		files := pngBatch(t)
 		x.serveSavedDraft(t, x.saveBatch(t, files))
-		var found wireSearch
-		callJSON(t, x.client, "search_mail", map[string]any{"mailbox": draftsMailbox}, &found)
-		if len(found.Results) != 1 {
-			t.Fatal("saved draft not found")
-		}
-		draft := found.Results[0].ID
-		var names, types []string
-		var contents [][]byte
-		for _, file := range files {
-			names, types, contents = append(names, file.filename), append(types, file.contentType), append(contents, file.content)
-		}
-		requireFingerprints(t, x.client, draft, names, types, contents...)
-
-		p := newSMTPPeer(t, "", "")
-		session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
-		args := sendPartsArgs(draft, listFingerprints(t, session, draft))
-		args["to"] = uploadTo
-		changed := listFingerprints(t, session, draft)
-		changed[2]["contentType"] = "application/octet-stream"
-		generic := sendPartsArgs(draft, changed)
-		generic["to"] = uploadTo
-		x.takeLog()
-		requireToolError(t, callTool(t, session, sendDraftTool, generic), errInvalidArgument)
-		requireNoSMTP(t, p, "a generic approval of a PNG")
-
-		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "accepted")
-		requireFiles(t, requireSentParts(t, <-p.deliveries, uploadTo...), files)
-		time.Sleep(100 * time.Millisecond)
-		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
-			t.Fatal("expected exactly one SMTP transaction")
-		}
-		x.requireNoWrite(t)
+		draft := x.draftID(t, x.client)
+		requireReopened(t, x.client, draft, files)
+		x.requireApproval(t, draft, files)
 	})
+}
+
+// jpegBytes is a valid synthetic baseline JPEG of width by height pixels.
+func jpegBytes(width, height int) []byte {
+	var encoded bytes.Buffer
+	_ = jpeg.Encode(&encoded, image.NewGray(image.Rect(0, 0, width, height)), nil)
+	return encoded.Bytes()
+}
+
+// jpegSegment is one JPEG marker segment holding payload.
+func jpegSegment(marker byte, payload ...byte) []byte {
+	return append(binary.BigEndian.AppendUint16([]byte{0xFF, marker}, uint16(2+len(payload))), payload...)
+}
+
+// scannedJPEG is a synthetic JPEG of 2 by 3 pixels under the SOF marker, whose
+// two scans hold data, with fill bytes, stuffed bytes and restart markers, and
+// whose Exif segment holds a whole thumbnail with its own EOI.
+func scannedJPEG(sof byte, data []byte) []byte {
+	return slices.Concat([]byte{0xFF, 0xD8}, jpegSegment(0xE1, jpegBytes(1, 1)...), jpegSegment(sof, 8, 0, 3, 0, 2, 1, 1, 0x11, 0),
+		[]byte{0xFF, 0xFF}, jpegSegment(0xDA, 1, 1, 0, 0, 0, 0), []byte{0x5A, 0xFF, 0x00, 0xFF, 0xD0}, data,
+		jpegSegment(0xC4, 0), jpegSegment(0xDA, 1, 1, 0, 1, 63, 0), []byte{0x5A, 0xFF, 0xFF, 0xD9})
+}
+
+// pdfBytes is a synthetic PDF with size bytes between its header and end.
+func pdfBytes(size int) []byte {
+	return slices.Concat([]byte("%PDF-1.7\n"), exportPayload(size), []byte("\nstartxref\n9\n%%EOF\r\n"))
+}
+
+// isoBox is one ISO BMFF box of kind holding parts.
+func isoBox(kind string, parts ...[]byte) []byte {
+	body := slices.Concat(parts...)
+	return slices.Concat(binary.BigEndian.AppendUint32(nil, uint32(8+len(body))), []byte(kind), body)
+}
+
+// heicItem is one item of a synthetic HEIC.
+type heicItem struct {
+	id   uint16
+	kind string
+}
+
+// heicReference is the iref entry of kind from one item to others.
+func heicReference(kind string, from uint16, to ...uint16) []byte {
+	body := binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(nil, from), uint16(len(to)))
+	for _, id := range to {
+		body = binary.BigEndian.AppendUint16(body, id)
+	}
+	return isoBox(kind, body)
+}
+
+// heicFile is a synthetic HEIC of primary, items and references, whose mdat
+// holds size bytes.
+func heicFile(size int, primary uint16, items []heicItem, references ...[]byte) []byte {
+	entries := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(len(items)))
+	for _, item := range items {
+		entries = append(entries, isoBox("infe", []byte{2, 0, 0, 0}, binary.BigEndian.AppendUint16(nil, item.id), []byte{0, 0}, []byte(item.kind+"\x00"))...)
+	}
+	return slices.Concat(isoBox("ftyp", []byte("heic\x00\x00\x00\x00mif1heic")),
+		isoBox("meta", make([]byte, 4), isoBox("hdlr", make([]byte, 8), []byte("pict"), make([]byte, 13)),
+			isoBox("pitm", make([]byte, 4), binary.BigEndian.AppendUint16(nil, primary)),
+			isoBox("iinf", entries), isoBox("iprp", isoBox("ipco", isoBox("ispe", make([]byte, 12))), isoBox("ipma", make([]byte, 8))),
+			isoBox("iref", make([]byte, 4), slices.Concat(references...))),
+		isoBox("mdat", exportPayload(size)))
+}
+
+// heicTiles is n hvc1 items from id first, and their IDs.
+func heicTiles(first uint16, n int) ([]heicItem, []uint16) {
+	items, ids := make([]heicItem, n), make([]uint16, n)
+	for index := range n {
+		ids[index] = first + uint16(index)
+		items[index] = heicItem{ids[index], "hvc1"}
+	}
+	return items, ids
+}
+
+// heicPhoto is a synthetic HEIC of one directly coded image.
+func heicPhoto() []byte {
+	return heicFile(500, 1, []heicItem{{1, "hvc1"}})
+}
+
+// heicGrid is a synthetic HEIC of a 48-tile grid beside its Exif item, whose
+// mdat holds size bytes.
+func heicGrid(size int) []byte {
+	items, tiles := heicTiles(1, 48)
+	return heicFile(size, 49, append(items, heicItem{49, "grid"}, heicItem{50, "Exif"}),
+		heicReference("dimg", 49, tiles...), heicReference("cdsc", 50, 49))
+}
+
+// heicGainMap is heicGrid with a thumbnail and a gain map, itself a grid.
+func heicGainMap() []byte {
+	items, tiles := heicTiles(1, 48)
+	gain, gainTiles := heicTiles(60, 12)
+	items = append(append(items, heicItem{49, "grid"}, heicItem{50, "hvc1"}, heicItem{51, "grid"}), gain...)
+	return heicFile(700, 49, items, heicReference("dimg", 49, tiles...), heicReference("thmb", 50, 49),
+		heicReference("dimg", 51, gainTiles...), heicReference("auxl", 51, 49))
+}
+
+// heicWide is a synthetic HEIC grid of two tiles with 32-bit item IDs and
+// counts, a 64-bit box size and heic only as a compatible brand.
+func heicWide() []byte {
+	entry := func(id byte, kind string) []byte {
+		return isoBox("infe", []byte{3, 0, 0, 0, 0, 1, 0, id, 0, 0}, []byte(kind+"\x00"))
+	}
+	return slices.Concat(isoBox("ftyp", []byte("mif1\x00\x00\x00\x00mif1heic")),
+		isoBox("meta", make([]byte, 4), isoBox("pitm", []byte{1, 0, 0, 0, 0, 1, 0, 3}),
+			isoBox("iinf", []byte{1, 0, 0, 0, 0, 0, 0, 3}, entry(1, "hvc1"), entry(2, "hvc1"), entry(3, "grid")),
+			isoBox("iref", []byte{1, 0, 0, 0}, isoBox("dimg", []byte{0, 1, 0, 3, 0, 2, 0, 1, 0, 1, 0, 1, 0, 2}))),
+		[]byte{0, 0, 0, 1}, []byte("mdat"), []byte{0, 0, 0, 0, 0, 0, 0, 20}, exportPayload(4))
+}
+
+// requireReopened requires session to list exactly files, in order, for id.
+func requireReopened(t *testing.T, session *mcp.ClientSession, id string, files []sentFile) {
+	t.Helper()
+	var names, types []string
+	var contents [][]byte
+	for _, file := range files {
+		names, types, contents = append(names, file.filename), append(types, file.contentType), append(contents, file.content)
+	}
+	requireFingerprints(t, session, id, names, types, contents...)
+}
+
+// largeBatch is 18,000,000 bytes of recognized files other than PNG, in which
+// the JPEG scan is one long run of stuffed bytes.
+func largeBatch() []sentFile {
+	const share = 4_500_000
+	files := []sentFile{
+		{"scan.jpg", "image/jpeg", scannedJPEG(0xC0, bytes.Repeat([]byte{0xFF, 0x00}, share/2))},
+		{"grid.heic", "image/heic", heicGrid(share)},
+		{"report.pdf", "application/pdf", pdfBytes(share)},
+		{"pair.jpeg", "image/jpeg", jpegBytes(64, 64)},
+	}
+	total := 0
+	for _, file := range files {
+		total += len(file.content)
+	}
+	files[3].content = append(files[3].content, make([]byte, owneroauth.MaxUploadBytes-total)...)
+	return files
+}
+
+// requireRecognized requires each of files to be recognized as its type.
+func requireRecognized(t testing.TB, files []sentFile) {
+	for _, file := range files {
+		if got := uploadType(file.filename, file.content); got != file.contentType {
+			t.Fatalf("%s is recognized as %s, want %s", file.filename, got, file.contentType)
+		}
+	}
+}
+
+func TestUploadTypes(t *testing.T) {
+	// Phone photos, documents and text saved together keep their order, names,
+	// bytes and types in the APPEND and in the draft reopened by the ID that a
+	// client with read access asked for, and only an approval of exactly those
+	// types sends them.
+	t.Run("Batch", func(t *testing.T) {
+		x := newUploadFixture(t)
+		x.locked(func() { x.appendReply = "OK [APPENDUID 42 1] done" })
+		session := seenClient(t, x.public, "both.test", "2026-07-28")
+		const octets = "application/octet-stream"
+		for _, files := range [][]sentFile{
+			{
+				{"IMG_2.JPG", "image/jpeg", slices.Concat(jpegBytes(3, 2), jpegBytes(5, 4))},
+				{"IMG.1.HEIC", "image/heic", heicPhoto()},
+				{"report.pdf", "application/pdf", pdfBytes(700)},
+				{"notes.txt", octets, []byte("synthetic notes\r\n")},
+				{"IMG_3.heic", "image/heic", heicGrid(900)},
+				{"plot.png", "image/png", pngBytes(t, 3, 2)},
+			},
+			{
+				{"notes.v2.txt", octets, []byte("more synthetic notes\n")},
+				{"IMG_4.HeIc", "image/heic", heicGainMap()},
+				{"plot.v2.PNG", "image/png", pngBytes(t, 5, 4)},
+				{"scan.JpEg", "image/jpeg", jpegBytes(9, 8)},
+				{"progressive.jpg", "image/jpeg", scannedJPEG(0xC2, nil)},
+				{"report.v2.PDF", "application/pdf", []byte("%PDF-2.0\r%%EOF")},
+				{"wide.heic", "image/heic", heicWide()},
+			},
+		} {
+			args := uploadArgs(x.shareBatch(t, files))
+			args["returnId"] = true
+			id := requireReceipt(t, callTool(t, session, createDraftTool, args))
+			literal, _ := x.requireOneAppend(t)
+			requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
+			x.serveSavedDraft(t, literal)
+			requireReopened(t, session, id, files)
+			x.requireApproval(t, id, files)
+			x.takeLog()
+		}
+	})
+
+	// A file whose name and content disagree, or whose content is not wholly a
+	// layout Croton recognizes, is saved unchanged as a generic one.
+	t.Run("Fallback", func(t *testing.T) {
+		const octets = "application/octet-stream"
+		// edit replaces the one old in content.
+		edit := func(content []byte, old, new string) []byte {
+			t.Helper()
+			if bytes.Count(content, []byte(old)) != 1 {
+				t.Fatalf("the fixture does not hold one %q", old)
+			}
+			return bytes.Replace(content, []byte(old), []byte(new), 1)
+		}
+		photo, scan, report := jpegBytes(3, 2), scannedJPEG(0xC2, nil), pdfBytes(20)
+		direct, grid := heicPhoto(), heicGrid(100)
+		three, tiles := heicTiles(1, 3)
+		pair := append(three[:2:2], heicItem{3, "grid"})
+		frame, mdat := "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x02\x01", "\x00\x00\x01\xFCmdat"
+		pitm := string(isoBox("pitm", []byte{0, 0, 0, 0, 0, 1}))
+		// rescan is a JPEG whose one scan is data.
+		rescan := func(data ...byte) []byte {
+			return slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), data, []byte{0xFF, 0xD9})
+		}
+		// two is a JPEG whose one scan selects both components of its frame.
+		two := slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 2, 1, 0x11, 0, 2, 0x11, 0), jpegSegment(0xDA, 2, 1, 0, 2, 0, 0, 63, 0), []byte{0x5A, 0xFF, 0xD9})
+		// wideUUID is a uuid box of size bytes with a 64-bit size.
+		wideUUID := func(size byte) []byte {
+			return slices.Concat([]byte("\x00\x00\x00\x01uuid\x00\x00\x00\x00\x00\x00\x00"), []byte{size}, make([]byte, size-16))
+		}
+		files := []sentFile{
+			// Mismatched suffixes.
+			{"jpeg.png", octets, photo}, {"jpeg.heic", octets, photo}, {"jpeg.jpg.bin", octets, photo}, {"jpeg", octets, photo},
+			{"heic.jpg", octets, direct}, {"heic.heif", octets, direct}, {"pdf.jpeg", octets, report}, {"pdf.txt", octets, report}, {"png.jpg", octets, pngBytes(t, 3, 2)}, {"text.pdf", octets, []byte("synthetic notes\n")},
+			// JPEG: no EOI, scan, frame or SOI at byte zero, a scan of nothing
+			// or only restart markers, an unsupported or empty frame, segments
+			// that are too long or too short, and a fill byte before a stuffed
+			// one, which is no marker.
+			{"eoi.jpg", octets, photo[:len(photo)-2]}, {"cut.jpg", octets, photo[:len(photo)-1]}, {"soi.jpg", octets, photo[:2]}, {"late.jpg", octets, append([]byte{0}, photo...)},
+			{"unscanned.jpg", octets, slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), []byte{0xFF, 0xD9})},
+			{"frameless.jpg", octets, slices.Concat(photo[:2], jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), []byte{0x5A, 0xFF, 0xD9})},
+			{"empty-scan.jpg", octets, rescan()}, {"restart.jpg", octets, rescan(0xFF, 0xD0)}, {"restarts.jpg", octets, rescan(0xFF, 0xFF, 0xD0, 0xFF, 0xD1)},
+			{"lossless.jpg", octets, scannedJPEG(0xC3, nil)}, {"arithmetic.jpg", octets, scannedJPEG(0xC9, nil)},
+			{"flat.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x00\x00\x02\x01")},
+			{"thin.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x00\x01")},
+			{"deep.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x0C\x00\x03\x00\x02\x01")},
+			{"components.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x0B\x08\x00\x03\x00\x02\x02")},
+			{"long.jpg", octets, edit(scan, frame, "\xFF\xC2\xFF\xFF\x08\x00\x03\x00\x02\x01")},
+			{"short.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x01\x08\x00\x03\x00\x02\x01")},
+			{"filled-stuffing.jpg", octets, scannedJPEG(0xC2, []byte{0xFF, 0xFF, 0x00, 0x5A})},
+			{"two-frames.jpg", octets, edit(scan, frame, string(jpegSegment(0xC2, 8, 0, 3, 0, 2, 1, 1, 0x11, 0))+frame)},
+			// A scan that selects a component its frame does not declare, or one
+			// twice.
+			{"undeclared.jpg", octets, edit(rescan(0x5A), "\xFF\xDA\x00\x08\x01\x01", "\xFF\xDA\x00\x08\x01\x02")},
+			{"repeated.jpg", octets, edit(two, "\xFF\xDA\x00\x0A\x02\x01\x00\x02", "\xFF\xDA\x00\x0A\x02\x01\x00\x01")},
+			// PDF: no end, more after it, an end only in a comment, and no
+			// version at byte zero.
+			{"cut.pdf", octets, bytes.TrimSuffix(report, []byte("%%EOF\r\n"))}, {"trailing.pdf", octets, append(slices.Clone(report), 'x')},
+			{"comment.pdf", octets, edit(report, "\n%%EOF", "\n% example token: %%EOF")},
+			{"late.pdf", octets, append([]byte("\n"), report...)}, {"version.pdf", octets, edit(report, "%PDF-1.7", "%PDF-x.7")},
+			// HEIC boxes that do not end exactly at the end of the file.
+			{"cut.heic", octets, direct[:len(direct)-1]}, {"trailing.heic", octets, append(slices.Clone(direct), 0)}, {"boxless.heic", octets, direct[:4]},
+			{"long.heic", octets, edit(direct, mdat, "\x00\x00\x01\xFDmdat")}, {"short.heic", octets, edit(direct, mdat, "\x00\x00\x00\x07mdat")},
+			{"open.heic", octets, edit(direct, mdat, "\x00\x00\x00\x00mdat")}, {"huge.heic", octets, edit(direct, mdat, "\x00\x00\x00\x01mdat")},
+			{"inner.heic", octets, edit(direct, "\x00\x00\x00\x0Epitm", "\x00\x00\x00\xFFpitm")},
+			// A uuid box, with either kind of size, one byte too short for its
+			// user type.
+			{"uuid.heic", octets, slices.Concat(direct, isoBox("uuid", make([]byte, 15)))}, {"wide-uuid.heic", octets, slices.Concat(direct, wideUUID(31))},
+			// Property boxes that do not end exactly at the end of their parent.
+			{"long-property.heic", octets, edit(direct, "\x00\x00\x00\x14ispe", "\x00\x00\x00\x15ispe")}, {"short-property.heic", octets, edit(direct, "\x00\x00\x00\x14ispe", "\x00\x00\x00\x13ispe")},
+			{"long-properties.heic", octets, edit(direct, "\x00\x00\x00\x1Cipco", "\x00\x00\x00\x2Dipco")},
+			// Another brand, no metadata, or metadata before the brand.
+			{"brand.heic", octets, edit(direct, "heic\x00\x00\x00\x00mif1heic", "avif\x00\x00\x00\x00mif1avif")},
+			{"bare.heic", octets, slices.Concat(isoBox("ftyp", []byte("heic\x00\x00\x00\x00mif1")), isoBox("mdat", exportPayload(20)))},
+			{"late.heic", octets, slices.Concat(isoBox("free"), direct)},
+			// No primary, two, one unlisted, one listed twice, or one of
+			// another codec.
+			{"no-primary.heic", octets, edit(direct, "pitm", "free")}, {"two-primaries.heic", octets, edit(direct, string(isoBox("hdlr", make([]byte, 8), []byte("pict"), make([]byte, 13))), pitm+"\x00\x00\x00\x13free"+strings.Repeat("\x00", 11))},
+			{"unlisted.heic", octets, heicFile(20, 2, []heicItem{{1, "hvc1"}})}, {"listed-twice.heic", octets, heicFile(20, 1, []heicItem{{1, "hvc1"}, {1, "hvc1"}})},
+			{"two-metas.heic", octets, append(slices.Clone(direct), direct[24:len(direct)-508]...)}, {"codec.heic", octets, heicFile(20, 1, []heicItem{{1, "av01"}})},
+			{"untyped.heic", octets, edit(direct, "infe\x02", "infe\x01")}, {"count.heic", octets, edit(direct, "iinf\x00\x00\x00\x00\x00\x01", "iinf\x00\x00\x00\x00\x00\x02")},
+			// An item entry that ends before the terminator of its name.
+			{"unterminated.heic", octets, edit(direct, "hvc1\x00", "hvc1x")},
+			// A grid with no tile, an unlisted one, one of another type or
+			// itself, tiles given twice, and a reference count that is wrong.
+			{"no-reference.heic", octets, heicFile(20, 3, pair)}, {"no-tile.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3))},
+			{"other-grid.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 2, 1))},
+			{"unresolved.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2, 4))}, {"nested.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3, tiles...))},
+			{"mixed.heic", octets, heicFile(20, 3, []heicItem{{1, "hvc1"}, {2, "av01"}, {3, "grid"}}, heicReference("dimg", 3, 1, 2))},
+			{"two-references.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3, 1), heicReference("dimg", 3, 2))},
+			{"references.heic", octets, edit(grid, "dimg\x00\x31\x00\x30", "dimg\x00\x31\x00\x2F")},
+			// The unedited layouts are recognized, so only each edit excludes
+			// one. A scan may start with a restart marker or hold only a stuffed
+			// byte, and fill bytes may come before a restart marker.
+			{"scan.jpg", "image/jpeg", scan}, {"restarted.jpg", "image/jpeg", rescan(0xFF, 0xD0, 0x5A)}, {"stuffed.jpg", "image/jpeg", rescan(0xFF, 0x00)},
+			{"filled.jpg", "image/jpeg", scannedJPEG(0xC2, []byte{0x5A, 0xFF, 0xFF, 0xD1, 0x5A, 0xFF, 0xFF, 0xFF, 0xD2, 0x5A})},
+			{"two.jpg", "image/jpeg", two}, {"crlf.pdf", "application/pdf", []byte("%PDF-1.7\r\n%%EOF \x00\t\f\r\n")},
+			{"whole-uuids.heic", "image/heic", slices.Concat(direct, isoBox("uuid", make([]byte, 16)), wideUUID(32))},
+			{"report.pdf", "application/pdf", report}, {"direct.heic", "image/heic", direct}, {"grid.heic", "image/heic", grid},
+			{"pair.heic", "image/heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2))},
+			// The heix brand, as the major or only as a compatible one.
+			{"heix.heic", "image/heic", edit(direct, "heic\x00\x00\x00\x00mif1heic", "heix\x00\x00\x00\x00mif1miaf")},
+			{"compatible-heix.heic", "image/heic", edit(direct, "heic\x00\x00\x00\x00mif1heic", "mif1\x00\x00\x00\x00miafheix")},
+		}
+		x := newUploadFixture(t)
+		for batch := range slices.Chunk(files, owneroauth.MaxUploadFiles) {
+			x.saveBatch(t, batch)
+		}
+	})
+
+	// Recognizing a full batch, once warmed, copies none of it.
+	t.Run("Memory", func(t *testing.T) {
+		files := largeBatch()
+		requireRecognized(t, files)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		requireRecognized(t, files)
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= 2<<20 {
+			t.Fatalf("recognizing 18,000,000 bytes allocated %d bytes", allocated)
+		}
+	})
+}
+
+// One operation recognizes one 18,000,000-byte batch other than PNG.
+func BenchmarkUploadTypes(b *testing.B) {
+	files := largeBatch()
+	b.SetBytes(owneroauth.MaxUploadBytes)
+	b.ReportAllocs()
+	for b.Loop() {
+		requireRecognized(b, files)
+	}
 }
