@@ -37,6 +37,89 @@ func startPreview(t *testing.T, session *mcp.ClientSession, tool string, args ma
 	return done
 }
 
+// previewAfterWait calls the preview tool on a public endpoint while a send
+// held at its SMTP greeting keeps every Bridge connection, so the preview waits
+// in the read queue while its bearer changes from the scopes in before to those
+// in after. A refused preview must send Bridge nothing. It returns the result
+// and the number of times the bearer was checked.
+func previewAfterWait(t *testing.T, settings owneroauth.Settings, tool, before, after string, args func(*forwardFixture) map[string]any) (*mcp.CallToolResult, int32) {
+	t.Helper()
+	f := plainForwardFixture(t)
+	p := newSMTPPeer(t, "", holdGreeting)
+	full := grantAccess(settings)
+
+	var checks atomic.Int32
+	var changed atomic.Bool
+	access := func(token string) (owneroauth.BearerAccess, bool) {
+		if token != "waiting.test" {
+			return full(token)
+		}
+		scopes := before
+		if changed.Load() {
+			scopes = after
+		}
+		checks.Add(1)
+		return full(scopes)
+	}
+	endpoint := httptest.NewUnstartedServer(nil)
+	handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(_, _ string, send func()) bool {
+		send()
+		return true
+	}, &p.config, "", nil, nil, 10*time.Second, publicReads, access, http.NotFoundHandler())
+	requireForwardSetup(t, err)
+	endpoint.Config.Handler = handler
+	endpoint.Start()
+	t.Cleanup(endpoint.Close)
+
+	sender, waiting := seenClient(t, endpoint, "mail.send", "2026-07-28"), seenClient(t, endpoint, "waiting.test", "2026-07-28")
+	sent := startForward(t, sender, f.arguments(false), func() bool { return p.connections.Load() != 0 },
+		"the forward did not reach SMTP", "the held forward", "the held forward has no result")
+	f.takeLog()
+	connections := bridgeConnections(f)
+
+	checks.Store(0)
+	previewed := startPreview(t, waiting, tool, args(f))
+	for deadline := time.Now().Add(2 * time.Second); !waitingForLease(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the preview did not wait for a Bridge worker")
+		}
+	}
+	// HTTP admission and the tool gate each check the bearer once.
+	if got := checks.Load(); got != 2 {
+		t.Fatalf("bearer checks before the wait = %d, want 2", got)
+	}
+	changed.Store(true)
+	requireNoBridgeTraffic(t, f, connections, "a waiting preview")
+	close(p.hold)
+	requireRemoteOutcome(t, sent(), "accepted")
+
+	result := receiveWithin(t, previewed, "the waiting preview")
+	if result == nil {
+		t.Fatal("the waiting preview has no result")
+	}
+	if result.IsError {
+		requireNoBridgeTraffic(t, f, connections, "a preview whose bearer changed")
+	}
+	return result, checks.Load()
+}
+
+// stateFiles reads the peer's state directory, which must hold a quota.
+func (p *smtpPeer) stateFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	entries, err := os.ReadDir(p.config.StateDir)
+	requireForwardSetup(t, err)
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(p.config.StateDir, entry.Name()))
+		requireForwardSetup(t, err)
+		files[entry.Name()] = string(data)
+	}
+	if files["quota.db"] == "" {
+		t.Fatal("the state directory has no quota to compare")
+	}
+	return files
+}
+
 // requireNoBridgeTraffic requires that, since takeLog, Bridge got no command,
 // NOOP and CAPABILITY included, and no connection past the given count.
 func requireNoBridgeTraffic(t *testing.T, f *forwardFixture, connections int, label string) {
@@ -161,8 +244,6 @@ func TestPreviewForward(t *testing.T) {
 		}
 	})
 
-	// A send held at its SMTP greeting keeps every Bridge connection, so the
-	// preview waits in the public read queue while its bearer changes.
 	t.Run("RecheckedAfterWait", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, scopes string // scopes the bearer has once it waits
@@ -174,67 +255,15 @@ func TestPreviewForward(t *testing.T) {
 			{"ReadDropped", "mail.send.messages", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				f := plainForwardFixture(t)
-				p := newSMTPPeer(t, "", holdGreeting)
-
-				var checks atomic.Int32
-				var changed atomic.Bool
-				access := func(token string) (owneroauth.BearerAccess, bool) {
-					if token != "waiting.test" {
-						return full(token)
-					}
-					scopes := previewer
-					if changed.Load() {
-						scopes = tc.scopes
-					}
-					checks.Add(1)
-					return full(scopes)
-				}
-				endpoint := httptest.NewUnstartedServer(nil)
-				handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(_, _ string, send func()) bool {
-					send()
-					return true
-				}, &p.config, "", nil, nil, 10*time.Second, publicReads, access, http.NotFoundHandler())
-				requireForwardSetup(t, err)
-				endpoint.Config.Handler = handler
-				endpoint.Start()
-				t.Cleanup(endpoint.Close)
-
-				sender, waiting := seenClient(t, endpoint, "mail.send", "2026-07-28"), seenClient(t, endpoint, "waiting.test", "2026-07-28")
-				sent := startForward(t, sender, f.arguments(false), func() bool { return p.connections.Load() != 0 },
-					"the forward did not reach SMTP", "the held forward", "the held forward has no result")
-				f.takeLog()
-				connections := bridgeConnections(f)
-
-				checks.Store(0)
-				previewed := startPreview(t, waiting, previewForwardTool, f.arguments(false))
-				for deadline := time.Now().Add(2 * time.Second); !waitingForLease(); time.Sleep(time.Millisecond) {
-					if time.Now().After(deadline) {
-						t.Fatal("the preview did not wait for a Bridge worker")
-					}
-				}
-				// HTTP admission and the tool gate each check the bearer once.
-				if got := checks.Load(); got != 2 {
-					t.Fatalf("bearer checks before the wait = %d, want 2", got)
-				}
-				changed.Store(true)
-				requireNoBridgeTraffic(t, f, connections, "a waiting preview")
-				close(p.hold)
-				requireRemoteOutcome(t, sent(), "accepted")
-
-				result := receiveWithin(t, previewed, "the waiting preview")
-				if result == nil {
-					t.Fatal("the waiting preview has no result")
-				}
+				result, checks := previewAfterWait(t, settings, previewForwardTool, previewer, tc.scopes, func(f *forwardFixture) map[string]any { return f.arguments(false) })
 				if tc.allowed {
 					decodeResult(t, result, new(forwardPreview))
 					return
 				}
 				requirePreviewError(t, result, errAccessDenied)
-				if got := checks.Load(); got != 3 {
-					t.Fatalf("bearer checks = %d, want the third, on Bridge admission, to refuse", got)
+				if checks != 3 {
+					t.Fatalf("bearer checks = %d, want the third, on Bridge admission, to refuse", checks)
 				}
-				requireNoBridgeTraffic(t, f, connections, "a preview whose bearer changed")
 			})
 		}
 	})
@@ -243,22 +272,7 @@ func TestPreviewForward(t *testing.T) {
 		f := plainForwardFixture(t)
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, full), previewer, "2026-07-28")
-		state := func() map[string]string {
-			t.Helper()
-			files := map[string]string{}
-			entries, err := os.ReadDir(p.config.StateDir)
-			requireForwardSetup(t, err)
-			for _, entry := range entries {
-				data, err := os.ReadFile(filepath.Join(p.config.StateDir, entry.Name()))
-				requireForwardSetup(t, err)
-				files[entry.Name()] = string(data)
-			}
-			return files
-		}
-		before := state()
-		if before["quota.db"] == "" {
-			t.Fatal("the state directory has no quota to compare")
-		}
+		before := p.stateFiles(t)
 		f.takeLog()
 
 		const want = `{"content":[{"type":"text","text":"{\"from\":\"owner@bridge.test\",\"to\":\"reviewer@recipient.test\",\"subject\":\"Fwd: Original subject\",` +
@@ -285,7 +299,7 @@ func TestPreviewForward(t *testing.T) {
 		if p.connections.Load() != 0 {
 			t.Fatal("a preview opened SMTP")
 		}
-		if !maps.Equal(state(), before) {
+		if !maps.Equal(p.stateFiles(t), before) {
 			t.Fatal("a preview changed the state directory")
 		}
 	})

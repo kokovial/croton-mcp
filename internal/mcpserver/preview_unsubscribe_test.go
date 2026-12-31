@@ -7,10 +7,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net"
-	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -137,51 +134,10 @@ func TestPreviewUnsubscribe(t *testing.T) {
 			})
 		}
 
-		// A send held at its SMTP greeting keeps every Bridge connection, so
-		// the preview waits in the public read queue while its bearer changes.
 		for name, scopes := range map[string]string{"revoked": "", "unsubscribe dropped": "mail.read,mail.send.messages", "read dropped": "mail.send.unsubscribe"} {
 			t.Run(name+" while queued", func(t *testing.T) {
-				f := plainForwardFixture(t)
-				p := newSMTPPeer(t, "", holdGreeting)
-				var changed atomic.Bool
-				access := func(token string) (owneroauth.BearerAccess, bool) {
-					if token == "waiting.test" {
-						if token = previewer; changed.Load() {
-							token = scopes
-						}
-					}
-					return full(token)
-				}
-				endpoint := httptest.NewUnstartedServer(nil)
-				handler, err := NewHTTP("http://"+endpoint.Listener.Addr().String(), settings, true, f.store.adapter, func(_, _ string, send func()) bool {
-					send()
-					return true
-				}, &p.config, "", nil, nil, 10*time.Second, publicReads, access, http.NotFoundHandler())
-				requireForwardSetup(t, err)
-				endpoint.Config.Handler = handler
-				endpoint.Start()
-				t.Cleanup(endpoint.Close)
-
-				sender, waiting := seenClient(t, endpoint, "mail.send", "2026-07-28"), seenClient(t, endpoint, "waiting.test", "2026-07-28")
-				sent := startForward(t, sender, f.arguments(false), func() bool { return p.connections.Load() != 0 },
-					"the forward did not reach SMTP", "the held forward", "the held forward has no result")
-				f.takeLog()
-				connections := bridgeConnections(f)
-				previewed := startPreview(t, waiting, previewUnsubscribeTool, map[string]any{"messageId": f.id})
-				for deadline := time.Now().Add(2 * time.Second); !waitingForLease(); time.Sleep(time.Millisecond) {
-					if time.Now().After(deadline) {
-						t.Fatal("the preview did not wait for a Bridge worker")
-					}
-				}
-				changed.Store(true)
-				close(p.hold)
-				requireRemoteOutcome(t, sent(), "accepted")
-				result := receiveWithin(t, previewed, "the waiting preview")
-				if result == nil {
-					t.Fatal("the waiting preview has no result")
-				}
+				result, _ := previewAfterWait(t, settings, previewUnsubscribeTool, previewer, scopes, func(f *forwardFixture) map[string]any { return map[string]any{"messageId": f.id} })
 				requirePreviewError(t, result, errAccessDenied)
-				requireNoBridgeTraffic(t, f, connections, "a preview whose bearer changed")
 			})
 		}
 
@@ -229,22 +185,7 @@ func TestPreviewUnsubscribe(t *testing.T) {
 		list := newListServer(t)
 		var audit auditLog
 		session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), full), previewer, "2026-07-28")
-		state := func() map[string]string {
-			t.Helper()
-			files := map[string]string{}
-			entries, err := os.ReadDir(p.config.StateDir)
-			requireForwardSetup(t, err)
-			for _, entry := range entries {
-				data, err := os.ReadFile(filepath.Join(p.config.StateDir, entry.Name()))
-				requireForwardSetup(t, err)
-				files[entry.Name()] = string(data)
-			}
-			return files
-		}
-		before := state()
-		if before["quota.db"] == "" {
-			t.Fatal("the state directory has no quota to compare")
-		}
+		before := p.stateFiles(t)
 
 		address := list.Listener.Addr().String()
 		for _, tc := range []struct{ fields, method, destination string }{
@@ -270,7 +211,7 @@ func TestPreviewUnsubscribe(t *testing.T) {
 		if lookups.Load() != 0 || list.connections.Load() != 0 || p.connections.Load() != 0 {
 			t.Fatalf("previews made %d DNS lookups, %d list and %d SMTP connections", lookups.Load(), list.connections.Load(), p.connections.Load())
 		}
-		if !maps.Equal(state(), before) {
+		if !maps.Equal(p.stateFiles(t), before) {
 			t.Fatal("a preview changed the state directory")
 		}
 
