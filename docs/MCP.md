@@ -1363,7 +1363,7 @@ duplicate, stale, unsupported or oversize selection, a refused name and a
 failed read, so a
 corrected call can still use the last slot. Once reserved, the slot stays
 spent whatever the outcome. After `unknown`, Croton never resends; check Sent
-yourself. The files may arrive in another order; see
+yourself. For files, see also
 [Delivered file order](#delivered-file-order).
 
 ### `reply_mail`
@@ -1522,7 +1522,7 @@ approval, the HTTP bearer checks and write slot, the shared daily quota, the
 outcomes and the never-resend rule are those of `send_mail_with_attachments`:
 Croton reserves the call's one slot only at submission, a refusal before that
 point spends none, and after `unknown` Croton never resends; check Sent
-yourself. The files may arrive in another order; see
+yourself. For files, see also
 [Delivered file order](#delivered-file-order).
 
 ### `forward_with_attachments`
@@ -1625,8 +1625,7 @@ Any other refusal returns only its error code. Annotations, approval, the HTTP b
 checks and write slot, the shared daily quota, the outcomes and the
 never-resend rule are those of `send_mail_with_attachments`: Croton reserves
 the call's one slot only at submission, a refusal before that point spends
-none, and after `unknown` Croton never resends; check Sent yourself. The
-files may arrive in another order; see
+none, and after `unknown` Croton never resends; check Sent yourself. For files, see also
 [Delivered file order](#delivered-file-order).
 
 ### `reply_all_mail`
@@ -1746,8 +1745,8 @@ slot. The client's approval of `reply_all_mail`, including an existing
 **Always allow**, also covers calls with `partIds` and `partMetadata`,
 which then send the selected files under the approved names without the
 owner seeing them, so show the user the final ordered selection with its
-names before the call, as for `reply_mail_with_attachments`. The files may
-arrive in another order; see [Delivered file order](#delivered-file-order).
+names before the call, as for `reply_mail_with_attachments`. For files, see also
+[Delivered file order](#delivered-file-order).
 
 ### `send_draft`
 
@@ -1917,8 +1916,8 @@ before SMTP, even when it matches. The login, session, quota, outcome and
 no-resend rules are those of a plain draft, so a lost final
 reply is `unknown`, spends the slot and is never resent. Reading a large
 draft runs within `imap.commandTimeoutMs`, and submitting it within the time
-limits of [`send_mail`](#send_mail). The files may arrive in another order;
-see [Delivered file order](#delivered-file-order).
+limits of [`send_mail`](#send_mail). For files, see also
+[Delivered file order](#delivered-file-order).
 
 #### Example: send a draft from an approved address
 
