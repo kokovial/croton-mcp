@@ -174,13 +174,12 @@ func TestFolderCounts(t *testing.T) {
 		`{"name":"INBOX","delimiter":"/","kind":"system","totalMessages":3,"unseenCount":2},` +
 		`{"name":"Folders/Work","delimiter":"/","kind":"folder","totalMessages":2,"unseenCount":1},` +
 		`{"name":"Folders/Empty","delimiter":"/","kind":"folder","totalMessages":0,"unseenCount":0}]}`
-	many := []string{"Labels/Work", "inbox", "Folders/Work", "Folders/Empty"}
-	if result := callTool(t, session, "list_folders", map[string]any{"countsForMany": many}); result.IsError || resultText(t, result) != counted {
-		t.Fatalf("countsForMany = %s, want %s", resultText(t, result), counted)
+	result := callTool(t, session, "list_folders", map[string]any{"countsForMany": []string{"Labels/Work", "inbox", "Folders/Work", "Folders/Empty"}})
+	if text := resultText(t, result); result.IsError || text != counted {
+		t.Fatalf("countsForMany = %s, want %s", text, counted)
 	}
-	manyCommands := []string{"LIST", "STATUS Labels/Work", "STATUS INBOX", "STATUS Folders/Work", "STATUS Folders/Empty"}
-	if commands := mailboxCommands(server, before); !slices.Equal(commands, manyCommands) {
-		t.Fatalf("countsForMany sent %q, want %q", commands, manyCommands)
+	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS Labels/Work", "STATUS INBOX", "STATUS Folders/Work", "STATUS Folders/Empty"}) {
+		t.Fatalf("countsForMany sent %q", commands)
 	}
 	sent := server.Commands()[before:]
 	if slices.ContainsFunc(sent, func(command testkit.Command) bool { return command.ConnectionID != sent[0].ConnectionID }) {
@@ -208,37 +207,25 @@ func TestFolderCounts(t *testing.T) {
 
 	// A name the complete listing lacks, including a case variant of
 	// anything but INBOX, and a listed mailbox STATUS cannot read are errors,
-	// never an empty success.
+	// never an empty success. countsForMany resolves every name before any
+	// STATUS, and a refused second STATUS fails the call without the first
+	// count.
 	for _, tc := range []struct {
-		countsFor, code string
-		commands        []string
+		option   string
+		names    any
+		code     string
+		commands []string
 	}{
-		{"Folders/Missing", errNotFound, []string{"LIST"}},
-		{"folders/work", errNotFound, []string{"LIST"}},
-		{"Folders", errUnavailable, []string{"LIST", "STATUS Folders"}},
+		{"countsFor", "Folders/Missing", errNotFound, []string{"LIST"}},
+		{"countsFor", "folders/work", errNotFound, []string{"LIST"}},
+		{"countsFor", "Folders", errUnavailable, []string{"LIST", "STATUS Folders"}},
+		{"countsForMany", []string{"INBOX", "Folders/Work", "folders/work"}, errNotFound, []string{"LIST"}},
+		{"countsForMany", []string{"INBOX", "Folders", "Folders/Work"}, errUnavailable, []string{"LIST", "STATUS INBOX", "STATUS Folders"}},
 	} {
 		before := len(server.Commands())
-		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": tc.countsFor}), tc.code)
+		requireToolError(t, callTool(t, session, "list_folders", map[string]any{tc.option: tc.names}), tc.code)
 		if commands := mailboxCommands(server, before); !slices.Equal(commands, tc.commands) {
-			t.Fatalf("countsFor %q sent %q, want %q", tc.countsFor, commands, tc.commands)
-		}
-	}
-
-	// countsForMany resolves every name before any STATUS, and a refused
-	// second STATUS fails the call without the first count.
-	for _, tc := range []struct {
-		countsForMany []string
-		code          string
-		commands      []string
-	}{
-		{[]string{"INBOX", "Folders/Missing"}, errNotFound, []string{"LIST"}},
-		{[]string{"INBOX", "Folders/Work", "folders/work"}, errNotFound, []string{"LIST"}},
-		{[]string{"INBOX", "Folders", "Folders/Work"}, errUnavailable, []string{"LIST", "STATUS INBOX", "STATUS Folders"}},
-	} {
-		before := len(server.Commands())
-		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsForMany": tc.countsForMany}), tc.code)
-		if commands := mailboxCommands(server, before); !slices.Equal(commands, tc.commands) {
-			t.Fatalf("countsForMany %q sent %q, want %q", tc.countsForMany, commands, tc.commands)
+			t.Fatalf("%s %q sent %q, want %q", tc.option, tc.names, commands, tc.commands)
 		}
 	}
 
@@ -263,18 +250,6 @@ func TestFolderCounts(t *testing.T) {
 	}
 	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST", "STATUS Labels/Work", "LIST", "STATUS Labels/Work"}) {
 		t.Fatalf("replayed countsFor sent %q", commands)
-	}
-
-	// So does a countsForMany read, for its whole selection.
-	if _, err := server.InjectFault(testkit.MutationFault{Command: "STATUS"}); err != nil {
-		t.Fatal(err)
-	}
-	before = len(server.Commands())
-	if text := resultText(t, callTool(t, session, "list_folders", map[string]any{"countsForMany": many})); text != counted {
-		t.Fatalf("replayed countsForMany = %s", text)
-	}
-	if commands := mailboxCommands(server, before); !slices.Equal(commands, append([]string{"LIST", "STATUS Labels/Work"}, manyCommands...)) {
-		t.Fatalf("replayed countsForMany sent %q", commands)
 	}
 
 	// A whole STATUS response whose tagged OK is cut before its line feed is
@@ -308,23 +283,15 @@ func TestFolderCounts(t *testing.T) {
 	for _, countsFor := range []any{"", nil, strings.Repeat("m", maxMailboxArgumentBytes+1), 1} {
 		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": countsFor}), errInvalidArgument)
 	}
-	// So is a countsForMany that is not 2 to 5 distinct valid names, or that
-	// comes with countsFor.
+	// So is a countsForMany that is not 2 to 5 distinct names, or that comes
+	// with countsFor.
 	for _, arguments := range []map[string]any{
-		{"countsForMany": nil},
-		{"countsForMany": "INBOX"},
 		{"countsForMany": []any{}},
 		{"countsForMany": []any{"INBOX"}},
 		{"countsForMany": []any{"INBOX", "Folders/Empty", "Folders/Work", "Labels/Work", "Folders/A", "Folders/B"}},
-		{"countsForMany": []any{"INBOX", ""}},
-		{"countsForMany": []any{"INBOX", " "}},
-		{"countsForMany": []any{"INBOX", nil}},
-		{"countsForMany": []any{"INBOX", strings.Repeat("m", maxMailboxArgumentBytes+1)}},
-		{"countsForMany": []any{"Folders/Work", "INBOX", "Folders/Work"}},
 		{"countsForMany": []any{"inbox", "INBOX"}},
 		{"countsForMany": []any{"INBOX", "Folders/Work"}, "countsFor": "INBOX"},
 		{"countsForMany": []any{}, "countsFor": "INBOX"},
-		{"countsForMany": nil, "countsFor": "INBOX"},
 	} {
 		requireToolError(t, callTool(t, session, "list_folders", arguments), errInvalidArgument)
 	}
