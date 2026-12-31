@@ -121,11 +121,7 @@ func requireEditReceipt(t *testing.T, result *mcp.CallToolResult, original, code
 	if code != "" {
 		code = `,"code":"` + code + `"`
 	}
-	var receipt struct {
-		Replacement struct {
-			MessageID string `json:"messageId"`
-		} `json:"replacement"`
-	}
+	var receipt editDraftResult
 	text := resultText(t, result)
 	err := json.Unmarshal([]byte(text), &receipt)
 	id := receipt.Replacement.MessageID

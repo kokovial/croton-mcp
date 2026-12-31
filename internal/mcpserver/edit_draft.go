@@ -55,19 +55,17 @@ type draftFileChoice struct {
 	} `json:"add"`
 }
 
+// draftDisposition reports one write. MessageID is only ever the
+// replacement's, on request, and Code the original's.
 type draftDisposition struct {
-	Outcome string `json:"outcome"`
-	Code    string `json:"code,omitempty"`
+	Outcome   string `json:"outcome"`
+	MessageID string `json:"messageId,omitempty"`
+	Code      string `json:"code,omitempty"`
 }
 
-// editDraftResult reports the two writes. MessageID is the replacement's,
-// present only on request.
 type editDraftResult struct {
-	Replacement struct {
-		Outcome   string `json:"outcome"`
-		MessageID string `json:"messageId,omitempty"`
-	} `json:"replacement"`
-	Original draftDisposition `json:"original"`
+	Replacement draftDisposition `json:"replacement"`
+	Original    draftDisposition `json:"original"`
 }
 
 // registerEditDraft adds edit_draft on either transport. It needs no SMTP
@@ -162,8 +160,10 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, 
 		return errorResult(code)
 	}
 
-	result := editDraftResult{Original: draftDisposition{Outcome: sanitizeTriageOutcome(edit.Original.Outcome)}}
-	result.Replacement.Outcome = edit.Replacement
+	result := editDraftResult{
+		Replacement: draftDisposition{Outcome: edit.Replacement},
+		Original:    draftDisposition{Outcome: sanitizeTriageOutcome(edit.Original.Outcome)},
+	}
 	if edit.MessageID != "" && in.ReturnID && mayReopenDraft(ctx, editDraftTool) {
 		result.Replacement.MessageID = edit.MessageID
 	}
