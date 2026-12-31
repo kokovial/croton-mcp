@@ -3373,14 +3373,14 @@ reports the same routes and limits.
 ### `preview_cleanup`
 
 `preview_cleanup` shows what one flag write would change before the user
-approves it. It is a read, listed wherever the reads are: on stdio always,
+approves it, or only counts read and starred messages. It is a read, listed wherever the reads are: on stdio always,
 even with writes off, and over HTTP to a grant with `mail.read`, whatever the
 grant's other groups and whether or not writes are on. A grant without
 `mail.read` neither lists it nor runs it, and gets `access_denied`.
 
 It takes exactly `mailbox`, `uidvalidity` and `uids`, as the
 [triage writes](#arguments) do, and `action`, one of `mark_read`,
-`mark_unread`, `star_mail` or `unstar_mail`. A missing, null, zero,
+`mark_unread`, `star_mail`, `unstar_mail` or `summary`. A missing, null, zero,
 duplicate or unknown value, more than 50 UIDs, or any other action, a move
 included, fails with `invalid_argument` before any IMAP command.
 
@@ -3393,8 +3393,8 @@ body. Each UID's first returned row must carry exactly one `UID` and one
 empty `FLAGS ()` is an observed state. Any other row, such as another
 client's flag change for a UID already returned, is discarded.
 
-The result is `{"results": [{"uid", "outcome"}]}`, one row per UID in input
-order:
+For the four flag writes, the result is `{"results": [{"uid", "outcome"}]}`,
+one row per UID in input order:
 
 - `would_apply`: the action would change this UID's `\Seen` or `\Flagged`
   flag.
@@ -3420,6 +3420,16 @@ does read each UID's flags again before deciding whether to send a `STORE`,
 and reports `no_op`, sending nothing, for a UID whose flag already has the
 target state. Ask the user to approve the exact write separately, with only
 the `would_apply` UIDs in its `uids`.
+
+With `action` `summary`, the same single flag read returns exactly
+`{"read", "unread", "starred", "unstarred", "notFound"}`, five integers that
+are present even when zero. Each UID the mailbox generation holds counts once
+as `read` or `unread` and once as `starred` or `unstarred`; a missing one
+counts only in `notFound`. A summary returns no UID and no `planHandle`, never
+gets `busy` for want of a plan, and leaves the caller's pending plan usable;
+[`apply_cleanup`](#apply_cleanup) refuses `summary` with `invalid_argument`.
+The counts are a snapshot: to change anything, preview one of the four flag
+writes and ask the user to approve it.
 
 ### `check_inbox_arrivals`
 

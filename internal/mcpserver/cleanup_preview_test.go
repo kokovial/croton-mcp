@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -46,6 +47,9 @@ func TestCleanupPreviewBounds(t *testing.T) {
 		"move action":     previewArgs([]uint32{101}, moveMailTool),
 		"preview action":  previewArgs([]uint32{101}, previewCleanupTool),
 		"folded action":   previewArgs([]uint32{101}, "Mark_Read"),
+		"folded summary":  previewArgs([]uint32{101}, "Summary"),
+		"summary twice":   previewArgs([]uint32{101, 101}, previewSummary),
+		"summary of 51":   previewArgs(fiftyOne, previewSummary),
 		"zero generation": stale,
 		"no action":       missing,
 		"folded property": folded,
@@ -71,6 +75,63 @@ func TestCleanupPreviewBounds(t *testing.T) {
 		}
 	}
 	requireOutcomes(t, callTool(t, session, previewCleanupTool, previewArgs(fifty, unstarMailTool)), fifty, want...)
+	ids := []uint32{103, 999, 102, 101}
+	requireOutcomes(t, callTool(t, session, previewCleanupTool, previewArgs(ids, markReadTool)), ids, previewWouldApply, previewNotFound, previewNoOp, previewWouldApply)
+
+	// A summary counts each present UID once per pair and a missing one only
+	// as not found, from one EXAMINE and one flag FETCH. The session could
+	// apply a plan, so its lack of a handle is the summary's own.
+	t.Run("Summary", func(t *testing.T) {
+		seeds := starSeeds()
+		// 103 is read and unstarred, so the pairs are counted apart.
+		seeds.Mailboxes[0].Messages[2].Flags = []string{`\Seen`}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		session := connectTestClient(t, Options{Mail: adapter, Triage: adapter, Writes: true})
+		before := server.Snapshot()
+		for _, tc := range []struct {
+			uids                                       []uint32
+			read, unread, starred, unstarred, notFound int
+		}{
+			{[]uint32{102, 101, 999}, 1, 1, 1, 1, 1},
+			{[]uint32{998, 999}, 0, 0, 0, 0, 2},
+			{[]uint32{102, 103, 104}, 3, 0, 2, 1, 0},
+		} {
+			sent := len(server.Commands())
+			requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs(tc.uids, previewSummary)), tc.read, tc.unread, tc.starred, tc.unstarred, tc.notFound)
+			var examines, fetches int
+			for _, recorded := range server.Commands()[sent:] {
+				command := testkit.ParseTranscriptCommand(recorded)
+				if !command.TLS {
+					t.Fatalf("plaintext %s", command.Verb)
+				}
+				switch command.Verb {
+				case "EXAMINE":
+					examines++
+				case "UID FETCH":
+					fetches++
+					if !strings.HasSuffix(command.Raw, " (UID FLAGS)") {
+						t.Fatalf("summary fetched more than flags: %s", command.Raw)
+					}
+				case "CAPABILITY", "LOGIN", "NOOP", "UNSELECT":
+				default:
+					t.Fatalf("unexpected summary command %s", command.Verb)
+				}
+			}
+			if examines != 1 || fetches != 1 {
+				t.Fatalf("summary sent %d EXAMINE and %d UID FETCH, want one each", examines, fetches)
+			}
+		}
+		requireState(t, server, before)
+	})
+}
+
+// requireSummary requires exactly the five counts, so no UID, row or handle.
+func requireSummary(t *testing.T, result *mcp.CallToolResult, read, unread, starred, unstarred, notFound int) {
+	t.Helper()
+	want := fmt.Sprintf(`{"read":%d,"unread":%d,"starred":%d,"unstarred":%d,"notFound":%d}`, read, unread, starred, unstarred, notFound)
+	if got := resultText(t, result); result.IsError || got != want {
+		t.Fatalf("summary = %s, want %s", got, want)
+	}
 }
 
 func TestCleanupPreviewAccess(t *testing.T) {
@@ -89,6 +150,10 @@ func TestCleanupPreviewAccess(t *testing.T) {
 			}
 			uids := []uint32{102, 999, 101}
 			requireOutcomes(t, callTool(t, reader, previewCleanupTool, previewArgs(uids, markReadTool)), uids, previewNoOp, previewNotFound, previewWouldApply)
+			requireSummary(t, callTool(t, reader, previewCleanupTool, previewArgs(uids, previewSummary)), 1, 1, 1, 1, 1)
+			stale := previewArgs(uids, previewSummary)
+			stale["uidvalidity"] = 7002
+			requireToolError(t, callTool(t, reader, previewCleanupTool, stale), errStaleID)
 
 			commands := len(server.Commands())
 			organizer := seenClient(t, endpoint, "organize.test", "2026-07-28")
@@ -99,7 +164,9 @@ func TestCleanupPreviewAccess(t *testing.T) {
 			if slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == previewCleanupTool }) {
 				t.Fatalf("organize-only grant lists %s with writes %v", previewCleanupTool, writes)
 			}
-			requireToolError(t, callTool(t, organizer, previewCleanupTool, previewArgs(uids, markReadTool)), errAccessDenied)
+			for _, action := range []string{markReadTool, previewSummary} {
+				requireToolError(t, callTool(t, organizer, previewCleanupTool, previewArgs(uids, action)), errAccessDenied)
+			}
 			if len(server.Commands()) != commands {
 				t.Fatal("an organize-only preview reached Bridge")
 			}

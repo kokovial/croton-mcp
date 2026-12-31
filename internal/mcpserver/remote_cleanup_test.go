@@ -163,6 +163,38 @@ func TestRemoteCleanupPlans(t *testing.T) {
 		requireState(t, server, wantFlag(before, `\Flagged`, true, 101))
 	})
 
+	// A summary issues no plan and leaves the caller's pending one, which
+	// apply_cleanup refuses to run as a summary and then still applies once.
+	t.Run("Summary", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
+		before := server.Snapshot()
+		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "both.test", "2026-07-28")
+		uids := []uint32{101, 103}
+		handle := previewPlan(t, session, uids, markReadTool)
+		if handle == "" {
+			t.Fatal("missing plan handle")
+		}
+		requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 105, 999}, previewSummary)), 1, 1, 1, 1, 1)
+
+		for name, listed := range map[string]bool{previewCleanupTool: true, applyCleanupTool: false} {
+			properties := listedTool(t, session, name).InputSchema.(map[string]any)["properties"].(map[string]any)
+			if actions := properties["action"].(map[string]any)["enum"].([]any); slices.Contains(actions, any(previewSummary)) != listed {
+				t.Fatalf("%s actions = %v, want summary listed %v", name, actions, listed)
+			}
+		}
+		commands := len(server.Commands())
+		requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, previewSummary)), errInvalidArgument)
+		if len(server.Commands()) != commands {
+			t.Fatal("a summary apply reached Bridge")
+		}
+		requireState(t, server, before)
+
+		requireOutcomes(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), uids, "applied", "applied")
+		requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), errStaleID)
+		requireStores(t, server, `UID STORE 101 +FLAGS.SILENT (\Seen)`, `UID STORE 103 +FLAGS.SILENT (\Seen)`)
+		requireState(t, server, wantSeen(before, true, uids...))
+	})
+
 	// An expired plan frees its client's place and is stale before Bridge.
 	t.Run("Expiry", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
