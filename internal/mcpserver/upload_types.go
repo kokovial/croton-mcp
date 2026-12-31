@@ -30,12 +30,13 @@ func uploadType(filename string, content []byte) string {
 }
 
 // recognizedPDF reports whether content starts with a PDF version header and
-// ends in %%EOF, with only PDF white space after it.
+// its last line is exactly %%EOF, with only PDF white space after it.
 func recognizedPDF(content []byte) bool {
 	const space = "\x00\t\n\f\r "
 	version, found := bytes.CutPrefix(content, []byte("%PDF-"))
+	end := bytes.TrimRight(content, space)
 	return found && len(version) > 3 && version[0] >= '1' && version[0] <= '9' && version[1] == '.' && version[2] >= '0' && version[2] <= '9' &&
-		strings.IndexByte(space, version[3]) >= 0 && bytes.HasSuffix(bytes.TrimRight(content, space), []byte("%%EOF"))
+		strings.IndexByte(space, version[3]) >= 0 && string(end[bytes.LastIndexAny(end, "\r\n")+1:]) == "%%EOF"
 }
 
 // recognizedJPEG reports whether content starts with one JPEG image that runs
@@ -47,7 +48,8 @@ func recognizedJPEG(content []byte) bool {
 	if !found {
 		return false
 	}
-	components, scanned := 0, false
+	var frame []byte
+	scanned := false
 	for {
 		// A marker is 0xFF, any number of 0xFF fill bytes, then its code.
 		code := 0
@@ -74,15 +76,15 @@ func recognizedJPEG(content []byte) bool {
 		rest = rest[1+size:]
 		switch marker {
 		case 0xC0, 0xC1, 0xC2: // baseline, extended sequential and progressive SOF
-			if components != 0 || !supportedFrame(segment) {
+			if frame != nil || !supportedFrame(segment) {
 				return false
 			}
-			components = int(segment[5])
+			frame = segment
 		case 0xC3, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF, 0xDE, 0xDF:
 			// Lossless, hierarchical, arithmetic-coded and reserved frames.
 			return false
 		case 0xDA: // SOS
-			if len(segment) == 0 || segment[0] == 0 || int(segment[0]) > components || len(segment) != 4+2*int(segment[0]) {
+			if !supportedScan(segment, frame) {
 				return false
 			}
 			size := scanSize(rest)
@@ -99,6 +101,26 @@ func recognizedJPEG(content []byte) bool {
 func supportedFrame(segment []byte) bool {
 	return len(segment) >= 6 && segment[0] == 8 && binary.BigEndian.Uint16(segment[1:]) > 0 && binary.BigEndian.Uint16(segment[3:]) > 0 &&
 		segment[5] >= 1 && segment[5] <= 4 && len(segment) == 6+3*int(segment[5])
+}
+
+// supportedScan reports whether a SOS segment selects at least one component,
+// each declared by the SOF segment frame and none twice. A nil frame declares
+// none.
+func supportedScan(segment, frame []byte) bool {
+	if len(segment) == 0 || segment[0] == 0 || len(segment) != 4+2*int(segment[0]) {
+		return false
+	}
+	var selectable [256]bool
+	for at := 6; at < len(frame); at += 3 {
+		selectable[frame[at]] = true
+	}
+	for at := 1; at <= 2*int(segment[0]); at += 2 {
+		if !selectable[segment[at]] {
+			return false
+		}
+		selectable[segment[at]] = false
+	}
+	return true
 }
 
 // scanSize returns how many bytes of entropy-coded data, restart markers
@@ -205,6 +227,9 @@ func eachBox(data []byte, visit func(kind, body []byte) bool) bool {
 				return false
 			}
 			header, size = 16, binary.BigEndian.Uint64(data[8:])
+		}
+		if string(data[4:8]) == "uuid" {
+			header += 16 // the user type
 		}
 		if size < header || size > uint64(len(data)) || !visit(data[4:8], data[header:size]) {
 			return false

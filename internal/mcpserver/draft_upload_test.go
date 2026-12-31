@@ -1065,6 +1065,12 @@ func TestUploadTypes(t *testing.T) {
 		rescan := func(data ...byte) []byte {
 			return slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 1, 1, 0x11, 0), jpegSegment(0xDA, 1, 1, 0, 0, 63, 0), data, []byte{0xFF, 0xD9})
 		}
+		// two is a JPEG whose one scan selects both components of its frame.
+		two := slices.Concat(photo[:2], jpegSegment(0xC0, 8, 0, 3, 0, 2, 2, 1, 0x11, 0, 2, 0x11, 0), jpegSegment(0xDA, 2, 1, 0, 2, 0, 0, 63, 0), []byte{0x5A, 0xFF, 0xD9})
+		// wideUUID is a uuid box of size bytes with a 64-bit size.
+		wideUUID := func(size byte) []byte {
+			return slices.Concat([]byte("\x00\x00\x00\x01uuid\x00\x00\x00\x00\x00\x00\x00"), []byte{size}, make([]byte, size-16))
+		}
 		files := []sentFile{
 			// Mismatched suffixes.
 			{"jpeg.png", octets, photo}, {"jpeg.heic", octets, photo}, {"jpeg.jpg.bin", octets, photo}, {"jpeg", octets, photo},
@@ -1086,14 +1092,23 @@ func TestUploadTypes(t *testing.T) {
 			{"short.jpg", octets, edit(scan, frame, "\xFF\xC2\x00\x01\x08\x00\x03\x00\x02\x01")},
 			{"filled-stuffing.jpg", octets, scannedJPEG(0xC2, []byte{0xFF, 0xFF, 0x00, 0x5A})},
 			{"two-frames.jpg", octets, edit(scan, frame, string(jpegSegment(0xC2, 8, 0, 3, 0, 2, 1, 1, 0x11, 0))+frame)},
-			// PDF: no end, more after it, and no version at byte zero.
+			// A scan that selects a component its frame does not declare, or one
+			// twice.
+			{"undeclared.jpg", octets, edit(rescan(0x5A), "\xFF\xDA\x00\x08\x01\x01", "\xFF\xDA\x00\x08\x01\x02")},
+			{"repeated.jpg", octets, edit(two, "\xFF\xDA\x00\x0A\x02\x01\x00\x02", "\xFF\xDA\x00\x0A\x02\x01\x00\x01")},
+			// PDF: no end, more after it, an end only in a comment, and no
+			// version at byte zero.
 			{"cut.pdf", octets, bytes.TrimSuffix(report, []byte("%%EOF\r\n"))}, {"trailing.pdf", octets, append(slices.Clone(report), 'x')},
+			{"comment.pdf", octets, edit(report, "\n%%EOF", "\n% example token: %%EOF")},
 			{"late.pdf", octets, append([]byte("\n"), report...)}, {"version.pdf", octets, edit(report, "%PDF-1.7", "%PDF-x.7")},
 			// HEIC boxes that do not end exactly at the end of the file.
 			{"cut.heic", octets, direct[:len(direct)-1]}, {"trailing.heic", octets, append(slices.Clone(direct), 0)}, {"boxless.heic", octets, direct[:4]},
 			{"long.heic", octets, edit(direct, mdat, "\x00\x00\x01\xFDmdat")}, {"short.heic", octets, edit(direct, mdat, "\x00\x00\x00\x07mdat")},
 			{"open.heic", octets, edit(direct, mdat, "\x00\x00\x00\x00mdat")}, {"huge.heic", octets, edit(direct, mdat, "\x00\x00\x00\x01mdat")},
 			{"inner.heic", octets, edit(direct, "\x00\x00\x00\x0Epitm", "\x00\x00\x00\xFFpitm")},
+			// A uuid box, with either kind of size, one byte too short for its
+			// user type.
+			{"uuid.heic", octets, slices.Concat(direct, isoBox("uuid", make([]byte, 15)))}, {"wide-uuid.heic", octets, slices.Concat(direct, wideUUID(31))},
 			// Property boxes that do not end exactly at the end of their parent.
 			{"long-property.heic", octets, edit(direct, "\x00\x00\x00\x14ispe", "\x00\x00\x00\x15ispe")}, {"short-property.heic", octets, edit(direct, "\x00\x00\x00\x14ispe", "\x00\x00\x00\x13ispe")},
 			{"long-properties.heic", octets, edit(direct, "\x00\x00\x00\x1Cipco", "\x00\x00\x00\x2Dipco")},
@@ -1120,6 +1135,8 @@ func TestUploadTypes(t *testing.T) {
 			// byte, and fill bytes may come before a restart marker.
 			{"scan.jpg", "image/jpeg", scan}, {"restarted.jpg", "image/jpeg", rescan(0xFF, 0xD0, 0x5A)}, {"stuffed.jpg", "image/jpeg", rescan(0xFF, 0x00)},
 			{"filled.jpg", "image/jpeg", scannedJPEG(0xC2, []byte{0x5A, 0xFF, 0xFF, 0xD1, 0x5A, 0xFF, 0xFF, 0xFF, 0xD2, 0x5A})},
+			{"two.jpg", "image/jpeg", two}, {"crlf.pdf", "application/pdf", []byte("%PDF-1.7\r\n%%EOF \x00\t\f\r\n")},
+			{"whole-uuids.heic", "image/heic", slices.Concat(direct, isoBox("uuid", make([]byte, 16)), wideUUID(32))},
 			{"report.pdf", "application/pdf", report}, {"direct.heic", "image/heic", direct}, {"grid.heic", "image/heic", grid},
 			{"pair.heic", "image/heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2))},
 		}
