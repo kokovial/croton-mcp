@@ -546,7 +546,7 @@ client that may also send forwards has one more read,
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
-| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false) |
 | `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
@@ -3396,10 +3396,11 @@ polls or stores state between calls, and the cursor is the only checkpoint.
 It is a read, listed wherever the reads are: on stdio always, even with
 writes off, and over HTTP to a grant with `mail.read`.
 
-It takes `cursor`, a `nextCursor` from an earlier call, and `limit`, both
-optional; the arguments object may be omitted. An
-empty, null or unknown value, a zero `limit` or an argument spelled in
-another case fails with `invalid_argument` before any IMAP command.
+It takes `cursor`, a `nextCursor` from an earlier call, `limit` and the
+boolean `excludeRead`, all optional; the arguments object may be omitted. An
+empty, null or unknown value, a zero `limit`, a non-boolean `excludeRead` or an
+argument spelled in another case fails with `invalid_argument` before any IMAP
+command.
 
 Without `cursor` it opens INBOX with `EXAMINE` and records its UIDNEXT,
 returning no messages. With one, it reports the INBOX messages whose UID is
@@ -3435,6 +3436,18 @@ identity fails, with `bounds_exceeded`.
 When output shrinking drops messages, `nextCursor` resumes just above the
 last message kept, and a single message keeps at least a halved `subject`
 marked `metadataTruncated`.
+
+With `excludeRead` true, messages whose `readState` is `read` are left out of
+the page; `unread` and `unknown` ones stay, in the same order. It adds no
+`SEARCH` and changes no flag. `limit` still bounds the messages examined, not
+the ones returned, so a page whose messages were all read is empty, with
+`truncated` true when more remain. `nextCursor` moves past every message
+examined, excluded ones included, unless output shrinking dropped messages;
+then it stops just above the last message kept, and the next call examines
+everything after that again, read mail included. A later call without
+`excludeRead` does not bring back an excluded message whose UID the cursor has
+moved past, but can return one it has not. A call without `cursor` still only
+records where INBOX ends and returns no older unread mail.
 
 The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
 unchecked UID and the Bridge login generation. One from another Croton run,
