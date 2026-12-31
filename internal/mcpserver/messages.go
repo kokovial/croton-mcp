@@ -47,7 +47,8 @@ const (
 
 // selectedMessageResult is one requested ID's row. Only an ok row carries a
 // message, or in its place with findText a textMatch and with findTexts a
-// textMatches in term order, and only an error row a code.
+// textMatches in term order, and only an error row a code. With headersOnly
+// the message is headers, which MarshalJSON writes under the same key.
 type selectedMessageResult struct {
 	ID          string            `json:"id"`
 	Status      string            `json:"status"`
@@ -55,6 +56,19 @@ type selectedMessageResult struct {
 	Message     *getMessageResult `json:"message,omitempty"`
 	TextMatch   string            `json:"textMatch,omitempty"`
 	TextMatches []string          `json:"textMatches,omitempty"`
+
+	headers *messageHeadersResult
+}
+
+func (row selectedMessageResult) MarshalJSON() ([]byte, error) {
+	type fields selectedMessageResult
+	if row.headers == nil {
+		return json.Marshal(fields(row))
+	}
+	return json.Marshal(struct {
+		fields
+		Message *messageHeadersResult `json:"message"`
+	}{fields(row), row.headers})
 }
 
 type getMessagesResult struct {
@@ -68,10 +82,11 @@ func getMessagesToolDefinition() toolDefinition {
 	maximum := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        getMessagesTool,
-		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With includeLinks true, each message also has links and linkStatus as get_message returns them, to compare each caption with the literal host its link names; hosts are read offline, never visited or resolved, and captions are untrusted sender text. includeLinks true cannot be combined with findText or findTexts. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. findTexts checks 1 to 5 such terms in the same single read of each message and cannot be combined with findText: each ok row then carries textMatches, one found, not_found or unknown per term, each decided on its own, in the order given with repeats kept; terms are never echoed. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With includeLinks true, each message also has links and linkStatus as get_message returns them, to compare each caption with the literal host its link names; hosts are read offline, never visited or resolved, and captions are untrusted sender text. includeLinks true cannot be combined with findText or findTexts. With headersOnly true, compare who messages were sent to, or what they reply to, without loading their content: each message is what get_message returns with headersOnly true, with headers, size and truncation but no text, attachment or link fields. headersOnly true cannot be combined with includeLinks true, findText or findTexts. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. findTexts checks 1 to 5 such terms in the same single read of each message and cannot be combined with findText: each ok row then carries textMatches, one found, not_found or unknown per term, each decided on its own, in the order given with repeats kept; terms are never echoed. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(map[string]json.RawMessage{
 			"messageIds":   json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
 			"includeLinks": booleanSchema(),
+			"headersOnly":  booleanSchema(),
 			"findText":     searchTermSchema(maxSearchTermBytes),
 			"findTexts":    searchTermListSchema(1, maxFindTexts, maxSearchTermBytes),
 		}, []string{"messageIds"}),
@@ -90,18 +105,21 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	var input struct {
 		MessageIDs   []string `json:"messageIds"`
 		IncludeLinks bool     `json:"includeLinks"`
+		HeadersOnly  bool     `json:"headersOnly"`
 		FindText     *string  `json:"findText"`
 		FindTexts    []string `json:"findTexts"`
 	}
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "includeLinks", "findText", "findTexts") || !validMessageSelection(input.MessageIDs) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "includeLinks", "headersOnly", "findText", "findTexts") || !validMessageSelection(input.MessageIDs) {
 		return nil, errInvalidArgument
 	}
 	// findTexts replaces findText rather than adding to it, even an empty one.
 	if input.FindTexts != nil && (input.FindText != nil || len(input.FindTexts) == 0 || len(input.FindTexts) > maxFindTexts) {
 		return nil, errInvalidArgument
 	}
-	// A text check returns no message to carry links.
-	if input.IncludeLinks && (input.FindText != nil || input.FindTexts != nil) {
+	// A text check returns no message to carry links, and a header read has no
+	// text to check or to take links from.
+	find := input.FindText != nil || input.FindTexts != nil
+	if find && (input.IncludeLinks || input.HeadersOnly) || input.IncludeLinks && input.HeadersOnly {
 		return nil, errInvalidArgument
 	}
 	terms := input.FindTexts
@@ -133,12 +151,22 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 			continue
 		}
 
-		message, err := getMessage(bridge.WithReadCap(ctx, timeout), deps, identifier, input.IncludeLinks)
+		var message *getMessageResult
+		var headers *messageHeadersResult
+		var err error
+		if capped := bridge.WithReadCap(ctx, timeout); input.HeadersOnly {
+			headers, err = getMessageHeaders(capped, deps, identifier)
+		} else {
+			message, err = getMessage(capped, deps, identifier, input.IncludeLinks)
+		}
 		row := selectedMessageResult{ID: identifier, Status: selectedMessageError}
 		var failure *bridge.Error
 		switch code := bridge.CodeOf(err); {
-		case err == nil && message == nil:
+		case err == nil && message == nil && headers == nil:
 			return nil, errUnavailable
+		case err == nil && headers != nil:
+			row.Status, row.headers = selectedMessageOK, headers
+			result.Truncated = result.Truncated || headers.Truncated
 		case err == nil:
 			row.Status = selectedMessageOK
 			switch {
@@ -218,9 +246,9 @@ func validMessageSelection(identifiers []string) bool {
 
 // Selection shrinking halves the longest text, then, once no text is left,
 // the longest attachment list, then the longest link list, marking that
-// message's output truncation. Once none is left it replaces the largest
-// message with a bounds_exceeded row, so every requested ID keeps its row in
-// order.
+// message's output truncation. Once none is left, as with headersOnly from
+// the start, it replaces the largest message with a bounds_exceeded row, so
+// every requested ID keeps its row in order.
 func (result *getMessagesResult) shrinkForOutput() bool {
 	longest := func(size func(*getMessageResult) int) *getMessageResult {
 		var chosen *getMessageResult
@@ -246,10 +274,13 @@ func (result *getMessagesResult) shrinkForOutput() bool {
 
 	largest, size := -1, 0
 	for index, row := range result.Results {
-		if row.Message == nil {
+		var message any = row.Message
+		if row.headers != nil {
+			message = row.headers
+		} else if row.Message == nil {
 			continue
 		}
-		encoded, err := json.Marshal(row.Message)
+		encoded, err := json.Marshal(message)
 		if err != nil {
 			return false
 		}
