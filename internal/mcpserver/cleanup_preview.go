@@ -9,10 +9,13 @@ import (
 
 const previewCleanupTool = "preview_cleanup"
 
-// previewSummary is the preview_cleanup action that only counts flags. It
-// names no write, so it stays out of previewActions, which apply_cleanup
-// shares.
-const previewSummary = "summary"
+// previewSummary only counts flags and previewInspect only lists them per UID.
+// Neither names a write, so both stay out of previewActions, which
+// apply_cleanup shares.
+const (
+	previewSummary = "summary"
+	previewInspect = "inspect"
+)
 
 // Per-UID preview outcomes, reported in input order.
 const (
@@ -52,20 +55,33 @@ type previewSummaryResult struct {
 	NotFound  int `json:"notFound"`
 }
 
+// previewInspectRow carries ReadState and Starred, false included, for a
+// present UID and only Outcome for a missing one.
+type previewInspectRow struct {
+	UID       uint32 `json:"uid"`
+	ReadState string `json:"readState,omitempty"`
+	Starred   *bool  `json:"starred,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+}
+
+type previewInspectResult struct {
+	Results []previewInspectRow `json:"results"`
+}
+
 // previewCleanupToolDefinition is preview_cleanup on both transports. It is a
 // read: it takes the same exact payload as the flag writers and reports what
-// one of them would change, or only counts the flags, without a write or
-// approval. Only a server that registers apply_cleanup issues a plan handle,
+// one of them would change, or only counts or lists the flags, without a write
+// or approval. Only a server that registers apply_cleanup issues a plan handle,
 // over HTTP only to a paired client that may call it.
 func previewCleanupToolDefinition() toolDefinition {
 	return toolDefinition{
 		name:        previewCleanupTool,
-		description: "Preview what one of mark_read, mark_unread, star_mail or unstar_mail would do to the given UIDs of one mailbox generation, without changing mail. Reads only each UID's flags with EXAMINE and reports, in input order, would_apply, no_op or not_found. Where apply_cleanup is listed and some UID would change, it also returns a planHandle for that exact selection. Action summary instead returns only the counts read, unread, starred, unstarred and notFound, never a planHandle, and leaves an earlier one usable. The preview is not approval and a later write may find other flags; approve the exact write separately.",
+		description: "Preview what one of mark_read, mark_unread, star_mail or unstar_mail would do to the given UIDs of one mailbox generation, without changing mail. Reads only each UID's flags with EXAMINE and reports, in input order, would_apply, no_op or not_found. Where apply_cleanup is listed and some UID would change, it also returns a planHandle for that exact selection. Action summary instead returns only the counts read, unread, starred, unstarred and notFound, and action inspect returns, in input order, each present UID's readState (read or unread) and boolean starred, or outcome not_found; neither returns a planHandle, and both leave an earlier one usable. The preview is not approval and a later write may find other flags; approve the exact write separately.",
 		schema: objectSchema(map[string]json.RawMessage{
 			"mailbox":     stringSchema(maxMailboxArgumentBytes),
 			"uidvalidity": json.RawMessage(uidSchema),
 			"uids":        triageUIDsSchema(),
-			"action":      json.RawMessage(`{"type":"string","enum":["` + markReadTool + `","` + markUnreadTool + `","` + starMailTool + `","` + unstarMailTool + `","` + previewSummary + `"]}`),
+			"action":      json.RawMessage(`{"type":"string","enum":["` + markReadTool + `","` + markUnreadTool + `","` + starMailTool + `","` + unstarMailTool + `","` + previewSummary + `","` + previewInspect + `"]}`),
 		}, []string{"mailbox", "uidvalidity", "uids", "action"}),
 		run: runPreviewCleanup,
 	}
@@ -77,7 +93,7 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 		return nil, errInvalidArgument
 	}
 	changes, ok := previewActions[input.Action]
-	if !ok && input.Action != previewSummary {
+	if !ok && input.Action != previewSummary && input.Action != previewInspect {
 		return nil, errInvalidArgument
 	}
 	mail, ok := deps.Mail.(*bridge.Adapter)
@@ -94,8 +110,11 @@ func runPreviewCleanup(ctx context.Context, deps Options, arguments json.RawMess
 		return nil, mapAdapterError(err)
 	}
 
-	if input.Action == previewSummary {
+	switch input.Action {
+	case previewSummary:
 		return summarizeFlags(states), ""
+	case previewInspect:
+		return inspectFlags(states), ""
 	}
 
 	result := previewCleanupResult{triageResult: triageResult{Results: make([]triageResultRow, 0, len(states))}}
@@ -145,4 +164,22 @@ func summarizeFlags(states []bridge.FlagState) *previewSummaryResult {
 		}
 	}
 	return &summary
+}
+
+func inspectFlags(states []bridge.FlagState) *previewInspectResult {
+	result := previewInspectResult{Results: make([]previewInspectRow, 0, len(states))}
+	for _, state := range states {
+		row := previewInspectRow{UID: state.UID}
+		if state.Present {
+			row.ReadState = "unread"
+			if state.Seen {
+				row.ReadState = "read"
+			}
+			row.Starred = &state.Flagged
+		} else {
+			row.Outcome = previewNotFound
+		}
+		result.Results = append(result.Results, row)
+	}
+	return &result
 }

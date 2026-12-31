@@ -81,8 +81,39 @@ func TestCleanupPreviewBounds(t *testing.T) {
 	// reads a body or writes.
 	sent := len(server.Commands())
 	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 101, 999}, previewSummary)), 1, 1, 1, 1, 1)
+	requireOneFlagRead(t, server.Commands()[sent:])
+
+	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 103, 104}, previewSummary)), 3, 0, 2, 1, 0)
+	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{998, 999}, previewSummary)), 0, 0, 0, 0, 2)
+
+	// An inspection lists each UID's own flags in input order, explicit false
+	// included, from the same single read.
+	t.Run("Inspect", func(t *testing.T) {
+		seeds := starSeeds()
+		seeds.Mailboxes[0].Messages[2].Flags = []string{`\Seen`}
+		seeds.Mailboxes[0].Messages[3].Flags = []string{`\Flagged`}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: seeds})
+		before := server.Snapshot()
+		session := connectTestClient(t, Options{Mail: adapter})
+
+		sent := len(server.Commands())
+		requireInspect(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{104, 101, 999, 103, 102}, previewInspect)),
+			`{"uid":104,"readState":"unread","starred":true}`,
+			`{"uid":101,"readState":"unread","starred":false}`,
+			`{"uid":999,"outcome":"not_found"}`,
+			`{"uid":103,"readState":"read","starred":false}`,
+			`{"uid":102,"readState":"read","starred":true}`)
+		requireOneFlagRead(t, server.Commands()[sent:])
+		requireState(t, server, before)
+	})
+}
+
+// requireOneFlagRead requires one EXAMINE and one flags-only UID FETCH over
+// TLS, and nothing that reads a body or writes.
+func requireOneFlagRead(t *testing.T, commands []testkit.Command) {
+	t.Helper()
 	var examines, fetches int
-	for _, recorded := range server.Commands()[sent:] {
+	for _, recorded := range commands {
 		command := testkit.ParseTranscriptCommand(recorded)
 		if !command.TLS {
 			t.Fatalf("plaintext %s", command.Verb)
@@ -93,19 +124,25 @@ func TestCleanupPreviewBounds(t *testing.T) {
 		case "UID FETCH":
 			fetches++
 			if !strings.HasSuffix(command.Raw, " (UID FLAGS)") {
-				t.Fatalf("summary fetched more than flags: %s", command.Raw)
+				t.Fatalf("preview fetched more than flags: %s", command.Raw)
 			}
 		case "CAPABILITY", "LOGIN", "NOOP", "UNSELECT":
 		default:
-			t.Fatalf("unexpected summary command %s", command.Verb)
+			t.Fatalf("unexpected preview command %s", command.Verb)
 		}
 	}
 	if examines != 1 || fetches != 1 {
-		t.Fatalf("summary sent %d EXAMINE and %d UID FETCH, want one each", examines, fetches)
+		t.Fatalf("preview sent %d EXAMINE and %d UID FETCH, want one each", examines, fetches)
 	}
+}
 
-	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 103, 104}, previewSummary)), 3, 0, 2, 1, 0)
-	requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{998, 999}, previewSummary)), 0, 0, 0, 0, 2)
+// requireInspect requires exactly the given rows, so no other field or handle.
+func requireInspect(t *testing.T, result *mcp.CallToolResult, rows ...string) {
+	t.Helper()
+	want := `{"results":[` + strings.Join(rows, ",") + `]}`
+	if got := resultText(t, result); result.IsError || got != want {
+		t.Fatalf("inspection = %s, want %s", got, want)
+	}
 }
 
 // requireSummary requires exactly the five counts, so no UID, row or handle.
@@ -134,11 +171,23 @@ func TestCleanupPreviewAccess(t *testing.T) {
 			uids := []uint32{102, 999, 101}
 			requireOutcomes(t, callTool(t, reader, previewCleanupTool, previewArgs(uids, markReadTool)), uids, previewNoOp, previewNotFound, previewWouldApply)
 			requireSummary(t, callTool(t, reader, previewCleanupTool, previewArgs(uids, previewSummary)), 1, 1, 1, 1, 1)
-			stale := previewArgs(uids, previewSummary)
-			stale["uidvalidity"] = 7002
-			requireToolError(t, callTool(t, reader, previewCleanupTool, stale), errStaleID)
+			requireInspect(t, callTool(t, reader, previewCleanupTool, previewArgs(uids, previewInspect)),
+				`{"uid":102,"readState":"read","starred":true}`,
+				`{"uid":999,"outcome":"not_found"}`,
+				`{"uid":101,"readState":"unread","starred":false}`)
+			for _, action := range []string{previewSummary, previewInspect} {
+				stale := previewArgs(uids, action)
+				stale["uidvalidity"] = 7002
+				requireToolError(t, callTool(t, reader, previewCleanupTool, stale), errStaleID)
+			}
 
 			commands := len(server.Commands())
+			for _, args := range []map[string]any{previewArgs([]uint32{101, 101}, previewInspect), previewArgs(uids, "Inspect")} {
+				requireToolError(t, callTool(t, reader, previewCleanupTool, args), errInvalidArgument)
+			}
+			if len(server.Commands()) != commands {
+				t.Fatal("a refused inspection reached Bridge")
+			}
 			organizer := seenClient(t, endpoint, "organize.test", "2026-07-28")
 			list, err := organizer.ListTools(t.Context(), nil)
 			if err != nil {
@@ -147,7 +196,7 @@ func TestCleanupPreviewAccess(t *testing.T) {
 			if slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == previewCleanupTool }) {
 				t.Fatalf("organize-only grant lists %s with writes %v", previewCleanupTool, writes)
 			}
-			for _, action := range []string{markReadTool, previewSummary} {
+			for _, action := range []string{markReadTool, previewSummary, previewInspect} {
 				requireToolError(t, callTool(t, organizer, previewCleanupTool, previewArgs(uids, action)), errAccessDenied)
 			}
 			if len(server.Commands()) != commands {

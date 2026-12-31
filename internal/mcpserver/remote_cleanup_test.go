@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
@@ -163,32 +164,50 @@ func TestRemoteCleanupPlans(t *testing.T) {
 		requireState(t, server, wantFlag(before, `\Flagged`, true, 101))
 	})
 
-	// A summary issues no plan and leaves the caller's pending one, which
-	// apply_cleanup refuses to run as a summary and then still applies once.
-	t.Run("Summary", func(t *testing.T) {
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
-		before := server.Snapshot()
-		session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "both.test", "2026-07-28")
-		uids := []uint32{101, 103}
-		handle := previewPlan(t, session, uids, markReadTool)
-		requireSummary(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 105, 999}, previewSummary)), 1, 1, 1, 1, 1)
+	// A summary or inspection of other UIDs issues no plan and leaves the
+	// caller's pending one, which apply_cleanup refuses to run under either
+	// action and then still applies once.
+	for _, tc := range []struct {
+		name, action string
+		require      func(*testing.T, *mcp.CallToolResult)
+	}{
+		{"Summary", previewSummary, func(t *testing.T, result *mcp.CallToolResult) {
+			t.Helper()
+			requireSummary(t, result, 1, 1, 1, 1, 1)
+		}},
+		{"Inspect", previewInspect, func(t *testing.T, result *mcp.CallToolResult) {
+			t.Helper()
+			requireInspect(t, result,
+				`{"uid":102,"readState":"read","starred":true}`,
+				`{"uid":105,"readState":"unread","starred":false}`,
+				`{"uid":999,"outcome":"not_found"}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: starSeeds()})
+			before := server.Snapshot()
+			session := seenClient(t, seenEndpoint(t, adapter, true, nil, authorizeGroupToken), "both.test", "2026-07-28")
+			uids := []uint32{101, 103}
+			handle := previewPlan(t, session, uids, markReadTool)
+			tc.require(t, callTool(t, session, previewCleanupTool, previewArgs([]uint32{102, 105, 999}, tc.action)))
 
-		for name, listed := range map[string]bool{previewCleanupTool: true, applyCleanupTool: false} {
-			properties := listedTool(t, session, name).InputSchema.(map[string]any)["properties"].(map[string]any)
-			if actions := properties["action"].(map[string]any)["enum"].([]any); slices.Contains(actions, any(previewSummary)) != listed {
-				t.Fatalf("%s actions = %v, want summary listed %v", name, actions, listed)
+			for name, listed := range map[string]bool{previewCleanupTool: true, applyCleanupTool: false} {
+				properties := listedTool(t, session, name).InputSchema.(map[string]any)["properties"].(map[string]any)
+				if actions := properties["action"].(map[string]any)["enum"].([]any); slices.Contains(actions, any(tc.action)) != listed {
+					t.Fatalf("%s actions = %v, want %s listed %v", name, actions, tc.action, listed)
+				}
 			}
-		}
-		commands := len(server.Commands())
-		requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, previewSummary)), errInvalidArgument)
-		if len(server.Commands()) != commands {
-			t.Fatal("a summary apply reached Bridge")
-		}
-		requireState(t, server, before)
+			commands := len(server.Commands())
+			requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, tc.action)), errInvalidArgument)
+			if len(server.Commands()) != commands {
+				t.Fatalf("applying %s reached Bridge", tc.action)
+			}
+			requireState(t, server, before)
 
-		requireOutcomes(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), uids, "applied", "applied")
-		requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), errStaleID)
-	})
+			requireOutcomes(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), uids, "applied", "applied")
+			requireToolError(t, callTool(t, session, applyCleanupTool, applyArgs(handle, uids, markReadTool)), errStaleID)
+		})
+	}
 
 	// An expired plan frees its client's place and is stale before Bridge.
 	t.Run("Expiry", func(t *testing.T) {
