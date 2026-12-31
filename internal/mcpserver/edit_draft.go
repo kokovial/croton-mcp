@@ -119,14 +119,12 @@ func draftChoicesSchema() json.RawMessage {
 // lost it waiting for a session, and gets no ID if it loses one later.
 func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	in, message, files, code := checkEditDraft(args)
-	if code == "" && in.ReturnID && !mayReopenDraft(ctx, editDraftTool) {
+	// Either grant can also lapse while the edit waits for a session.
+	admit := func() bool { return !in.ReturnID || mayReopenDraft(ctx, editDraftTool) }
+	if code == "" && !admit() {
 		code = errAccessDenied
 	}
-	admitted := ctx
-	if in.ReturnID {
-		// Either grant can also lapse while the edit waits for a session.
-		admitted = bridge.WithReadAdmission(ctx, func() bool { return mayReopenDraft(ctx, editDraftTool) })
-	}
+	admitted := bridge.WithReadAdmission(ctx, admit)
 	var login string
 	var closed <-chan struct{}
 	if code == "" {
@@ -164,7 +162,7 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, args json.RawMessage, 
 		Replacement: draftDisposition{Outcome: edit.Replacement},
 		Original:    draftDisposition{Outcome: sanitizeTriageOutcome(edit.Original.Outcome)},
 	}
-	if edit.MessageID != "" && in.ReturnID && mayReopenDraft(ctx, editDraftTool) {
+	if edit.MessageID != "" && in.ReturnID && admit() {
 		result.Replacement.MessageID = edit.MessageID
 	}
 	if edit.Original.Code != "" {
