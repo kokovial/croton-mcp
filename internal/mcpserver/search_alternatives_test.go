@@ -39,7 +39,8 @@ func TestSearchAlternatives(t *testing.T) {
 	t.Parallel()
 
 	// Invoices or receipts from A or B, without the newsletter, come back once
-	// each, newest first, through one SEARCH in each of two windows.
+	// each, newest first, through one SEARCH in each of two windows, whose
+	// exclusion and two disjunctions are separate top-level keys.
 	t.Run("SubjectAny", func(t *testing.T) {
 		t.Parallel()
 
@@ -52,6 +53,7 @@ func TestSearchAlternatives(t *testing.T) {
 			{20, "orders@shopc.test", "Invoice 20"},
 			{30, "orders@shopb.test", "Your invoice and receipt"},
 			{40, "orders@shopa.test", "Shipping notice"},
+			{50, "orders@shopa.test", "Newsletter: receipt tips"},
 			{20010, "orders@shopb.test", "Invoice 20010"},
 			{20020, "orders@shopa.test", "Newsletter: invoice tips"},
 			{20030, "orders@shopa.test, orders@shopb.test", "Receipt for invoice 20030"},
@@ -67,8 +69,13 @@ func TestSearchAlternatives(t *testing.T) {
 		if got := resultUIDs(page); !slices.Equal(got, []uint32{20030, 20010, 30, 10}) || page.Truncated {
 			t.Fatalf("UIDs %v (truncated %v), want [20030 20010 30 10]", got, page.Truncated)
 		}
-		if windows := requireAlternativeSearches(t, requireWire(t, server, before, false), 2, 2, true); windows != 2 {
-			t.Fatalf("sent %d UID SEARCH commands, want 2", windows)
+		var searches []string
+		for _, fields := range uidSearches(requireWire(t, server, before, false)) {
+			searches = append(searches, strings.Join(fields[3:], " "))
+		}
+		keys := ` NOT (SUBJECT "NEWSLETTER") OR (FROM "SHOPA.TEST") (FROM "SHOPB.TEST") OR (SUBJECT "INVOICE") (SUBJECT "RECEIPT")`
+		if want := []string{"UID 9291:20040" + keys, "UID 1:9290" + keys}; !slices.Equal(searches, want) {
+			t.Fatalf("searched %q, want %q", searches, want)
 		}
 	})
 
