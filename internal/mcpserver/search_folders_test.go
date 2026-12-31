@@ -367,18 +367,12 @@ func TestSearchFolders(t *testing.T) {
 			{UID: 1, Body: selectedBody(phrase("d"), "Synthetic")}, {UID: 2, Body: selectedBody("Notice", "Synthetic")},
 		}}}}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		listed, err := session.ListTools(t.Context(), &mcp.ListToolsParams{})
-		if err != nil {
-			t.Fatal(err)
-		}
-
 		longest, err := json.Marshal([]string{phrase("a"), phrase("b"), phrase("c"), phrase("d")})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for tool, selection := range map[string]string{"search_mail": `"mailbox":"INBOX"`, searchFoldersTool: `"mailboxes":["INBOX"]`} {
-			index := slices.IndexFunc(listed.Tools, func(listed *mcp.Tool) bool { return listed.Name == tool })
-			properties := listed.Tools[index].InputSchema.(map[string]any)["properties"].(map[string]any)
+			properties := listedTool(t, session, tool).InputSchema.(map[string]any)["properties"].(map[string]any)
 			schema, err := json.Marshal(properties["subjectAny"])
 			if want := `{"items":{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255},"maxItems":4,"minItems":2,"type":"array"}`; err != nil || string(schema) != want {
 				t.Fatalf("%s subjectAny schema = %s (%v), want %s", tool, schema, err, want)
@@ -398,10 +392,7 @@ func TestSearchFolders(t *testing.T) {
 				`"SubjectAny":["invoice","receipt"]`, `"subjectany":["invoice","receipt"]`,
 				`"subject":"invoice","subjectAny":["invoice","receipt"]`, `"subject":"","subjectAny":["invoice","receipt"]`,
 			} {
-				result := callTool(t, session, tool, json.RawMessage(`{`+selection+`,`+filters+`}`))
-				if text := resultText(t, result); !result.IsError || !strings.Contains(text, errInvalidArgument) {
-					t.Fatalf("%s with %.80s = %s, want %s", tool, filters, text, errInvalidArgument)
-				}
+				requireToolError(t, callTool(t, session, tool, json.RawMessage(`{`+selection+`,`+filters+`}`)), errInvalidArgument)
 			}
 			if commands := f.server.Commands()[before:]; len(commands) != 0 {
 				t.Fatalf("%s sent %+v for refused phrases", tool, commands)
