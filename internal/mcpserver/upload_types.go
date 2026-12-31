@@ -155,7 +155,7 @@ func scanSize(data []byte) int {
 }
 
 // recognizedHEIC reports whether content is a file of whole ISO BMFF boxes
-// under the heic brand whose one primary item is an HEVC image, or a grid
+// under the heic or heix brand whose one primary item is an HEVC image, or a grid
 // whose tiles all are. It reads only metadata: it never checks an item's own
 // data or location.
 func recognizedHEIC(content []byte) bool {
@@ -254,17 +254,17 @@ func once(slot *[]byte, body []byte) bool {
 	return true
 }
 
-// heicBrand reports whether an ftyp body names heic as its major or a
+// heicBrand reports whether an ftyp body names heic or heix as its major or a
 // compatible brand.
 func heicBrand(body []byte) bool {
 	if len(body) < 8 || len(body)%4 != 0 {
 		return false
 	}
-	if string(body[:4]) == "heic" {
+	if brand := string(body[:4]); brand == "heic" || brand == "heix" {
 		return true
 	}
 	for brands := body[8:]; len(brands) > 0; brands = brands[4:] {
-		if string(brands[:4]) == "heic" {
+		if brand := string(brands[:4]); brand == "heic" || brand == "heix" {
 			return true
 		}
 	}
@@ -301,8 +301,9 @@ func itemTypes(body []byte) map[uint32]string {
 			return false
 		}
 		id, rest, ok := itemID(entry[4:], entry[0] == 3)
-		// A two-byte protection index comes before the type.
-		if !ok || len(rest) < 6 {
+		// A two-byte protection index comes before the type, and a
+		// null-terminated name after it.
+		if !ok || len(rest) < 6 || bytes.IndexByte(rest[6:], 0) < 0 {
 			return false
 		}
 		if _, listed := types[id]; listed {

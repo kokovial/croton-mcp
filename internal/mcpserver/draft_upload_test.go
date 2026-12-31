@@ -1122,6 +1122,8 @@ func TestUploadTypes(t *testing.T) {
 			{"unlisted.heic", octets, heicFile(20, 2, []heicItem{{1, "hvc1"}})}, {"listed-twice.heic", octets, heicFile(20, 1, []heicItem{{1, "hvc1"}, {1, "hvc1"}})},
 			{"two-metas.heic", octets, append(slices.Clone(direct), direct[24:len(direct)-508]...)}, {"codec.heic", octets, heicFile(20, 1, []heicItem{{1, "av01"}})},
 			{"untyped.heic", octets, edit(direct, "infe\x02", "infe\x01")}, {"count.heic", octets, edit(direct, "iinf\x00\x00\x00\x00\x00\x01", "iinf\x00\x00\x00\x00\x00\x02")},
+			// An item entry that ends before the terminator of its name.
+			{"unterminated.heic", octets, edit(direct, "hvc1\x00", "hvc1x")},
 			// A grid with no tile, an unlisted one, one of another type or
 			// itself, tiles given twice, and a reference count that is wrong.
 			{"no-reference.heic", octets, heicFile(20, 3, pair)}, {"no-tile.heic", octets, heicFile(20, 3, pair, heicReference("dimg", 3))},
@@ -1139,6 +1141,9 @@ func TestUploadTypes(t *testing.T) {
 			{"whole-uuids.heic", "image/heic", slices.Concat(direct, isoBox("uuid", make([]byte, 16)), wideUUID(32))},
 			{"report.pdf", "application/pdf", report}, {"direct.heic", "image/heic", direct}, {"grid.heic", "image/heic", grid},
 			{"pair.heic", "image/heic", heicFile(20, 3, pair, heicReference("dimg", 3, 1, 2))},
+			// The heix brand, as the major or only as a compatible one.
+			{"heix.heic", "image/heic", edit(direct, "heic\x00\x00\x00\x00mif1heic", "heix\x00\x00\x00\x00mif1miaf")},
+			{"compatible-heix.heic", "image/heic", edit(direct, "heic\x00\x00\x00\x00mif1heic", "mif1\x00\x00\x00\x00miafheix")},
 		}
 		x := newUploadFixture(t)
 		for batch := range slices.Chunk(files, owneroauth.MaxUploadFiles) {
