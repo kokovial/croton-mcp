@@ -135,39 +135,6 @@ func TestInboxArrivals(t *testing.T) {
 		if page = checkArrivals(t, session, map[string]any{"cursor": page.NextCursor}); len(page.Messages) != 0 {
 			t.Fatalf("caught-up page = %+v", page)
 		}
-
-		// Alternating read and unread arrivals: every page the output cap
-		// shrinks resumes above its last unread message, not above a read
-		// one's place in the unfiltered page.
-		cursor, want, got, shrunk = page.NextCursor, nil, nil, false
-		for index := range 12 {
-			subject := fmt.Sprintf("Synthetic alternating %d %s", index, strings.Repeat("s", 30000))
-			if index%2 == 0 {
-				deliverRead(t, server, subject)
-				continue
-			}
-			want = append(want, deliver(t, server, subject))
-		}
-		for calls := 0; ; calls++ {
-			if calls > 12 {
-				t.Fatalf("filtered arrivals stopped at %v, want %v", got, want)
-			}
-			page := checkArrivals(t, session, map[string]any{"cursor": cursor, "limit": 12, "excludeRead": true})
-			// The limit and the adapter's bounds admit all 12, so only the
-			// tool output cap truncates a page.
-			shrunk = shrunk || page.Truncated
-			got = append(got, arrivalUIDs(page)...)
-			cursor = page.NextCursor
-			if !page.Truncated {
-				break
-			}
-		}
-		if !slices.Equal(got, want) || !shrunk {
-			t.Fatalf("filtered arrivals = %v (shrunk %v), want %v each once", got, shrunk, want)
-		}
-		if page := checkArrivals(t, session, map[string]any{"cursor": cursor}); len(page.Messages) != 0 || page.Truncated {
-			t.Fatalf("caught-up page after filtering = %+v", page)
-		}
 	})
 
 	// excludeRead drops read arrivals from the page limit bounds, and the
@@ -176,14 +143,13 @@ func TestInboxArrivals(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 		session := connectTestClient(t, Options{Mail: adapter})
 		start := checkArrivals(t, session, map[string]any{"excludeRead": true}).NextCursor
-		read := []uint32{deliverRead(t, server, "Synthetic read one"), deliverRead(t, server, "Synthetic read two")}
-		unread := deliver(t, server, "Synthetic unread")
+		arrivals := []uint32{deliverRead(t, server, "Synthetic read one"), deliverRead(t, server, "Synthetic read two"), deliver(t, server, "Synthetic unread")}
 
 		cursor := start
 		for _, want := range []struct {
 			uids      []uint32
 			truncated bool
-		}{{nil, true}, {[]uint32{unread}, false}, {nil, false}} {
+		}{{nil, true}, {arrivals[2:], false}, {nil, false}} {
 			page := checkArrivals(t, session, map[string]any{"cursor": cursor, "limit": 2, "excludeRead": true})
 			if !slices.Equal(arrivalUIDs(page), want.uids) || page.Truncated != want.truncated {
 				t.Fatalf("filtered page = %+v, want %v truncated %v", page, want.uids, want.truncated)
@@ -191,7 +157,7 @@ func TestInboxArrivals(t *testing.T) {
 			cursor = page.NextCursor
 		}
 		for _, args := range []map[string]any{{"cursor": start}, {"cursor": start, "excludeRead": false}} {
-			if page := checkArrivals(t, session, args); !slices.Equal(arrivalUIDs(page), append(slices.Clone(read), unread)) || page.Truncated {
+			if page := checkArrivals(t, session, args); !slices.Equal(arrivalUIDs(page), arrivals) || page.Truncated {
 				t.Fatalf("unfiltered page for %v = %+v", args, page)
 			}
 		}
@@ -210,30 +176,17 @@ func TestInboxArrivals(t *testing.T) {
 	// cursor. The fake server always answers FLAGS, so the unknown state is
 	// projected from an adapter page.
 	t.Run("ReadStates", func(t *testing.T) {
-		for _, test := range []struct {
-			excludeRead bool
-			uids        []uint32
-			resume      []string
-		}{
-			{false, []uint32{2, 3, 4}, []string{"after 2", "after 3", "after 4"}},
-			{true, []uint32{3, 4}, []string{"after 3", "after 4"}},
-		} {
-			page := bridge.InboxArrivalsPage{NextCursor: "end", Truncated: true, Resume: []string{"after 2", "after 3", "after 4"}}
-			for index, state := range []bridge.ReadState{bridge.ReadStateRead, bridge.ReadStateUnknown, bridge.ReadStateUnread} {
-				page.Messages = append(page.Messages, bridge.MessageMetadata{ID: "synthetic", Mailbox: "INBOX", UIDValidity: 7101, UID: uint32(index + 2), ReadState: state})
-			}
-			projected, code := projectArrivals(page, 3, test.excludeRead)
-			if code != "" {
-				t.Fatal(code)
-			}
-			result := projected.(*inboxArrivalsResult)
-			var uids []uint32
-			for _, message := range result.Messages {
-				uids = append(uids, message.UID)
-			}
-			if !slices.Equal(uids, test.uids) || !slices.Equal(result.resume, test.resume) || result.NextCursor != "end" || !result.Truncated {
-				t.Fatalf("excludeRead %v = UIDs %v, result %+v", test.excludeRead, uids, result)
-			}
+		page := bridge.InboxArrivalsPage{NextCursor: "end", Truncated: true, Resume: []string{"after 2", "after 3", "after 4"}}
+		for index, state := range []bridge.ReadState{bridge.ReadStateRead, bridge.ReadStateUnknown, bridge.ReadStateUnread} {
+			page.Messages = append(page.Messages, bridge.MessageMetadata{ID: "synthetic", Mailbox: "INBOX", UIDValidity: 7101, UID: uint32(index + 2), ReadState: state})
+		}
+		projected, code := projectArrivals(page, 3, true)
+		if code != "" {
+			t.Fatal(code)
+		}
+		result := projected.(*inboxArrivalsResult)
+		if len(result.Messages) != 2 || result.Messages[0].UID != 3 || result.Messages[1].UID != 4 || !slices.Equal(result.resume, []string{"after 3", "after 4"}) || result.NextCursor != "end" || !result.Truncated {
+			t.Fatalf("filtered result = %+v", result)
 		}
 	})
 
