@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,53 @@ import (
 
 func TestSearchTextAndRecipients(t *testing.T) {
 	t.Parallel()
+
+	// An invoice or receipt addressed or copied to Dana comes back once,
+	// newest first, through one SEARCH in each of two windows, whose two
+	// disjunctions are separate top-level keys. A mention in the body alone
+	// does not match, and to with cc still needs both headers.
+	t.Run("VisibleRecipient", func(t *testing.T) {
+		t.Parallel()
+
+		inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 7202}
+		for _, seed := range []struct {
+			uid                   uint32
+			to, cc, subject, body string
+		}{
+			{10, "dana@croton.test", "carol@croton.test", "Receipt 10", "Synthetic body."},
+			{20, "bob@croton.test", "Dana <dana@croton.test>", "Invoice 20", "Synthetic body."},
+			{30, "bob@croton.test", "carol@croton.test", "Invoice 30", "Synthetic note for dana@croton.test."},
+			{20030, "dana@croton.test", "carol@croton.test", "Shipping notice", "Synthetic invoice."},
+			{20040, "dana@croton.test", "bob@croton.test, dana@croton.test", "Invoice and receipt", "Synthetic body."},
+		} {
+			inbox.Messages = append(inbox.Messages, testkit.MessageSeed{UID: seed.uid, Body: fmt.Sprintf("From: alice@croton.test\r\nTo: %s\r\nCc: %s\r\nSubject: %s\r\n\r\n%s\r\n", seed.to, seed.cc, seed.subject, seed.body)})
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
+		session := connectTestClient(t, Options{Mail: adapter})
+
+		for _, test := range []struct {
+			filters map[string]any
+			keys    string
+			want    []uint32
+		}{
+			{map[string]any{"subjectAny": []string{"invoice", "receipt"}, "toOrCc": "dana@"}, ` OR (SUBJECT "INVOICE") (SUBJECT "RECEIPT") OR (TO "DANA@") (CC "DANA@")`, []uint32{20040, 20, 10}},
+			{map[string]any{"to": "dana@", "cc": "dana@"}, ` TO "DANA@" CC "DANA@"`, []uint32{20040}},
+		} {
+			test.filters["mailbox"] = "INBOX"
+			before := len(server.Commands())
+			page := searchPage(t, session, test.filters)
+			if got := resultUIDs(page); !slices.Equal(got, test.want) || page.Truncated {
+				t.Fatalf("%v = UIDs %v (truncated %v), want %v", test.filters, got, page.Truncated, test.want)
+			}
+			var searches []string
+			for _, fields := range uidSearches(requireWire(t, server, before, false)) {
+				searches = append(searches, strings.Join(fields[3:], " "))
+			}
+			if want := []string{"UID 9291:20040" + test.keys, "UID 1:9290" + test.keys}; !slices.Equal(searches, want) {
+				t.Fatalf("searched %q, want %q", searches, want)
+			}
+		}
+	})
 
 	inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 7201}
 	for uid := uint32(101); uid <= 103; uid++ {

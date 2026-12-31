@@ -228,6 +228,7 @@ type searchFilterArguments struct {
 	Text             *string  `json:"text"`
 	To               *string  `json:"to"`
 	Cc               *string  `json:"cc"`
+	ToOrCc           *string  `json:"toOrCc"`
 	UnreadOnly       bool     `json:"unreadOnly"`
 	Starred          *bool    `json:"starred"`
 	LargerThanBytes  *int64   `json:"largerThanBytes"`
@@ -255,9 +256,10 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	text, textOK := searchTerm(input.Text, maxSearchTermBytes)
 	to, toOK := searchTerm(input.To, maxSearchTermBytes)
 	cc, ccOK := searchTerm(input.Cc, maxSearchTermBytes)
+	toOrCc, toOrCcOK := searchTerm(input.ToOrCc, maxSearchTermBytes)
 	attachmentName, nameOK := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
 	excludeSubject, excludeOK := searchTerm(input.ExcludeSubject, maxSearchAlternativeBytes)
-	if !textOK || !toOK || !ccOK || !nameOK || !excludeOK {
+	if !textOK || !toOK || !ccOK || !toOrCcOK || !nameOK || !excludeOK {
 		return bridge.SearchQuery{}, false
 	}
 	if !validAlternatives(input.SenderAny, input.Sender) || !validAlternatives(input.SubjectAny, input.Subject) {
@@ -265,6 +267,11 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	}
 	// A blank phrase would match nearly every subject.
 	if slices.ContainsFunc(input.SubjectAny, func(phrase string) bool { return strings.TrimSpace(phrase) == "" }) {
+		return bridge.SearchQuery{}, false
+	}
+	// toOrCc replaces to and cc, and a blank one would match nearly every
+	// recipient list.
+	if input.ToOrCc != nil && (input.To != nil || input.Cc != nil || strings.TrimSpace(toOrCc) == "") {
 		return bridge.SearchQuery{}, false
 	}
 	// A name match needs an attachment, so hasAttachments false excludes it.
@@ -297,6 +304,7 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 		Text:           text,
 		To:             to,
 		Cc:             cc,
+		ToOrCc:         toOrCc,
 		Unread:         input.UnreadOnly,
 		Starred:        input.Starred,
 		LargerThan:     larger,
@@ -320,8 +328,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	// subjectAny takes only its exact spelling, as in search_folders.
-	if input.SubjectAny != nil && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
+	// subjectAny and toOrCc take only their exact spelling, as in
+	// search_folders.
+	if (input.SubjectAny != nil || input.ToOrCc != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
 		return nil, errInvalidArgument
 	}
 	query, ok := input.query()
