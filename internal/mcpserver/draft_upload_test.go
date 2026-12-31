@@ -788,6 +788,38 @@ func (x *uploadFixture) saveBatch(t *testing.T, files []sentFile) string {
 	return literal
 }
 
+// requireApproval requires send_draft to refuse the reopened draft, before
+// any SMTP, when the approved type of any one file is changed, and to deliver
+// exactly files, in order, once its listed fingerprints are approved.
+func (x *uploadFixture) requireApproval(t *testing.T, draft string, files []sentFile) {
+	t.Helper()
+	p := newSMTPPeer(t, "", "")
+	session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
+	approve := func(files []map[string]any) map[string]any {
+		args := sendPartsArgs(draft, files)
+		args["to"] = uploadTo
+		return args
+	}
+	x.takeLog()
+	for index, file := range files {
+		changed := listFingerprints(t, session, draft)
+		changed[index]["contentType"] = "application/octet-stream"
+		if file.contentType == "application/octet-stream" {
+			changed[index]["contentType"] = "text/plain"
+		}
+		requireToolError(t, callTool(t, session, sendDraftTool, approve(changed)), errInvalidArgument)
+		requireNoSMTP(t, p, "a changed type of "+file.filename)
+	}
+
+	requireRemoteOutcome(t, callTool(t, session, sendDraftTool, approve(listFingerprints(t, session, draft))), "accepted")
+	requireFiles(t, requireSentParts(t, <-p.deliveries, uploadTo...), files)
+	time.Sleep(100 * time.Millisecond)
+	if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
+		t.Fatal("expected exactly one SMTP transaction")
+	}
+	x.requireNoWrite(t)
+}
+
 func TestUploadPNG(t *testing.T) {
 	// Verified PNGs are saved as image/png beside a generic file, in order
 	// and unchanged.
@@ -821,26 +853,7 @@ func TestUploadPNG(t *testing.T) {
 		x.serveSavedDraft(t, x.saveBatch(t, files))
 		draft := x.draftID(t, x.client)
 		requireReopened(t, x.client, draft, files)
-
-		p := newSMTPPeer(t, "", "")
-		session := seenClient(t, forwardEndpoint(t, x.forwardFixture, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
-		args := sendPartsArgs(draft, listFingerprints(t, session, draft))
-		args["to"] = uploadTo
-		changed := listFingerprints(t, session, draft)
-		changed[2]["contentType"] = "application/octet-stream"
-		generic := sendPartsArgs(draft, changed)
-		generic["to"] = uploadTo
-		x.takeLog()
-		requireToolError(t, callTool(t, session, sendDraftTool, generic), errInvalidArgument)
-		requireNoSMTP(t, p, "a generic approval of a PNG")
-
-		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "accepted")
-		requireFiles(t, requireSentParts(t, <-p.deliveries, uploadTo...), files)
-		time.Sleep(100 * time.Millisecond)
-		if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
-			t.Fatal("expected exactly one SMTP transaction")
-		}
-		x.requireNoWrite(t)
+		x.requireApproval(t, draft, files)
 	})
 }
 
@@ -991,7 +1004,8 @@ func requireRecognized(t testing.TB, files []sentFile) {
 func TestUploadTypes(t *testing.T) {
 	// Phone photos, documents and text saved together keep their order, names,
 	// bytes and types in the APPEND and in the draft reopened by the ID that a
-	// client with read access asked for.
+	// client with read access asked for, and only an approval of exactly those
+	// types sends them.
 	t.Run("Batch", func(t *testing.T) {
 		x := newUploadFixture(t)
 		x.locked(func() { x.appendReply = "OK [APPENDUID 42 1] done" })
@@ -1023,6 +1037,7 @@ func TestUploadTypes(t *testing.T) {
 			requireFiles(t, requireComposedParts(t, literal, uploadTo...), files)
 			x.serveSavedDraft(t, literal)
 			requireReopened(t, session, id, files)
+			x.requireApproval(t, id, files)
 			x.takeLog()
 		}
 	})
