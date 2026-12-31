@@ -64,6 +64,19 @@ func (f *forwardFixture) setForwardFiles(t *testing.T, files ...sourceFile) ([]s
 	return encoded, ids
 }
 
+// setHTMLForward serves body as the one inline text/html section 1 of a
+// multipart/mixed message, before payload as one PDF attachment. It returns
+// the encoded PDF and its part ID.
+func (f *forwardFixture) setHTMLForward(t *testing.T, body string, payload []byte) (string, string) {
+	t.Helper()
+	encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", payload))
+	f.locked(func() {
+		f.structure = strings.Replace(f.structure, plainStructure(forwardText), textStructure("html", "8bit", utf8Params, len(body)), 1)
+		f.body, f.mimeFields["1.MIME"] = body, "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
+	})
+	return encoded[0], ids[0]
+}
+
 // forwardedText decodes the text part that opens one multipart/mixed
 // message.
 func forwardedText(t *testing.T, message string) string {
@@ -493,6 +506,21 @@ func TestForwardWithAttachments(t *testing.T) {
 			if strings.Contains(audit.String(), leak) || strings.Contains(lostAudit.String(), leak) {
 				t.Fatalf("audit carried mail content: %s", audit.String())
 			}
+		}
+	})
+
+	// An HTML body before the selected PDF needs a conversion that neither the
+	// selection nor the consent supplies.
+	t.Run("HTMLOnly", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		_, id := f.setHTMLForward(t, "<p>Receipt</p>", exportPayload(600))
+		p := newSMTPPeer(t, "", "")
+		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		f.takeLog()
+		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, id)), errHTMLOnly)
+		f.requireNoAppend(t, structureRead)
+		if p.connections.Load() != 0 {
+			t.Fatal("an HTML-only source reached SMTP")
 		}
 	})
 

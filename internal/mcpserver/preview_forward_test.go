@@ -365,6 +365,7 @@ func TestPreviewForward(t *testing.T) {
 				t.Cleanup(func() { f.locked(func() { f.generation-- }) })
 			}, f.arguments(false), errStaleID},
 			{"file without text_only", func(*testing.T) { f.setForward([]byte("file")) }, f.arguments(false), errUnsupported},
+			{"HTML before a PDF", func(t *testing.T) { f.setHTMLForward(t, "<p>Receipt</p>", []byte("file")) }, f.arguments(true), errHTMLOnly},
 			// Quoted-printable triples this text, so only the message is over
 			// its limit and the result would fit.
 			{"oversize message", func(*testing.T) {

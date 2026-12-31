@@ -68,6 +68,8 @@ type ForwardOmissions struct {
 // With convertHTML, a message whose only body is HTML, alone or first in a
 // top-level multipart/mixed before nothing but files, is read under the same
 // checks and rendered as text. A plain section is still taken as it is.
+// Without it, a message refused only for want of that conversion returns
+// CodeHTMLOnly, from its BODYSTRUCTURE alone.
 func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -99,16 +101,14 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return err
 		}
 
-		plan := forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML}
-		if err := plan.visit(structure, nil, ""); err != nil {
-			return err
+		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, sections, approved)
+		if !convertHTML && CodeOf(err) == CodeUnsupported {
+			if converting, _, convertErr := selectForward(structure, bounds, textOnly, true, sections, approved); convertErr == nil && converting.section.source == TextSourceHTML {
+				return errorCode(CodeHTMLOnly)
+			}
 		}
-		leaves, err := plan.selectFiles(structure, bounds, sections, approved)
 		if err != nil {
 			return err
-		}
-		if plan.section == nil || (!textOnly && (plan.omissions.Files > 0 || plan.omissions.AttachedMessages > 0)) {
-			return errorCode(CodeUnsupported)
 		}
 
 		section := plan.section
@@ -170,6 +170,23 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 	})
 
 	return source, err
+}
+
+// selectForward selects from structure the text section to forward and the
+// attachment leaves at sections, and refuses an omission without textOnly.
+func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
+	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML}
+	if err := plan.visit(structure, nil, ""); err != nil {
+		return nil, nil, err
+	}
+	leaves, err := plan.selectFiles(structure, bounds, sections, approved)
+	if err != nil {
+		return nil, nil, err
+	}
+	if plan.section == nil || (!textOnly && (plan.omissions.Files > 0 || plan.omissions.AttachedMessages > 0)) {
+		return nil, nil, errorCode(CodeUnsupported)
+	}
+	return plan, leaves, nil
 }
 
 // selectedSections returns, in order, the sections partIDs select. Each part

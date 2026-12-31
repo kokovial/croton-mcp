@@ -15,6 +15,8 @@ func mapAdapterError(err error) string {
 		return errInvalidArgument
 	case bridge.CodeUnsupported:
 		return errUnsupported
+	case bridge.CodeHTMLOnly:
+		return errHTMLOnly
 	case bridge.CodeStaleMessageID, bridge.CodeLoginChanged:
 		return errStaleID
 	case bridge.CodeBoundsExceeded:
