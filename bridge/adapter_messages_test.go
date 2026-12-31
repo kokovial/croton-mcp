@@ -43,12 +43,12 @@ func TestAdapterReadsMailboxStatusAndMessageMetadataInBothTLSModes(t *testing.T)
 				t.Fatalf("status = %#v", status)
 			}
 
-			folder, counts, err := adapter.FolderCounts(context.Background(), "inbox")
+			counts, err := adapter.FolderCounts(context.Background(), "inbox")
 			if err != nil {
 				t.Fatalf("FolderCounts: %v", err)
 			}
-			if folder != (bridge.Folder{Name: "INBOX", Delimiter: "/"}) || counts.Messages != 2 || counts.Unseen != 1 {
-				t.Fatalf("folder counts = %#v %#v", folder, counts)
+			if len(counts) != 1 || counts[0].Folder != (bridge.Folder{Name: "INBOX", Delimiter: "/"}) || counts[0].Status.Messages != 2 || counts[0].Status.Unseen != 1 {
+				t.Fatalf("folder counts = %#v", counts)
 			}
 
 			page, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", Subject: "Welcome"})

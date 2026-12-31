@@ -536,7 +536,7 @@ client that may also send forwards has one more read,
 
 | Tool | Arguments |
 | --- | --- |
-| `list_folders` | `countsFor` |
+| `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false) |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms), not both |
@@ -613,7 +613,22 @@ error, never an empty list or a zero count; a listed mailbox that cannot be
 opened, such as the `Folders` and `Labels` roots, returns `unavailable`. A session dropped mid-read,
 even after a whole `STATUS` response but before its tagged reply ends,
 restarts the whole read once on a new session, `LIST` included.
-Without `countsFor` the result has no counters and no `STATUS` is sent.
+
+`countsForMany` takes 2 to 5 such names, each a different mailbox, and returns
+their entries with the same counters in request order. One bounded `LIST`
+resolves every name before one `STATUS` per mailbox, in that order, on the
+same Bridge session. The result is the whole selection or an error: a name the
+listing lacks returns `not_found` before any `STATUS`, one failed `STATUS`
+fails the call without the counts already read, and a dropped session restarts
+the whole read as above. The counts are successive observations, not one
+snapshot. A message can carry several labels, so do not add the counts up.
+A `countsForMany` that is null, has fewer than 2 or more than 5 names, holds a
+name that is blank, over 512 UTF-8 bytes, malformed UTF-8 or has a control
+character, or names one mailbox twice (`inbox` and `INBOX` are one), and both
+options together return `invalid_argument` before any Bridge traffic.
+
+Without `countsFor` or `countsForMany` the result has no counters and no
+`STATUS` is sent.
 
 ### `search_mail`
 

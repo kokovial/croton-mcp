@@ -26,6 +26,8 @@ const (
 	maxMessageIDArgumentBytes = 1366
 	maxTimestampArgumentBytes = 64
 
+	minCountedFolders     = 2
+	maxCountedFolders     = 5
 	maxSearchLimit        = 250
 	defaultSearchLimit    = 50
 	maxThreadMessages     = 20
@@ -69,9 +71,12 @@ func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			name:        "list_folders",
-			description: "List the mailboxes available through the local Proton Mail Bridge. Each entry carries the exact name other tools take, its delimiter and its kind: folder for Folders and every mailbox under it, where moving mail removes it from its old place; label for Labels and every mailbox under it, where labelling keeps mail where it is and labels stack; system for INBOX, Drafts, Sent, Starred, Archive, All Mail, Spam, Trash and any other top-level mailbox. With countsFor, an exact name from that list (only INBOX matches in any case), it returns that one mailbox alone with its totalMessages and unseenCount, read by one STATUS without opening the mailbox; a folder and a label of the same leaf name each keep their own counts.",
-			schema:      objectSchema(map[string]json.RawMessage{"countsFor": stringSchema(maxMailboxArgumentBytes)}, nil),
-			run:         runListFolders,
+			description: "List the mailboxes available through the local Proton Mail Bridge. Each entry carries the exact name other tools take, its delimiter and its kind: folder for Folders and every mailbox under it, where moving mail removes it from its old place; label for Labels and every mailbox under it, where labelling keeps mail where it is and labels stack; system for INBOX, Drafts, Sent, Starred, Archive, All Mail, Spam, Trash and any other top-level mailbox. With countsFor, an exact name from that list (only INBOX matches in any case), it returns that one mailbox alone with its totalMessages and unseenCount, read by one STATUS without opening the mailbox; a folder and a label of the same leaf name each keep their own counts. countsForMany instead takes 2 to 5 such names, each a different mailbox, and returns those mailboxes with their counts in request order, or an error and no counts when any one is missing or cannot be read; it cannot be combined with countsFor. The counts are read one after another, not as one snapshot, and one message can be counted under several labels, so do not add them up.",
+			schema: objectSchema(map[string]json.RawMessage{
+				"countsFor":     stringSchema(maxMailboxArgumentBytes),
+				"countsForMany": searchTermListSchema(minCountedFolders, maxCountedFolders, maxMailboxArgumentBytes),
+			}, nil),
+			run: runListFolders,
 		},
 		{
 			name:        "search_mail",
