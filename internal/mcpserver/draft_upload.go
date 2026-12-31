@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"image/png"
-	"slices"
 	"sync"
 	"time"
 
@@ -120,7 +119,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 	id := make([]byte, draftUploadIDBytes)
 	_, _ = rand.Read(id)
 	held := &draftUpload{
-		id: base64.RawURLEncoding.EncodeToString(id), names: slices.Clone(filenames), fields: fields, contents: contents, login: login, closed: closed, live: live, done: make(chan struct{}),
+		id: base64.RawURLEncoding.EncodeToString(id), names: filenames, fields: fields, contents: contents, login: login, closed: closed, live: live, done: make(chan struct{}),
 	}
 
 	uploads.mu.Lock()
