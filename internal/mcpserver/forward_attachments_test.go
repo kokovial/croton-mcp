@@ -513,12 +513,22 @@ func TestForwardWithAttachments(t *testing.T) {
 	// selection nor the consent supplies.
 	t.Run("HTMLOnly", func(t *testing.T) {
 		f := plainForwardFixture(t)
+		_, earlier := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)), namedFile("application/pdf", "other.pdf", exportPayload(1)))
 		_, id := f.setHTMLForward(t, "<p>Receipt</p>", exportPayload(600))
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 		f.takeLog()
 		requireToolError(t, callTool(t, session, forwardAttachmentsTool, forwardAttachArgs(f.id, id)), errHTMLOnly)
 		f.requireNoAppend(t, structureRead)
+
+		// Conversion would not help with a part the message no longer has or a
+		// name it does not list.
+		misnamed := forwardAttachArgs(f.id, id)
+		misnamed["partMetadata"] = []map[string]any{partName(id, "wrong.pdf", "application/pdf")}
+		for _, args := range []map[string]any{forwardAttachArgs(f.id, earlier[1]), misnamed} {
+			requireToolError(t, callTool(t, session, forwardAttachmentsTool, args), errUnsupported)
+			f.requireNoAppend(t, structureRead)
+		}
 		requireNoSMTP(t, p, "an HTML-only source")
 	})
 

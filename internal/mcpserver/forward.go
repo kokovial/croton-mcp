@@ -129,7 +129,7 @@ func forwardInputSchema() json.RawMessage {
 // htmlOnlyGuidance explains the html_only refusal in each tool that never
 // converts HTML, whose consent argument does not change it.
 func htmlOnlyGuidance(consent string) string {
-	return " The code html_only means the message's only body is HTML, which this tool never converts, and " + consent + " does not change that: where create_forward_draft is offered, it can save the message as converted text for the user to review with convertHtml true."
+	return " The code html_only means the message has only an HTML body, in a form that create_forward_draft with convertHtml true can try to convert for the user to review, where that tool is offered; the conversion can still be refused. This tool never converts HTML, and " + consent + " does not change that."
 }
 
 func registerForward(server *mcp.Server, options Options) {

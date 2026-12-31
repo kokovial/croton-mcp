@@ -524,9 +524,9 @@ the wait.
 A bad argument, a stale `messageId`, a file or attached message without
 `text_only: true`, a message refused only because its body is HTML and a
 message over the size limit of `send_forward` return the code `send_forward`
-returns. A result over the 100 000-byte limit returns
-`bounds_exceeded`; Croton never cuts the body to fit. A forward can therefore
-be small enough to send and still too large to preview.
+returns. A result over the 100 000-byte limit returns `bounds_exceeded`;
+Croton never cuts the body to fit. A forward can therefore be small enough to
+send and still too large to preview.
 
 ## Read tools
 
@@ -1158,18 +1158,19 @@ a final newline. Oversize previews fail with `bounds_exceeded`.
 
 #### `html_only`
 
-The code `html_only` means that a forward is refused only because the
-message's body is HTML with no plain text, in a form that
-[`create_forward_draft`](#html-only-mail) takes for conversion. It comes from
-`BODYSTRUCTURE`, before any header or body section is read, and reveals only
-the message's format. Neither `text_only` nor `omitUnselected` changes it, and
-no tool that sends or previews a forward converts HTML. Where
-`create_forward_draft` is offered, calling it with `convertHtml: true` is the
-way to save the message as converted text for the user to review. That call
-still checks the headers, encoding and size, so it can be refused. A message
-whose files lack the consent they need, or whose HTML has any other form, such
-as a `multipart/alternative` with only HTML, a second inline body or HTML
-beside an attached message, returns `unsupported` instead.
+The code `html_only` means that the message has only an HTML body, in a form
+that [`create_forward_draft`](#html-only-mail) with `convertHtml: true` can
+try to convert for the user to review, where that tool is offered. That call
+still checks the headers, encoding and size, so it can be refused. The code
+comes from `BODYSTRUCTURE`, before any header or body section is read, and
+reveals only the message's format. Neither `text_only` nor `omitUnselected`
+changes it, and no tool that sends or previews a forward converts HTML.
+
+A call that `convertHtml: true` would not get past the same `BODYSTRUCTURE`
+checks returns `unsupported` instead. That covers missing omission consent, a
+selected part that is not valid, and HTML in any other form, such as a
+`multipart/alternative` with only HTML, a second inline body or HTML beside an
+attached message.
 
 ### `send_forward` (opt-in, local stdio)
 
@@ -1660,13 +1661,14 @@ are skipped automatically. Selected parts are no longer omitted. Any other
 file or attached message requires `omitUnselected: true`; without it the call
 returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
 message then refused only because its body is HTML returns
-[`html_only`](#html_only) at the same point. A
-selected part that is not a savable attachment of the current structure
-returns `unsupported` at the same point. Also from that `BODYSTRUCTURE`, a
-part named in `partMetadata` must match the message exactly as a named part
+[`html_only`](#html_only) at the same point. A selected part that is not a
+savable attachment of the current structure returns `unsupported` at the same
+point, whatever the body. Also from that `BODYSTRUCTURE`, a part named in
+`partMetadata` must match the message exactly as a named part
 of [`send_mail_with_attachments`](#send_mail_with_attachments) does: projected
 whole, it must list the part under exactly its approved name and type,
-declared whole, or the call returns `invalid_argument`. Croton then reads
+declared whole, or the call returns `invalid_argument`, or `unsupported` for a
+message whose only body is HTML. Croton then reads
 the complete plain section, then the complete MIME header of each named part
 by `BODY.PEEK`, within the header limit and charged to the section read
 budget below, which must declare it once that way, or the call returns
