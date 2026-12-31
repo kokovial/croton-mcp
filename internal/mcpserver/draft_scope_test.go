@@ -42,10 +42,13 @@ func TestDraftCatalog(t *testing.T) {
 	}
 	for token, editDraft := range map[string]bool{"draft.test": false, "both.test": true} {
 		session := seenClient(t, server, token, "2026-07-28")
+		// The last caller's sender listing leaves its Bridge connection open.
+		f.takeLog()
 		connections := bridgeConnections(f)
 		requireStatus(t, session, true, editDraft, false, "", "localHost", "pairedMac", "privatePicker")
-		if bridgeConnections(f) != connections || p.connections.Load() != 0 {
-			t.Fatal("a status check reached Bridge or SMTP")
+		requireNoBridgeTraffic(t, f, connections, "a status check")
+		if p.connections.Load() != 0 {
+			t.Fatal("a status check reached SMTP")
 		}
 		requireSenders(t, f, session, forwardLogin, draftAlias)
 	}
