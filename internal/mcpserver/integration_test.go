@@ -939,12 +939,13 @@ func TestMessageHeadersOnly(t *testing.T) {
 	t.Run("Truncation", func(t *testing.T) {
 		for uid, want := range map[uint32]messageTruncation{2: {Headers: true}, 3: {References: true}, 4: {HeaderCount: true}, 6: {Headers: true, References: true}, 7: {Headers: true, HeaderCount: true}, 8: {Headers: true}, 9: {Headers: true}} {
 			text, headers := read(t, uid)
-			if headers.Truncation != want || !headers.Truncated || headers.Headers.To != "Reader <reader@croton.test>" || strings.Contains(text, "@cc.test") {
+			if headers.Truncation != want || !headers.Truncated || headers.Headers.To != "Reader <reader@croton.test>" || strings.Contains(text, "@cc.test") || strings.Contains(text, `"cc"`) {
 				t.Fatalf("UID %d = %s", uid, text)
 			}
 			var full getMessageResult
-			callJSON(t, session, "get_message", map[string]any{"messageId": ids[uid]}, &full)
-			if !full.Truncated || !reflect.DeepEqual(headers.Headers, full.Headers) || headers.Truncation != full.Truncation {
+			result := callTool(t, session, "get_message", map[string]any{"messageId": ids[uid]})
+			decodeResult(t, result, &full)
+			if strings.Contains(resultText(t, result), `"cc"`) || !full.Truncated || !reflect.DeepEqual(headers.Headers, full.Headers) || headers.Truncation != full.Truncation {
 				t.Errorf("UID %d = %s, ordinary read %+v", uid, text, full)
 			}
 		}
