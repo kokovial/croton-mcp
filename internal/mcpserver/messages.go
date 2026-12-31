@@ -84,8 +84,8 @@ func getMessagesToolDefinition() toolDefinition {
 // of the first read. A
 // message's stale, missing, oversized or timed-out read fails its row alone;
 // the call's read deadline or budget running out skips every later row. The
-// caller's cancellation, a changed login, a lost grant and any other failure
-// fail the call.
+// caller's cancellation, a login changed or a grant lost before the call
+// returns and any other failure fail the call.
 func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		MessageIDs   []string `json:"messageIds"`
@@ -162,6 +162,9 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 		result.Results = append(result.Results, row)
 	}
 
+	if code := recheckSelection(ctx); code != "" {
+		return nil, code
+	}
 	return result, ""
 }
 
