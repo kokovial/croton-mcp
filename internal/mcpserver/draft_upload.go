@@ -183,15 +183,14 @@ func (uploads *DraftUploads) current(id string) *draftUpload {
 }
 
 // filenames returns the names, in order, of the files in the batch id names,
-// which stays in the slot, or not_found.
-func (uploads *DraftUploads) filenames(id string) ([]string, string) {
+// which stays in the slot, or nil when it names no live batch.
+func (uploads *DraftUploads) filenames(id string) []string {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
-	held := uploads.current(id)
-	if held == nil {
-		return nil, errNotFound
+	if held := uploads.current(id); held != nil {
+		return held.names
 	}
-	return held.names, ""
+	return nil
 }
 
 // take checks the batch id names and its bound login's sender while holding

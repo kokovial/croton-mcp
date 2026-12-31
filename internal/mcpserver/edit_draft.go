@@ -222,18 +222,18 @@ func editDraft(ctx context.Context, mail *bridge.Adapter, uploads *DraftUploads,
 // all or two names alike in any case is refused first and leaves the upload in
 // the slot.
 func takeForEdit(mail *bridge.Adapter, uploads *DraftUploads, message *forwardPreview, kept []bridge.DraftChoice, id string, from *string) (*draftUpload, string) {
-	names, code := uploads.filenames(id)
-	if code != "" {
-		return nil, code
-	}
-	if len(kept)+len(names) > maxDraftFiles {
+	names := uploads.filenames(id)
+	switch {
+	case names == nil:
+		return nil, errNotFound
+	case len(kept)+len(names) > maxDraftFiles:
 		return nil, errBoundsExceeded
 	}
 	partIDs := make([]string, len(kept))
 	for index, file := range kept {
 		partIDs[index] = file.Keep
 	}
-	if code = distinctParts(mail, partIDs); code != "" {
+	if code := distinctParts(mail, partIDs); code != "" {
 		return nil, code
 	}
 	headers, code := keptFileHeaders(kept, names)
