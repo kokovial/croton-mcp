@@ -210,7 +210,8 @@ type searchFilterArguments struct {
 	Before           string   `json:"before"`
 	Sender           *string  `json:"sender"`
 	SenderAny        []string `json:"senderAny"`
-	Subject          string   `json:"subject"`
+	Subject          *string  `json:"subject"`
+	SubjectAny       []string `json:"subjectAny"`
 	ExcludeSubject   *string  `json:"excludeSubject"`
 	Text             *string  `json:"text"`
 	To               *string  `json:"to"`
@@ -229,11 +230,14 @@ var searchFilterFields = slices.Collect(maps.Keys(searchFilterSchemas(map[string
 // query validates the filters and returns them as a query that reads each
 // result's attachment structure, with no mailbox, cursor or limit.
 func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
-	var sender string
+	var sender, subject string
 	if input.Sender != nil {
 		sender = *input.Sender
 	}
-	if len(sender) > maxSearchTermBytes || len(input.Subject) > maxSearchTermBytes {
+	if input.Subject != nil {
+		subject = *input.Subject
+	}
+	if len(sender) > maxSearchTermBytes || len(subject) > maxSearchTermBytes {
 		return bridge.SearchQuery{}, false
 	}
 	text, textOK := searchTerm(input.Text, maxSearchTermBytes)
@@ -244,14 +248,12 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	if !textOK || !toOK || !ccOK || !nameOK || !excludeOK {
 		return bridge.SearchQuery{}, false
 	}
-	// senderAny replaces sender rather than narrowing it, even an empty one.
-	if input.SenderAny != nil && (input.Sender != nil || len(input.SenderAny) < minSenderAlternatives || len(input.SenderAny) > maxSenderAlternatives) {
+	if !validAlternatives(input.SenderAny, input.Sender) || !validAlternatives(input.SubjectAny, input.Subject) {
 		return bridge.SearchQuery{}, false
 	}
-	for _, sender := range input.SenderAny {
-		if _, ok := searchTerm(&sender, maxSearchAlternativeBytes); !ok {
-			return bridge.SearchQuery{}, false
-		}
+	// A blank phrase would match nearly every subject.
+	if slices.ContainsFunc(input.SubjectAny, func(phrase string) bool { return strings.TrimSpace(phrase) == "" }) {
+		return bridge.SearchQuery{}, false
 	}
 	// A name match needs an attachment, so hasAttachments false excludes it.
 	if attachmentName != "" && input.HasAttachments != nil && !*input.HasAttachments {
@@ -277,7 +279,8 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 		Before:         before,
 		Sender:         sender,
 		SenderAny:      input.SenderAny,
-		Subject:        input.Subject,
+		Subject:        subject,
+		SubjectAny:     input.SubjectAny,
 		ExcludeSubject: excludeSubject,
 		Text:           text,
 		To:             to,
@@ -303,6 +306,10 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, errInvalidArgument
 	}
 	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
+		return nil, errInvalidArgument
+	}
+	// subjectAny takes only its exact spelling, as in search_folders.
+	if input.SubjectAny != nil && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
 		return nil, errInvalidArgument
 	}
 	query, ok := input.query()
@@ -350,6 +357,17 @@ func searchTerm(term *string, maxBytes int) (string, bool) {
 		return "", true
 	}
 	return *term, *term != "" && len(*term) <= maxBytes
+}
+
+// validAlternatives accepts absent terms, or minSearchAlternatives to
+// maxSearchAlternatives of 1 to maxSearchAlternativeBytes bytes each. They
+// replace the single term rather than narrowing it, even an empty one.
+func validAlternatives(terms []string, single *string) bool {
+	if terms == nil {
+		return true
+	}
+	return single == nil && len(terms) >= minSearchAlternatives && len(terms) <= maxSearchAlternatives &&
+		!slices.ContainsFunc(terms, func(term string) bool { return term == "" || len(term) > maxSearchAlternativeBytes })
 }
 
 // searchSize accepts an absent size bound, returned as zero, or one of 1 to
