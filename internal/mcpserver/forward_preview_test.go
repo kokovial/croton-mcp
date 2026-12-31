@@ -935,9 +935,12 @@ func TestForwardPreview(t *testing.T) {
 			args["to"] = to
 			f.refuse(t, args)
 		}
+		converting := f.arguments(false)
+		converting["convertHtml"] = true
+		requireToolError(t, callTool(t, f.client, forwardTool, converting), errInvalidArgument)
 		f.mu.Lock()
 		if len(f.commands) != 0 {
-			t.Error("invalid recipient reached Bridge")
+			t.Error("invalid recipient or convertHtml reached Bridge")
 		}
 		f.generation++
 		f.mu.Unlock()

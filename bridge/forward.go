@@ -360,6 +360,11 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 			strings.HasPrefix(entity.mediaType, "text/") || strings.HasPrefix(entity.mediaType, "message/") {
 			return errorCode(CodeUnsupported)
 		}
+		// Beside a converted body, an inline resource with no file name is not
+		// a file attachment, and list_attachments does not show it.
+		if plan.section != nil && plan.section.source == TextSourceHTML {
+			return errorCode(CodeUnsupported)
+		}
 		plan.omitFile(path)
 	}
 

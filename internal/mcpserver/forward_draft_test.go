@@ -72,8 +72,9 @@ func requireForwardReceipt(t *testing.T, result *mcp.CallToolResult, files int) 
 const nestedMessage = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL ("attachment" NIL) NIL NIL)`
 
 // forwardMailbox serves source alone in INBOX beside a localized Drafts
-// mailbox, and returns a stdio session that may save drafts and source's ID.
-func forwardMailbox(t *testing.T, source string) (*testkit.Server, *mcp.ClientSession, string) {
+// mailbox and a synthetic SMTP peer, and returns a session that may save drafts
+// and submit, and source's ID.
+func forwardMailbox(t *testing.T, source string) (*testkit.Server, *smtpPeer, *mcp.ClientSession, string) {
 	t.Helper()
 	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
@@ -87,14 +88,17 @@ func forwardMailbox(t *testing.T, source string) (*testkit.Server, *mcp.ClientSe
 	adapter, err := bridge.NewAdapter(config)
 	requireForwardSetup(t, err)
 	t.Cleanup(func() { _ = adapter.Close() })
-	session := organizeStdio(t, adapter, nil)
+	peer := newSMTPPeer(t, "", "")
+	forward := NewForwardPreviews(adapter)
+	forward.Submission = peer.config
+	session := connectTestClient(t, Options{Mail: adapter, Forward: forward, Writes: true})
 
 	var found wireSearch
 	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
 	if len(found.Results) != 1 {
 		t.Fatal("expected the one synthetic source")
 	}
-	return server, session, found.Results[0].ID
+	return server, peer, session, found.Results[0].ID
 }
 
 func TestCreateForwardDraft(t *testing.T) {
@@ -421,7 +425,7 @@ func TestCreateForwardDraft(t *testing.T) {
 			"--mixed\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nQuoted line\r\n" +
 			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.bin\r\n\r\nZmlyc3Q=\r\n" +
 			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=b.bin\r\n\r\nc2Vjb25kIGZpbGU=\r\n--mixed--\r\n"
-		server, session, sourceID := forwardMailbox(t, source)
+		server, _, session, sourceID := forwardMailbox(t, source)
 		parts := listParts(t, session, sourceID)
 		if len(parts) != 2 {
 			t.Fatalf("source attachments = %+v, want two", parts)
@@ -475,7 +479,7 @@ func TestCreateForwardDraft(t *testing.T) {
 		const want = "My note\n\n[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n" +
 			"---------- Forwarded message ----------\nFrom: source@sender.test\nDate: Thu, 01 Jan 2026 00:00:00 +0000\nSubject: Receipt\n\n" +
 			"First café, bold text\nSecond & caption\nHidden text\n- One\n- Two\nTotal\t€ 5\n  a\n\n    b"
-		server, session, sourceID := forwardMailbox(t, source)
+		server, peer, session, sourceID := forwardMailbox(t, source)
 		id := requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{
 			"messageId": sourceID, "text": "My note", "convertHtml": true, "returnId": true}), 0)
 		appended := server.Appended()
@@ -489,6 +493,9 @@ func TestCreateForwardDraft(t *testing.T) {
 		callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
 		if message.Mailbox != "Entwürfe" || strings.TrimSpace(strings.ReplaceAll(message.Text, "\r\n", "\n")) != want {
 			t.Fatalf("reopened draft in %s = %q, want the saved text", message.Mailbox, message.Text)
+		}
+		if peer.connections.Load() != 0 {
+			t.Fatal("converting HTML reached SMTP")
 		}
 	})
 
@@ -585,6 +592,8 @@ func TestCreateForwardDraft(t *testing.T) {
 			{"oversized", textStructure("html", "8bit", utf8Params, bridge.MaxForwardMIMEBytes), htmlHeader, body, errBoundsExceeded, structureRead},
 			{"script only", html("<script>1</script>"), htmlHeader, "<script>1</script>", errUnsupported, append(header, sectionPeek("1", len("<script>1</script>")))},
 			{"control reference", html("<p>a&#27;[2J</p>"), htmlHeader, "<p>a&#27;[2J</p>", errUnsupported, append(header, sectionPeek("1", len("<p>a&#27;[2J</p>")))},
+			{"two HTML bodies", multiStructure("mixed", html(body), html(body)), mixedHeader, body, errUnsupported, structureRead},
+			{"unnamed inline image", multiStructure("mixed", html(body), image), mixedHeader, body, errUnsupported, structureRead},
 			{"HTML then plain", multiStructure("mixed", html(body), plainStructure("ok")), mixedHeader, body, errUnsupported, structureRead},
 			{"mixed without a file", multiStructure("mixed", html(body)), mixedHeader, body, errUnsupported, structureRead},
 			{"attached message", multiStructure("mixed", html(body), nestedMessage), mixedHeader, body, errUnsupported, structureRead},

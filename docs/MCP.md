@@ -2559,7 +2559,8 @@ refuse the argument.
 The HTML must be the whole message, or the first part of a top-level
 `multipart/mixed` body followed only by files, at least one. Any other form
 returns `unsupported`, including `multipart/related`, `multipart/alternative`
-with only HTML, a second inline text body and an attached message, even with
+with only HTML, a second inline text body, an attached message and an inline
+image or other resource with no file name, even with
 `omitUnselected: true`. Files follow the consent and `partIds` rules above.
 
 The HTML has the same size limit, header checks and strict decoding as plain
