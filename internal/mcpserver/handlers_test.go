@@ -219,6 +219,7 @@ func TestFolderCounts(t *testing.T) {
 		{"countsFor", "Folders/Missing", errNotFound, []string{"LIST"}},
 		{"countsFor", "folders/work", errNotFound, []string{"LIST"}},
 		{"countsFor", "Folders", errUnavailable, []string{"LIST", "STATUS Folders"}},
+		{"countsForMany", []string{"INBOX", "Folders/Missing"}, errNotFound, []string{"LIST"}},
 		{"countsForMany", []string{"INBOX", "Folders/Work", "folders/work"}, errNotFound, []string{"LIST"}},
 		{"countsForMany", []string{"INBOX", "Folders", "Folders/Work"}, errUnavailable, []string{"LIST", "STATUS INBOX", "STATUS Folders"}},
 	} {
@@ -283,12 +284,16 @@ func TestFolderCounts(t *testing.T) {
 	for _, countsFor := range []any{"", nil, strings.Repeat("m", maxMailboxArgumentBytes+1), 1} {
 		requireToolError(t, callTool(t, session, "list_folders", map[string]any{"countsFor": countsFor}), errInvalidArgument)
 	}
-	// So is a countsForMany that is not 2 to 5 distinct names, or that comes
-	// with countsFor.
+	// So is a countsForMany that is not 2 to 5 distinct, nonblank names, or
+	// that comes with countsFor. The exact duplicate leaves two distinct names,
+	// so dropping it silently would count them instead.
 	for _, arguments := range []map[string]any{
+		{"countsForMany": nil},
 		{"countsForMany": []any{}},
 		{"countsForMany": []any{"INBOX"}},
 		{"countsForMany": []any{"INBOX", "Folders/Empty", "Folders/Work", "Labels/Work", "Folders/A", "Folders/B"}},
+		{"countsForMany": []any{"INBOX", " "}},
+		{"countsForMany": []any{"Folders/Work", "INBOX", "Folders/Work"}},
 		{"countsForMany": []any{"inbox", "INBOX"}},
 		{"countsForMany": []any{"INBOX", "Folders/Work"}, "countsFor": "INBOX"},
 		{"countsForMany": []any{}, "countsFor": "INBOX"},
