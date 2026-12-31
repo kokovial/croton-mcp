@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
@@ -167,29 +168,23 @@ func threadParents(t *testing.T, thread getThreadResult) map[string]string {
 // threadReadStates repeats a get_thread call with includeReadState and returns
 // each node's readState by "mailbox/uid". Apart from those states the answer
 // must be byte for byte the one without the option.
-func threadReadStates(t *testing.T, call func(string, map[string]any, any), arguments map[string]any) map[string]string {
+func threadReadStates(t *testing.T, session *mcp.ClientSession, arguments map[string]any) map[string]string {
 	t.Helper()
-	var plain, stated json.RawMessage
-	call("get_thread", arguments, &plain)
+	plain := resultText(t, callTool(t, session, "get_thread", arguments))
 	arguments = maps.Clone(arguments)
 	arguments["includeReadState"] = true
-	call("get_thread", arguments, &stated)
-	if strings.Contains(string(plain), "readState") {
+	result := callTool(t, session, "get_thread", arguments)
+	if strings.Contains(plain, "readState") {
 		t.Fatalf("thread without includeReadState = %s", plain)
 	}
-	if rest := regexp.MustCompile(`,"readState":"[a-z]+"`).ReplaceAll(stated, nil); string(rest) != string(plain) {
-		t.Fatalf("thread with includeReadState = %s, want %s with states alone added", stated, plain)
+	stated := resultText(t, result)
+	if rest := regexp.MustCompile(`,"readState":"[a-z]+","truncation"`).ReplaceAllString(stated, `,"truncation"`); rest != plain {
+		t.Fatalf("thread with includeReadState = %s, want %s with node states alone added", stated, plain)
 	}
 	var thread struct {
-		Nodes []struct {
-			Mailbox   string `json:"mailbox"`
-			UID       uint32 `json:"uid"`
-			ReadState string `json:"readState"`
-		} `json:"nodes"`
+		Nodes []wireItem `json:"nodes"`
 	}
-	if err := json.Unmarshal(stated, &thread); err != nil {
-		t.Fatal(err)
-	}
+	decodeResult(t, result, &thread)
 	states := map[string]string{}
 	for _, node := range thread.Nodes {
 		states[fmt.Sprintf("%s/%d", node.Mailbox, node.UID)] = node.ReadState
@@ -308,7 +303,7 @@ func TestThreadSent(t *testing.T) {
 		}
 		linked := map[string]any{"messageId": anchor, "includeSent": true}
 		wantStates := map[string]string{"INBOX/6": "unread", "INBOX/7": "read", "Gesendet/7": "unread"}
-		if states := threadReadStates(t, call, linked); !maps.Equal(states, wantStates) {
+		if states := threadReadStates(t, session, linked); !maps.Equal(states, wantStates) {
 			t.Fatalf("read states = %v, want %v", states, wantStates)
 		}
 		plain, stated := sent(linked), sent(map[string]any{"messageId": anchor, "includeSent": true, "includeReadState": true})

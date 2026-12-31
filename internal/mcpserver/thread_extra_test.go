@@ -186,7 +186,7 @@ func TestThreadExtraFolders(t *testing.T) {
 			t.Fatal("a mailbox the call did not name was examined")
 		}
 		wantStates := map[string]string{"INBOX/7": "unread", "Gesendet/7": "unread", "Archive/7": "read", "Folders/Tax/7": "unread"}
-		if states := threadReadStates(t, call, map[string]any{"messageId": anchor, "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax"}}); !maps.Equal(states, wantStates) {
+		if states := threadReadStates(t, session, map[string]any{"messageId": anchor, "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax"}}); !maps.Equal(states, wantStates) {
 			t.Fatalf("read states = %v, want %v", states, wantStates)
 		}
 		if after := server.Snapshot(); !reflect.DeepEqual(after, seeded) {
@@ -241,7 +241,7 @@ func TestThreadExtraFolders(t *testing.T) {
 
 		// Read states come with the same nodes and partial statuses.
 		wantStates := map[string]string{"INBOX/7": "unread", "Archive/7": "unread"}
-		if states := threadReadStates(t, call, map[string]any{"messageId": anchor, "extraFolders": []string{"Missing", "Stalled", "Archive"}}); !maps.Equal(states, wantStates) {
+		if states := threadReadStates(t, session, map[string]any{"messageId": anchor, "extraFolders": []string{"Missing", "Stalled", "Archive"}}); !maps.Equal(states, wantStates) {
 			t.Fatalf("read states = %v, want %v", states, wantStates)
 		}
 
@@ -524,7 +524,7 @@ func TestThreadExtraFolders(t *testing.T) {
 			t.Fatalf("default thread = %s, want parents %v", raw, want)
 		}
 		wantStates := map[string]string{"INBOX/7": "unread", "INBOX/8": "read"}
-		if states := threadReadStates(t, func(name string, arguments map[string]any, target any) { call(name, arguments, target) }, map[string]any{"messageId": anchor}); !maps.Equal(states, wantStates) {
+		if states := threadReadStates(t, session, map[string]any{"messageId": anchor}); !maps.Equal(states, wantStates) {
 			t.Fatalf("default read states = %v, want %v", states, wantStates)
 		}
 		var sent getThreadResult

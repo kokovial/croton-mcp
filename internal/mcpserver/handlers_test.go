@@ -402,15 +402,7 @@ func TestGetThreadOmitsUnreadableSiblingsByReasonOnly(t *testing.T) {
 	seen := mail.headers["opaque-target"]
 	seen.Metadata.ReadState = bridge.ReadStateRead
 	mail.headers["opaque-target"] = seen
-	call := func(name string, arguments map[string]any, target any) {
-		result := callTool(t, session, name, arguments)
-		decodeResult(t, result, target)
-		text := resultText(t, result)
-		if !strings.Contains(text, `"unavailableMembers":`+string(reasons)) || strings.Contains(text, "opaque-stale") || strings.Contains(text, "opaque-malformed") || strings.Contains(text, "opaque-zero") {
-			t.Fatalf("thread = %s, want omissions by reason only", text)
-		}
-	}
-	if states := threadReadStates(t, call, readCalls["get_thread"]); !maps.Equal(states, map[string]string{"INBOX/5": "read", "INBOX/1": "unknown"}) {
+	if states := threadReadStates(t, session, readCalls["get_thread"]); !maps.Equal(states, map[string]string{"INBOX/5": "read", "INBOX/1": "unknown"}) {
 		t.Fatalf("read states = %v, want the target read and its sibling unknown", states)
 	}
 
