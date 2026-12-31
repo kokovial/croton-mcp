@@ -80,6 +80,11 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 	if !bridge.ReadAdmitted(ctx) {
 		return nil, errAccessDenied
 	}
+	// The caller can cancel while that check waits. A deadline that passes
+	// keeps the rows, the unread ones skipped.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return nil, errCanceled
+	}
 	return result, ""
 }
 

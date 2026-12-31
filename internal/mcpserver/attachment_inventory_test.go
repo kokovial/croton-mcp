@@ -380,8 +380,9 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
-	// The caller's cancellation and a Bridge failure that a replay does not
-	// cure each fail the whole call, keeping no listing read before it.
+	// The caller's cancellation, during a read or the last grant check, and a
+	// Bridge failure that a replay does not cure each fail the whole call,
+	// keeping no listing read before it.
 	t.Run("Failure", func(t *testing.T) {
 		t.Parallel()
 
@@ -419,6 +420,22 @@ func TestAttachmentInventory(t *testing.T) {
 		arguments := json.RawMessage(fmt.Sprintf(`{"messageIds":[%q,%q,%q]}`, ids["INBOX/1"], ids["Folders/Slow/1"], ids["INBOX/4"]))
 		if result, code := runListAttachments(ctx, Options{Mail: f.adapter}, arguments); code != errCanceled || result != nil {
 			t.Fatalf("a canceled call returned %v, %q", result, code)
+		}
+
+		// Each read's lease checks the grant, then the call checks it once
+		// more.
+		ctx, cancel = context.WithCancel(t.Context())
+		defer cancel()
+		checks := 0
+		ctx = bridge.WithReadAdmission(ctx, func() bool {
+			if checks++; checks == 3 {
+				cancel()
+			}
+			return true
+		})
+		arguments = json.RawMessage(fmt.Sprintf(`{"messageIds":[%q,%q]}`, ids["INBOX/1"], ids["INBOX/4"]))
+		if result, code := runListAttachments(ctx, Options{Mail: f.adapter}, arguments); code != errCanceled || result != nil || checks != 3 {
+			t.Fatalf("a call canceled in its last grant check returned %v, %q after %d checks", result, code, checks)
 		}
 	})
 }
