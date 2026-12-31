@@ -988,9 +988,7 @@ func TestMessageHeadersOnly(t *testing.T) {
 		}
 	})
 
-	if !reflect.DeepEqual(server.Snapshot(), snapshot) {
-		t.Fatal("a read changed mailbox state")
-	}
+	requireNoWrites(t, server, snapshot)
 
 	// A header the ordinary read refuses is refused with the same code, also
 	// when the malformed line lies past the 100 kept fields. The bodies change
@@ -1007,15 +1005,14 @@ func TestMessageHeadersOnly(t *testing.T) {
 			{"late line", []string{filler, badLine}, errUnavailable},
 			{"encoded word and late line", []string{badWord, filler, badLine}, errUnavailable},
 		} {
-			if err := server.SetMessageBody("INBOX", 6, headersOnlySeed(6, tc.lines...).Body); err != nil {
-				t.Fatal(err)
-			}
-			for _, headersOnly := range []bool{false, true} {
-				result := callTool(t, session, "get_message", map[string]any{"messageId": ids[6], "headersOnly": headersOnly})
-				if text := resultText(t, result); text != `{"error":{"code":"`+tc.want+`"}}` {
-					t.Fatalf("%s with headersOnly %v = %s, want %s", tc.name, headersOnly, text, tc.want)
+			t.Run(tc.name, func(t *testing.T) {
+				if err := server.SetMessageBody("INBOX", 6, headersOnlySeed(6, tc.lines...).Body); err != nil {
+					t.Fatal(err)
 				}
-			}
+				for _, headersOnly := range []bool{false, true} {
+					requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids[6], "headersOnly": headersOnly}), tc.want)
+				}
+			})
 		}
 	})
 
