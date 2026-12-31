@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"regexp"
@@ -554,6 +555,84 @@ func TestDigestLimit(t *testing.T) {
 			if !slices.Equal(walk, wantWalk) {
 				t.Fatalf("walk = %v, want %v", walk, wantWalk)
 			}
+		})
+	}
+
+	// The senders repeat in this order from the oldest message up.
+	from := []string{"b@croton.test", "a@croton.test", "b@croton.test", "a@croton.test", "c@croton.test"}
+	for _, tc := range []struct {
+		name      string
+		messages  int
+		arguments map[string]any
+		want      string
+	}{
+		{"Sender summary/five messages", 5, map[string]any{}, `{"mailbox":"INBOX","totalMessages":5,"unseenCount":5,"sampled":5,"ungrouped":0,"senders":[{"from":"a@croton.test","count":2},{"from":"b@croton.test","count":2},{"from":"c@croton.test","count":1}],"truncated":true}`},
+		{"Sender summary/limit three of forty", 40, map[string]any{"limit": 3}, `{"mailbox":"INBOX","totalMessages":40,"unseenCount":40,"sampled":3,"ungrouped":0,"senders":[{"from":"a@croton.test","count":1},{"from":"b@croton.test","count":1},{"from":"c@croton.test","count":1}],"truncated":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
+			for index := range tc.messages {
+				inbox.Messages = append(inbox.Messages, testkit.MessageSeed{
+					UID:          7511 + uint32(index),
+					Body:         "From: " + from[index%len(from)] + "\r\nSubject: Synthetic digest\r\n\r\nSynthetic digest body.\r\n",
+					InternalDate: time.Now().UTC(),
+				})
+			}
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
+			session := connectTestClient(t, Options{Mail: adapter})
+			snapshot := server.Snapshot()
+
+			// call returns the result text and the mailbox commands it sent,
+			// each without its tag and with its words sorted, as the IMAP
+			// client orders STATUS and FETCH items at random.
+			call := func(flag any) (string, []string) {
+				arguments := map[string]any{"mailbox": "INBOX"}
+				maps.Copy(arguments, tc.arguments)
+				if flag != nil {
+					arguments["senderSummaryOnly"] = flag
+				}
+				before := len(server.Commands())
+				result := callTool(t, session, "select_digest_candidates", arguments)
+				if result.IsError {
+					t.Fatalf("senderSummaryOnly %v = %s", flag, resultText(t, result))
+				}
+				var sent []string
+				for _, recorded := range requireWire(t, server, before, false) {
+					switch testkit.ParseTranscriptCommand(recorded).Verb {
+					case "STATUS", "EXAMINE", "UID SEARCH", "UID FETCH":
+						words := strings.Fields(strings.NewReplacer("(", "", ")", "").Replace(recorded.Raw))[1:]
+						slices.Sort(words)
+						sent = append(sent, strings.Join(words, " "))
+					}
+				}
+				return resultText(t, result), sent
+			}
+
+			_, ordinary := call(nil)
+			text, off := call(false)
+			var digest wireDigest
+			if err := json.Unmarshal([]byte(text), &digest); err != nil {
+				t.Fatal(err)
+			}
+			if len(digest.Candidates) == 0 || !digest.Truncated || strings.Contains(text, `"senders"`) {
+				t.Fatalf("senderSummaryOnly false = %s, want the ordinary result", text)
+			}
+			summary, on := call(true)
+			if summary != tc.want {
+				t.Fatalf("summary = %s, want %s", summary, tc.want)
+			}
+			if len(ordinary) == 0 || !slices.Equal(off, ordinary) || !slices.Equal(on, ordinary) {
+				t.Fatalf("commands omitted %q, false %q, true %q; want the same", ordinary, off, on)
+			}
+
+			before := len(server.Commands())
+			requireToolError(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "senderSummaryOnly": "true"}), errInvalidArgument)
+			if sent := server.Commands()[before:]; len(sent) != 0 {
+				t.Fatalf("a string flag reached Bridge: %d commands", len(sent))
+			}
+			requireNoWrites(t, server, snapshot)
 		})
 	}
 }

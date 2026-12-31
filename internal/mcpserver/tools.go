@@ -34,6 +34,7 @@ const (
 	defaultDigestLimit    = 20
 	maxDigestSinceHours   = 168
 	defaultDigestHours    = 24
+	maxDigestSenders      = 10
 )
 
 // Stable, secret-free tool error codes.
@@ -113,12 +114,13 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "select_digest_candidates",
-			description: "Select bounded, metadata-first digest candidates from recent mail in one mailbox, with a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Candidates are in descending UID order, not chronological order, and may be an incomplete sample; mailbox counters do not count examined matches.",
+			description: "Select bounded, metadata-first digest candidates from recent mail in one mailbox, with a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Candidates are in descending UID order, not chronological order, and may be an incomplete sample; mailbox counters do not count examined matches. With senderSummaryOnly true, it makes the same reads but returns no candidates, only how many messages were sampled and up to ten senders ranked by how many of those messages carry exactly that From text; ungrouped counts sampled messages whose sender is missing, blank or cut off. This ranks sender-supplied labels in the sample, not verified people or the whole mailbox.",
 			schema: objectSchema(map[string]json.RawMessage{
-				"mailbox":    stringSchema(maxMailboxArgumentBytes),
-				"sinceHours": integerSchema(1, maxDigestSinceHours),
-				"limit":      integerSchema(1, maxDigestLimit),
-				"unreadOnly": booleanSchema(),
+				"mailbox":           stringSchema(maxMailboxArgumentBytes),
+				"sinceHours":        integerSchema(1, maxDigestSinceHours),
+				"limit":             integerSchema(1, maxDigestLimit),
+				"unreadOnly":        booleanSchema(),
+				"senderSummaryOnly": booleanSchema(),
 			}, []string{"mailbox"}),
 			run: runSelectDigestCandidates,
 		},

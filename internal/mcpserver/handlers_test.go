@@ -414,6 +414,53 @@ func TestSearchToolsPreservePartialPages(t *testing.T) {
 	}
 }
 
+func TestDigestSenderSummary(t *testing.T) {
+	t.Parallel()
+
+	summarize := func(items ...bridge.MessageMetadata) string {
+		result := callTool(t, connectTestClient(t, Options{Mail: &fakeMail{searched: items}}), "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 50, "senderSummaryOnly": true})
+		if result.IsError {
+			t.Fatalf("summary failed: %s", resultText(t, result))
+		}
+		return resultText(t, result)
+	}
+	sent := func(from string) bridge.MessageMetadata {
+		item := identity("opaque", 1)
+		item.From = from
+		return item
+	}
+
+	// Ascending UTF-8 bytes: names differing only in case, or sharing one
+	// address, stay apart, and U+1F4EC sorts after U+FF21 as it would not in
+	// UTF-16.
+	ranked := []string{"Ada ada@croton.test", "Z", "a", "ada ada@croton.test", "ada@croton.test", "b", "c", "d", "\u00e9", "\uff21", "\U0001f4ec"}
+	items := []bridge.MessageMetadata{sent(""), sent(" \t "), sent("a")}
+	items[2].MetadataTruncated = true
+	for _, from := range slices.Backward(ranked) {
+		items = append(items, sent(from))
+	}
+	var senders []string
+	for _, from := range ranked[:10] {
+		senders = append(senders, fmt.Sprintf(`{"from":"%s","count":1}`, from))
+	}
+	want := `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":14,"ungrouped":3,"senders":[` + strings.Join(senders, ",") + `]}`
+	if got := summarize(items...); got != want {
+		t.Fatalf("summary = %s, want %s", got, want)
+	}
+
+	if got, want := summarize(), `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":0,"ungrouped":0,"senders":[]}`; got != want {
+		t.Fatalf("empty summary = %s, want %s", got, want)
+	}
+
+	// Candidates too large to list together are still all counted, and the
+	// higher count outranks byte order.
+	large := sent("a")
+	large.Subject = strings.Repeat("s", maxToolResultBytes/10)
+	if got, want := summarize(append(slices.Repeat([]bridge.MessageMetadata{large}, 49), sent("Z"))...), `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":50,"ungrouped":0,"senders":[{"from":"a","count":49},{"from":"Z","count":1}]}`; got != want {
+		t.Fatalf("large summary = %s, want %s", got, want)
+	}
+}
+
 // queryMail records the query search_mail sends and, as the adapter does,
 // returns a page of at most its Limit results with a cursor below them.
 type queryMail struct {
