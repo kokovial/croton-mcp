@@ -135,7 +135,7 @@ func htmlOnlyGuidance(consent string) string {
 func registerForward(server *mcp.Server, options Options) {
 	def := toolDefinition{
 		name:        "prepare_forward",
-		description: "Preview one complete inline plain-text forward to an explicit recipient. Set text_only to consent to omitting files and attached messages." + htmlOnlyGuidance("text_only") + "",
+		description: "Preview one complete inline plain-text forward to an explicit recipient. Set text_only to consent to omitting files and attached messages." + htmlOnlyGuidance("text_only"),
 		schema:      forwardInputSchema(),
 		run:         runPrepareForward,
 	}
