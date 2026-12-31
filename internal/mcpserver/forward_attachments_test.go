@@ -303,6 +303,7 @@ func TestForwardWithAttachments(t *testing.T) {
 			{withArgs(func(args map[string]any) { args["PartIds"] = args["partIds"]; delete(args, "partIds") }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["text_only"] = true; delete(args, "omitUnselected") }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["cc"] = []string{"second@copy.test"} }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["convertHtml"] = true }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["path"] = "/etc/passwd" }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["url"] = "https://sender.test/x" }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["to"] = "" }), errInvalidArgument},

@@ -449,6 +449,177 @@ func TestCreateForwardDraft(t *testing.T) {
 		}
 	})
 
+	// An HTML-only source, whose meta charset contradicts its MIME one, is
+	// saved once as text under the notice and reopens by its ID.
+	t.Run("Convert", func(t *testing.T) {
+		const source = "From: source@sender.test\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\nSubject: Receipt\r\nMIME-Version: 1.0\r\n" +
+			"Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
+			"<html><head><meta charset=3D\"iso-8859-1\"><title>Tab title</title>\r\n" +
+			"<style>p { color: red }</style></head><body>\r\n" +
+			"<p>First caf=C3=A9,\r\n   <b>bold</b>  text</p>\r\n\r\n" +
+			"<p>Second &amp; <a href=3D\"https://link.test/x\">caption</a>=\r\n<img src=3D\"https://image.test/y\" alt=3D\"Logo\"></p>\r\n" +
+			"<div style=3D\"display:none\">Hidden text</div><script>run()</script>\r\n" +
+			"<ul>\r\n <li>One</li>\r\n <li><p>Two</p></li>\r\n</ul>\r\n" +
+			"<table><tr>\r\n <td>Total</td>\r\n <td>=E2=82=AC 5</td>\r\n</tr></table>\r\n" +
+			"<pre>  a\r\n\r\n    b</pre></body></html>\r\n"
+		const want = "My note\n\n[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n" +
+			"---------- Forwarded message ----------\nFrom: source@sender.test\nDate: Thu, 01 Jan 2026 00:00:00 +0000\nSubject: Receipt\n\n" +
+			"First café, bold text\nSecond & caption\nHidden text\n- One\n- Two\nTotal\t€ 5\n  a\n\n    b"
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
+			{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}},
+		}}})
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = server.Close() })
+		config := integrationConfig(t, server, bridge.BoundsPatch{})
+		config.IMAP.CredentialCommand = plainForwardFixture(t).config.IMAP.CredentialCommand
+		adapter, err := bridge.NewAdapter(config)
+		requireForwardSetup(t, err)
+		t.Cleanup(func() { _ = adapter.Close() })
+		p := newSMTPPeer(t, "", "")
+		forward := NewForwardPreviews(adapter)
+		forward.Submission = p.config
+		session := connectTestClient(t, Options{Mail: adapter, Forward: forward, Writes: true})
+
+		var found wireSearch
+		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+		if len(found.Results) != 1 {
+			t.Fatal("expected the one synthetic source")
+		}
+		id := requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{
+			"messageId": found.Results[0].ID, "text": "My note", "convertHtml": true, "returnId": true}), 0)
+		appended := server.Appended()
+		if len(appended) != 1 {
+			t.Fatalf("%d complete APPENDs, want one", len(appended))
+		}
+		if text := plainDraftText(t, appended[0]); text != strings.ReplaceAll(want, "\n", "\r\n") {
+			t.Fatalf("text = %q, want %q", text, want)
+		}
+		var message getMessageResult
+		callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
+		if message.Mailbox != "Entwürfe" || strings.TrimSpace(strings.ReplaceAll(message.Text, "\r\n", "\n")) != want {
+			t.Fatalf("reopened draft in %s = %q, want the saved text", message.Mailbox, message.Text)
+		}
+		if p.connections.Load() != 0 {
+			t.Fatal("create_forward_draft reached SMTP")
+		}
+	})
+
+	t.Run("ConvertForms", func(t *testing.T) {
+		const mixedHeader, htmlHeader = "Content-Type: multipart/mixed; boundary=mixed\r\n", "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
+		const notice = "[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n"
+		f := draftFixture(t)
+		session := organizeStdio(t, f.store.adapter, nil)
+		header := slices.Clip(slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])"}))
+		save := func(extra map[string]any) *mcp.CallToolResult {
+			args := map[string]any{"messageId": f.id, "convertHtml": true}
+			for key, value := range extra {
+				args[key] = value
+			}
+			return callTool(t, session, createForwardDraftTool, args)
+		}
+		html := func(body string) string { return textStructure("html", "8bit", utf8Params, len(body)) }
+		alone := func(body string) {
+			f.set(html(body), "1", body)
+			f.setMIME(map[string]string{"HEADER": htmlHeader})
+			f.takeLog()
+		}
+
+		// Separators around empty, nested and preformatted content.
+		for _, tc := range []struct{ source, want string }{
+			{"<ul><li></li><li>a<ol><li>b</ol></ul>c", "- \n- a\n- b\nc"},
+			{"<table><tr><td>a<td><th>b<tr><td><td></table>", "a\t\tb\n\t"},
+			{"<h1>a</h1><br><br><div><div>b</div></div>c<br>d", "a\nb\nc\nd"},
+			{"a<i> </i>b <noscript>no</noscript><template>no</template><!-- no --> c", "a b c"},
+			{"<li><pre>  a\tb  \r\n</pre>c", "-   a\tb  \n\nc"},
+		} {
+			alone(tc.source)
+			requireForwardOutcome(t, save(nil), "accepted", 0, 0)
+			literal, _ := f.requirePartsAppend(t, append(header, sectionPeek("1", len(tc.source))))
+			if text := plainDraftText(t, literal); text != strings.ReplaceAll(notice+forwardQuote(tc.want), "\n", "\r\n") {
+				t.Fatalf("%q was saved as %q, want %q", tc.source, text, tc.want)
+			}
+		}
+
+		// Absent and false convert nothing.
+		alone("<p>Hello")
+		for _, args := range []map[string]any{{"messageId": f.id}, {"messageId": f.id, "convertHtml": false}} {
+			requireToolError(t, callTool(t, session, createForwardDraftTool, args), errUnsupported)
+			f.requireNoAppend(t, structureRead)
+		}
+		for _, value := range []any{nil, "true"} {
+			requireToolError(t, save(map[string]any{"convertHtml": value}), errInvalidArgument)
+		}
+		f.requireNoBridge(t, "a convertHtml that is not a boolean")
+
+		// A plain alternative is quoted as it is, without the notice.
+		f.set(multiStructure("alternative", plainStructure("Hello"), html("<p>Other")), "1", "Hello")
+		f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/alternative; boundary=a\r\n", "1.MIME": plainMIME, "2.MIME": htmlHeader})
+		f.takeLog()
+		if text := resultText(t, save(nil)); text != `{"outcome":"accepted","omissions":{"htmlAlternatives":1,"files":0,"attachedMessages":0}}` {
+			t.Fatalf("result = %s, want the omitted HTML alternative", text)
+		}
+		literal, _ := f.requirePartsAppend(t, append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", "UID FETCH 1 (UID BODY.PEEK[2.MIME])", sectionPeek("1", len("Hello"))))
+		if text := plainDraftText(t, literal); text != strings.ReplaceAll(forwardQuote("Hello"), "\n", "\r\n") {
+			t.Fatalf("text = %q, want the plain quote alone", text)
+		}
+
+		// HTML before one PDF, which is omitted only by consent or saved.
+		const body = "<p>Receipt</p>"
+		payload := exportPayload(600)
+		encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", payload))
+		f.locked(func() {
+			f.structure = strings.Replace(f.structure, plainStructure(forwardText), html(body), 1)
+			f.body, f.mimeFields["1.MIME"] = body, htmlHeader
+		})
+		f.takeLog()
+		requireToolError(t, save(nil), errUnsupported)
+		f.requireNoAppend(t, structureRead)
+		reads := append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", sectionPeek("1", len(body)))
+		requireForwardOutcome(t, save(map[string]any{"omitUnselected": true}), "accepted", 1, 0)
+		literal, _ = f.requirePartsAppend(t, reads)
+		if text := plainDraftText(t, literal); text != strings.ReplaceAll(notice+forwardQuote("Receipt"), "\n", "\r\n") {
+			t.Fatalf("text = %q, want the converted quote", text)
+		}
+		requireForwardOutcome(t, save(map[string]any{"partIds": ids}), "accepted", 0, 0)
+		literal, _ = f.requirePartsAppend(t, append(reads, sectionPeek("2", len(encoded[0]))))
+		decoded := decodeAttached(t, literal)
+		if decoded.text != strings.ReplaceAll(notice+forwardQuote("Receipt"), "\n", "\r\n") || len(decoded.attachments) != 1 || !bytes.Equal(decoded.attachments[0], payload) {
+			t.Fatal("the draft differs from the converted quote and the selected bytes")
+		}
+
+		const nested = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ("text" "plain" NIL NIL NIL "7bit" 10 1) 5 NIL ("attachment" NIL) NIL NIL)`
+		const image = `("image" "png" NIL "<logo@sender.test>" NIL "base64" 420 NIL ("inline" NIL) NIL NIL)`
+		body1 := append(header, sectionPeek("1", len(body)))
+		for _, tc := range []struct {
+			name, structure, header, body, want string
+			reads                               []string
+		}{
+			{"charset mismatch", html(body), strings.Replace(htmlHeader, "utf-8", "iso-8859-1", 1), body, errUnsupported, header},
+			{"duplicate charset", html(body), strings.Replace(htmlHeader, "utf-8", "utf-8; charset=iso-8859-1", 1), body, errUnsupported, header},
+			{"transfer mismatch", html(body), strings.Replace(htmlHeader, "8bit", "base64", 1), body, errUnsupported, header},
+			{"invalid UTF-8", html(body), htmlHeader, "<p>Rec\xffipt</p>", errUnsupported, body1},
+			{"oversized", textStructure("html", "8bit", utf8Params, bridge.MaxForwardMIMEBytes), htmlHeader, body, errBoundsExceeded, structureRead},
+			{"script only", html("<script>1</script>"), htmlHeader, "<script>1</script>", errUnsupported, append(header, sectionPeek("1", len("<script>1</script>")))},
+			{"control reference", html("<p>a&#27;[2J</p>"), htmlHeader, "<p>a&#27;[2J</p>", errUnsupported, append(header, sectionPeek("1", len("<p>a&#27;[2J</p>")))},
+			{"two HTML bodies", multiStructure("mixed", html(body), html(body)), mixedHeader, body, errUnsupported, structureRead},
+			{"HTML then plain", multiStructure("mixed", html(body), plainStructure("ok")), mixedHeader, body, errUnsupported, structureRead},
+			{"mixed without a file", multiStructure("mixed", html(body)), mixedHeader, body, errUnsupported, structureRead},
+			{"attached message", multiStructure("mixed", html(body), nested), mixedHeader, body, errUnsupported, structureRead},
+			{"HTML after a file", multiStructure("mixed", image, html(body)), mixedHeader, body, errUnsupported, structureRead},
+			{"HTML-only alternative", multiStructure("alternative", html(body)), "", body, errUnsupported, structureRead},
+			{"related", fmt.Sprintf(`(%s %s "related" ("type" "text/html" "boundary" "r") NIL NIL NIL)`, html(body), image), "", body, errUnsupported, structureRead},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f.set(tc.structure, "1", tc.body)
+				f.setMIME(map[string]string{"HEADER": tc.header, "1.MIME": htmlHeader, "2.MIME": htmlHeader})
+				f.takeLog()
+				requireToolError(t, save(map[string]any{"omitUnselected": true}), tc.want)
+				f.requireNoAppend(t, tc.reads)
+			})
+		}
+	})
+
 	// Over HTTP the ID needs mail.read beside the forward grant alone, before
 	// the write slot, before the source is read and before the ID is returned.
 	t.Run("ReceiptAccess", func(t *testing.T) {

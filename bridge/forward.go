@@ -32,8 +32,10 @@ const MaxForwardMIMEBytes = 256 << 10
 type ForwardSource struct {
 	Login, From, Date, Subject, Text string
 	Attachments                      [][]byte
-	Omissions                        ForwardOmissions
-	ConnectionClosed                 <-chan struct{}
+	// Converted reports that Text was rendered from an HTML body.
+	Converted        bool
+	Omissions        ForwardOmissions
+	ConnectionClosed <-chan struct{}
 }
 
 // ForwardOmissions counts excluded entities without reading their content.
@@ -62,7 +64,11 @@ type ForwardOmissions struct {
 // the fresh BODYSTRUCTURE before any header is read, then by its own
 // complete MIME header, charged to the section budget, before any selected
 // section is read.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
+//
+// With convertHTML, a message whose only body is HTML, alone or first in a
+// top-level multipart/mixed before nothing but files, is read under the same
+// checks and rendered as text. A plain section is still taken as it is.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -93,7 +99,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return err
 		}
 
-		plan := forwardSelection{remaining: bounds.MaxMimeParts}
+		plan := forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML}
 		if err := plan.visit(structure, nil, ""); err != nil {
 			return err
 		}
@@ -129,8 +135,16 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return err
 		}
 		// The preview shows the text, so it keeps only line ends and tabs.
-		if strings.ContainsFunc(body, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }) {
+		control := func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
+		if strings.ContainsFunc(body, control) {
 			return errorCode(CodeUnsupported)
+		}
+		converted := section.source == TextSourceHTML
+		if converted {
+			// A character reference can still name a control.
+			if body, err = forwardHTML(body); err != nil || strings.ContainsFunc(body, control) {
+				return errorCode(CodeUnsupported)
+			}
 		}
 
 		if err := approvedHeaders(ctx, session, id.UID, leaves, approved, bounds.MaxHeaderBytes, budget); err != nil {
@@ -150,7 +164,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			closed = first
 		}
 		source = ForwardSource{Login: worker.login, ConnectionClosed: closed,
-			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body,
+			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted,
 			Attachments: attachments, Omissions: plan.omissions}
 		return nil
 	})
@@ -215,6 +229,8 @@ type forwardSelection struct {
 	remaining int
 	section   *textSection
 	omissions ForwardOmissions
+	// convertHTML accepts an HTML body as the section when none is plain.
+	convertHTML bool
 	// files are the dotted sections of the entities counted as files.
 	files []string
 }
@@ -314,6 +330,10 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		if plan.section == nil {
 			return errorCode(CodeUnsupported)
 		}
+		// A converted body may be followed only by files, and by at least one.
+		if plan.section.source == TextSourceHTML && (len(plan.files) == 0 || plan.omissions.AttachedMessages > 0) {
+			return errorCode(CodeUnsupported)
+		}
 	case "text/plain":
 		if plan.section != nil || !forwardParameter(params, entity.parameters, "charset") ||
 			!forwardParameter(params, entity.parameters, "format") {
@@ -322,12 +342,15 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		if format := entity.parameters["format"]; format != "" && !strings.EqualFold(format, "fixed") {
 			return errorCode(CodeUnsupported)
 		}
-		part := structure.(*singlePartStructure)
-		if len(path) == 0 {
-			path = []int{1}
-		}
-		plan.section = &textSection{part: path, encoding: part.Encoding, charset: entity.parameters["charset"], size: part.Size}
+		plan.selectText(entity, structure.(*singlePartStructure), path, TextSourcePlain)
 	case "text/html":
+		if plan.convertHTML && (len(path) == 0 || (parent == mixed && slices.Equal(path, []int{1}))) {
+			if !forwardParameter(params, entity.parameters, "charset") {
+				return errorCode(CodeUnsupported)
+			}
+			plan.selectText(entity, structure.(*singlePartStructure), path, TextSourceHTML)
+			return nil
+		}
 		if parent != alternative && parent != "multipart/related" {
 			return errorCode(CodeUnsupported)
 		}
@@ -341,6 +364,13 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 	}
 
 	return nil
+}
+
+func (plan *forwardSelection) selectText(entity projectedEntity, part *singlePartStructure, path []int, source TextSource) {
+	if len(path) == 0 {
+		path = []int{1}
+	}
+	plan.section = &textSection{part: path, source: source, encoding: part.Encoding, charset: entity.parameters["charset"], size: part.Size}
 }
 
 // The related root defaults to the first child. A start parameter identifies
@@ -482,7 +512,7 @@ func validDecodedHeader(value, projected string) bool {
 	return replacements == strings.Count(projected, "\uFFFD")
 }
 
-func (entity inlineEntity) validHeader(header mail.Header, plain *textSection) bool {
+func (entity inlineEntity) validHeader(header mail.Header, section *textSection) bool {
 	for key, fields := range header {
 		name := strings.TrimSpace(key)
 		switch strings.ToLower(name) {
@@ -515,13 +545,14 @@ func (entity inlineEntity) validHeader(header mail.Header, plain *textSection) b
 	if strings.HasPrefix(kind, "multipart/") {
 		return strings.EqualFold(transfer, "7bit") || strings.EqualFold(transfer, "8bit") || strings.EqualFold(transfer, "binary")
 	}
-	if kind != "text/plain" {
+	// HTML beside a plain section is never read.
+	if kind != "text/plain" && (kind != "text/html" || section.source != TextSourceHTML) {
 		return true
 	}
 
-	return strings.EqualFold(cmp.Or(params["format"], "fixed"), "fixed") &&
-		strings.EqualFold(cmp.Or(params["charset"], "us-ascii"), cmp.Or(plain.charset, "us-ascii")) &&
-		strings.EqualFold(transfer, cmp.Or(plain.encoding, "7bit"))
+	return (kind == "text/html" || strings.EqualFold(cmp.Or(params["format"], "fixed"), "fixed")) &&
+		strings.EqualFold(cmp.Or(params["charset"], "us-ascii"), cmp.Or(section.charset, "us-ascii")) &&
+		strings.EqualFold(transfer, cmp.Or(section.encoding, "7bit"))
 }
 
 var quotedParameterValue = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)

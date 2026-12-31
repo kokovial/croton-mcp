@@ -335,9 +335,13 @@ func TestRemoteForward(t *testing.T) {
 		named["partMetadata"] = []map[string]any{partName(f.id, "report.pdf", "application/pdf")}
 		requireToolError(t, callTool(t, session, sendForwardTool, named), errInvalidArgument)
 		requireToolError(t, callTool(t, f.client, forwardTool, named), errInvalidArgument)
-		f.requireNoBridgeCommands(t, "a forward naming a part")
+		// Nor does send_forward convert HTML.
+		converting := maps.Clone(args)
+		converting["convertHtml"] = true
+		requireToolError(t, callTool(t, session, sendForwardTool, converting), errInvalidArgument)
+		f.requireNoBridgeCommands(t, "a forward naming a part or converting HTML")
 		if p.connections.Load() != 1 {
-			t.Fatal("a forward naming a part reached SMTP")
+			t.Fatal("a forward naming a part or converting HTML reached SMTP")
 		}
 
 		// Stale identity and missing omission consent stop before SMTP.

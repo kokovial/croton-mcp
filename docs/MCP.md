@@ -2517,14 +2517,15 @@ settings. It never changes the source message.
 | `from` (optional) | the draft's From when it is not the login, under the `create_draft` `from` rules |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
+| `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); omit it or give `false` to refuse such a message |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
 parts return `bounds_exceeded`, both before any Bridge command. This
 includes a missing `messageId`, an empty `partIds`, the `to`, `cc` and
-`from` refusals of `create_draft`, a `returnId` that is not a boolean, such
-as null or a string, and any other field such as `subject`, `bcc`,
-`uploadId` or `text_only`. Field names are case-sensitive. A part ID of
+`from` refusals of `create_draft`, a `convertHtml` or `returnId` that is not
+a boolean, such as null or a string, and any other field such as `subject`,
+`bcc`, `uploadId` or `text_only`. Field names are case-sensitive. A part ID of
 another message, or the same part named twice, returns
 `invalid_argument`, and a message ID used as a part ID, or an ID this Croton
 process did not issue, returns `stale_id`, also before any Bridge command.
@@ -2546,6 +2547,53 @@ that Subject. The rendered subject may be at most 512 bytes and the text with
 its quote at most 16 384 bytes, counting each line end as LF, as
 [`send_draft`](#send_draft) takes them; a larger one returns
 `bounds_exceeded` before any `APPEND`.
+
+#### HTML-only mail
+
+With `convertHtml: true`, a message that has no plain text is saved as text
+converted from its HTML, for the user to review. A message with a usable
+plain body is quoted as it is, without conversion or notice. Only
+`create_forward_draft` converts: the tools that send or preview a forward
+refuse the argument.
+
+The HTML must be the whole message, or the first part of a top-level
+`multipart/mixed` body followed only by files, at least one. Any other form
+returns `unsupported`, including `multipart/related`, `multipart/alternative`
+with only HTML, a second inline text body and an attached message, even with
+`omitUnselected: true`. Files follow the consent and `partIds` rules above.
+
+The HTML has the same size limit, header checks and strict decoding as plain
+text. The charset and transfer encoding in its MIME header must match
+`BODYSTRUCTURE`, and a charset in an HTML `meta` element is ignored. HTML that
+cannot be decoded losslessly, is nested deeper than 512 elements, contains a
+control character other than a line end or tab, or shows no text returns
+`unsupported`. Croton parses it offline: it never fetches or runs anything
+the HTML names.
+
+This line stands above the forwarded-message header:
+
+```text
+[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]
+```
+
+- CSS is ignored, so text the sender hid with it, such as `display:none`, is
+  included. Compare the draft with the original message before sending it.
+- The content of `head`, `script`, `style`, `template` and `noscript` is left
+  out, as are all attributes, so link captions stay but link addresses, image
+  sources and alternative text do not.
+- `p`, `div`, `br`, `h1` to `h6`, `li`, `tr` and `pre` break the line, and
+  adjacent breaks give one line end. Each `li` starts with `- `, and a tab
+  separates the cells of a row. A `p`, `div`, `br`, heading, `tr` or `pre`
+  that opens a list item, or a cell after the first, adds no line end there,
+  but one that ends a cell still puts the next cell on a new line.
+- Every other element is inline. Markup that HTML itself treats as plain
+  text, such as the content of `iframe` or `textarea`, is kept as written,
+  with any address in it.
+- Whitespace in `pre` is kept. Elsewhere each run becomes one space.
+- Text is never truncated. With its notice and quote it must fit the limit of
+  16 384 bytes above.
+
+#### Saving the forward
 
 From is the Bridge login that read the message. With `from`, it is instead
 the address that the owner approved for that login in
