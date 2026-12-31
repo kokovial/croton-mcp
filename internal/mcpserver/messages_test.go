@@ -99,12 +99,13 @@ func getSelected(t *testing.T, session *mcp.ClientSession, ids ...string) getMes
 // findSelected calls get_messages with find, a string as findText or a
 // []string as findTexts, and returns rowStatuses and truncated. It requires
 // the requested IDs in order and exactly the JSON keys each status has, so no
-// field carries message contents and only an ok row has a textMatch or
-// textMatches.
+// field carries message contents and only an ok row has a textMatch, or
+// textMatches with one element per term.
 func findSelected(t *testing.T, session *mcp.ClientSession, find any, ids ...string) (rows string, truncated bool) {
 	t.Helper()
 	field, answer := "findText", "textMatch"
-	if _, many := find.([]string); many {
+	terms, many := find.([]string)
+	if many {
 		field, answer = "findTexts", "textMatches"
 	}
 	called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, field: find})
@@ -127,6 +128,9 @@ func findSelected(t *testing.T, session *mcp.ClientSession, find any, ids ...str
 	for index, row := range result.Results {
 		if got := slices.Sorted(maps.Keys(rowFields[index])); row.ID != ids[index] || !slices.Equal(got, keys[row.Status]) {
 			t.Fatalf("row %d = %q with keys %q, want id %q with keys %q", index, row.ID, got, ids[index], keys[row.Status])
+		}
+		if many && row.Status == selectedMessageOK && len(row.TextMatches) != len(terms) {
+			t.Fatalf("row %d has textMatches %q for %d terms", index, row.TextMatches, len(terms))
 		}
 	}
 	return rowStatuses(result), result.Truncated
@@ -855,12 +859,17 @@ func TestGetMessages(t *testing.T) {
 		if err := f.server.SetMessageBody("INBOX", 1, selectedBody("Inbox one", "Synthetic visible "+strings.Repeat("p", 4096)+" hidden")); err != nil {
 			t.Fatal(err)
 		}
+		terms := []string{"visible", "hidden", "visible"}
+		// With no row skipped, the cut alone sets truncated.
+		if rows, truncated := findSelected(t, session, terms, ids["INBOX/1"], ids["Folders/Old/1"]); rows != "ok:found,unknown,found error:stale_id" || !truncated {
+			t.Fatalf("cut alone: rows = %s, truncated %v", rows, truncated)
+		}
 		armed.Store(true)
 
 		for _, tc := range []struct {
 			find   any
 			answer string
-		}{{"visible", "found"}, {[]string{"visible", "hidden", "visible"}, "found,unknown,found"}} {
+		}{{"visible", "found"}, {terms, "found,unknown,found"}} {
 			rows, truncated := findSelected(t, session, tc.find, ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Slow/1"], ids["INBOX/4"])
 			if rows != "ok:"+tc.answer+" error:stale_id error:timed_out skipped" || !truncated {
 				t.Fatalf("%q: rows = %s, truncated %v", tc.find, rows, truncated)
