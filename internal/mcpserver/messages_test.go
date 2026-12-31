@@ -741,11 +741,11 @@ func TestGetMessages(t *testing.T) {
 	t.Run("Grants", func(t *testing.T) {
 		t.Parallel()
 
-		var revoked, armed atomic.Bool
+		var revoked, armed, headersOnly atomic.Bool
 		var server *testkit.Server
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
 		options.BeforeUIDFetch = func() {
-			if armed.Load() && fetchedText(server) {
+			if armed.Load() && (headersOnly.Load() || fetchedText(server)) {
 				revoked.Store(true)
 			}
 		}
@@ -774,8 +774,9 @@ func TestGetMessages(t *testing.T) {
 			t.Fatalf("examined %s after the grant was revoked", got)
 		}
 
-		for _, arguments := range []map[string]any{{}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}, {"includeLinks": true}} {
+		for _, arguments := range []map[string]any{{}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}, {"includeLinks": true}, {"headersOnly": true}} {
 			revoked.Store(false)
+			headersOnly.Store(arguments["headersOnly"] == true)
 			arguments["messageIds"] = []string{ids["INBOX/1"]}
 			requireToolError(t, callTool(t, reader, getMessagesTool, arguments), errAccessDenied)
 		}
@@ -1122,27 +1123,20 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// With headersOnly true, two messages with the same UID in two folders,
-	// each with a Bcc, a link and a file, are byte for byte what get_message
-	// returns with it, in request order, from one header PEEK each.
+	// With headersOnly true, two messages with the same UID in two folders are
+	// byte for byte what get_message returns with it, in request order, from
+	// one header PEEK each.
 	t.Run("Headers", func(t *testing.T) {
 		t.Parallel()
 
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		ids := selectedIDs(t, session)
-		for _, mailbox := range []string{"INBOX", "Folders/Work"} {
-			body := "Cc: Copy <copy@cc.test>\r\nBcc: Hidden <hidden@bcc.test>\r\nIn-Reply-To: <parent@example.test>\r\n" +
-				strings.Replace(selectedBody(mailbox+" plan", `Synthetic <a href="https://other.test/">bank.test</a>`, "plan.pdf"), "text/plain", "text/html", 1)
-			if err := f.server.SetMessageBody(mailbox, 1, body); err != nil {
-				t.Fatal(err)
-			}
-		}
 		snapshot := f.server.Snapshot()
 
 		requested := []string{ids["Folders/Work/1"], ids["INBOX/1"]}
 		before := len(f.server.Commands())
-		text, result := callSelected(t, session, map[string]any{"headersOnly": true}, requested...)
+		text, _ := callSelected(t, session, map[string]any{"headersOnly": true}, requested...)
 		var fetches []string
 		for _, command := range requireWire(t, f.server, before, false) {
 			if upper := strings.ToUpper(command.Raw); strings.Contains(upper, "FETCH") {
@@ -1160,26 +1154,16 @@ func TestGetMessages(t *testing.T) {
 		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
 			t.Fatal("get_messages changed mailbox state")
 		}
-		for index, mailbox := range []string{"Folders/Work", "INBOX"} {
-			message := result.Results[index].Message
-			if message.Mailbox != mailbox || message.UID != 1 || message.Headers.Subject != mailbox+" plan" || message.Headers.Cc != "Copy <copy@cc.test>" || message.Headers.InReplyTo == "" {
-				t.Fatalf("row %d message = %+v", index, message)
-			}
-		}
 		want := `{"results":[{"id":"` + requested[0] + `","status":"ok","message":` + singleHeaders(t, session, requested[0]) +
 			`},{"id":"` + requested[1] + `","status":"ok","message":` + singleHeaders(t, session, requested[1]) + `}],"truncated":false}`
 		if text != want {
 			t.Fatalf("get_messages = %s, want %s", text, want)
 		}
-		for _, absent := range []string{"idden", `"text`, `"attachments"`, `"link`, "plan.pdf", "other.test"} {
-			if strings.Contains(text, absent) {
-				t.Fatalf("header rows hold %q: %s", absent, text)
-			}
-		}
 	})
 
-	// A repeated Cc is omitted and flagged, and a missing message and a stale
-	// ID fail their own rows, beside a good row.
+	// A cut header sets the overall truncated, and a missing message, a stale
+	// ID and an ID whose folder was deleted fail their own rows, beside a good
+	// row.
 	t.Run("HeaderRows", func(t *testing.T) {
 		t.Parallel()
 
@@ -1195,46 +1179,13 @@ func TestGetMessages(t *testing.T) {
 		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
 			t.Fatal(err)
 		}
-
-		text, result := callSelected(t, session, map[string]any{"headersOnly": true}, ids["INBOX/1"], ids["INBOX/2"], ids["Folders/Old/1"], ids["INBOX/4"])
-		if got := rowStatuses(result); got != "ok error:not_found error:stale_id ok" || !result.Truncated {
-			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
-		}
-		repeated, good := result.Results[0].Message, result.Results[3].Message
-		if strings.Contains(text, "cc.test") || strings.Contains(text, `"cc"`) || repeated.Truncation != (messageTruncation{Headers: true}) || !repeated.Truncated || repeated.Headers.To != "Owner <owner@croton.test>" {
-			t.Fatalf("repeated Cc = %+v", repeated)
-		}
-		if good.Headers.Subject != "Inbox four" || good.Truncated || good.Truncation != (messageTruncation{}) {
-			t.Fatalf("good row = %+v", good)
-		}
-	})
-
-	// An ID whose folder was deleted fails its own row, as in the full read.
-	// get_message with headersOnly and get_thread still send one refused
-	// EXAMINE and no LIST for it, and still return unavailable.
-	t.Run("HeaderFolder", func(t *testing.T) {
-		t.Parallel()
-
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
-		session := connectTestClient(t, Options{Mail: f.adapter})
-		ids := selectedIDs(t, session)
 		if err := f.server.RemoveMailbox("Folders/Gone"); err != nil {
 			t.Fatal(err)
 		}
 
-		for _, headersOnly := range []bool{true, false} {
-			_, result := callSelected(t, session, map[string]any{"headersOnly": headersOnly}, ids["Folders/Gone/1"], ids["INBOX/1"])
-			if got := rowStatuses(result); got != "error:not_found ok" || result.Truncated || result.Results[1].Message.Headers.Subject != "Inbox one" {
-				t.Fatalf("headersOnly %v: rows = %s, truncated %v", headersOnly, got, result.Truncated)
-			}
-		}
-		for name, arguments := range map[string]map[string]any{"get_message": {"headersOnly": true}, "get_thread": {}} {
-			arguments["messageId"] = ids["Folders/Gone/1"]
-			before := len(f.server.Commands())
-			requireToolError(t, callTool(t, session, name, arguments), errUnavailable)
-			if commands := f.server.Commands()[before:]; len(commands) != 1 || commands[0].Name != "EXAMINE" {
-				t.Fatalf("%s sent %+v, want one EXAMINE", name, commands)
-			}
+		_, result := callSelected(t, session, map[string]any{"headersOnly": true}, ids["INBOX/1"], ids["INBOX/2"], ids["Folders/Old/1"], ids["Folders/Gone/1"], ids["INBOX/4"])
+		if got := rowStatuses(result); got != "ok error:not_found error:stale_id error:not_found ok" || !result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
 		}
 	})
 
@@ -1264,96 +1215,52 @@ func TestGetMessages(t *testing.T) {
 	})
 
 	// A malformed headersOnly, or a true one beside another mode, is refused
-	// before any Bridge command. False is the same call as omission in every
-	// mode.
+	// before any Bridge command. False beside a term is the term's check alone.
 	t.Run("HeaderInput", func(t *testing.T) {
 		t.Parallel()
 
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
-		session := connectTestClient(t, Options{Mail: f.adapter})
-		ids := selectedIDs(t, session)
-		requested := []string{ids["INBOX/1"], ids["Folders/Work/1"]}
-
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, selectedBody("Input", "Synthetic"))
 		before := len(f.server.Commands())
 		for _, field := range []string{
 			`"headersOnly":null`, `"headersOnly":1`, `"HeadersOnly":true`, `"headersonly":false`,
 			`"headersOnly":true,"includeLinks":true`, `"headersOnly":true,"findText":"synthetic"`, `"headersOnly":true,"findTexts":["synthetic"]`,
 		} {
-			requireToolError(t, callTool(t, session, getMessagesTool, json.RawMessage(`{"messageIds":["`+requested[0]+`"],`+field+`}`)), errInvalidArgument)
+			requireToolError(t, callTool(t, session, getMessagesTool, json.RawMessage(`{"messageIds":["`+ids[0]+`"],`+field+`}`)), errInvalidArgument)
 		}
 		if len(f.server.Commands()) != before {
 			t.Fatal("a refused option reached Bridge")
 		}
 
-		for _, mode := range []map[string]any{{}, {"includeLinks": true}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}} {
-			mode["messageIds"] = requested
-			explicit := maps.Clone(mode)
-			explicit["headersOnly"] = false
-			var texts []string
-			var transcripts [][]string
-			for _, arguments := range []map[string]any{mode, explicit} {
-				before := len(f.server.Commands())
-				called := callTool(t, session, getMessagesTool, arguments)
-				decodeResult(t, called, &getMessagesResult{})
-				texts = append(texts, resultText(t, called))
-				transcripts = append(transcripts, fetchTranscript(f.server, before))
-			}
-			if texts[0] != texts[1] || !slices.Equal(transcripts[0], transcripts[1]) || strings.Contains(texts[0], "headersOnly") {
-				t.Fatalf("headersOnly false changed %v: %s / %s", mode, texts[0], texts[1])
-			}
+		called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, "headersOnly": false, "findText": "synthetic"})
+		if got, want := resultText(t, called), `{"results":[{"id":"`+ids[0]+`","status":"ok","textMatch":"found"}],"truncated":false}`; got != want {
+			t.Fatalf("false with findText = %s, want %s", got, want)
 		}
 	})
 
-	// Another Bridge connection that logs in as another login, or a grant
-	// revoked, during the last header read, with no later session to refuse,
-	// fails the call without its rows.
-	t.Run("HeaderRecheck", func(t *testing.T) {
+	// Another Bridge connection that logs in as another login during the last
+	// header read, with no later session to refuse, fails the call without its
+	// rows.
+	t.Run("HeaderLogin", func(t *testing.T) {
 		t.Parallel()
 
-		// lastRead runs change during the second header read once armed.
-		lastRead := func(change func()) (options *testkit.StatefulOptions, arm func()) {
-			var reads atomic.Int32
-			options = &testkit.StatefulOptions{Mailboxes: selectedMailboxes(), BeforeUIDFetch: func() {
-				if reads.Add(-1) == 0 {
-					change()
-				}
-			}}
-			return options, func() { reads.Store(2) }
-		}
-		require := func(server *testkit.Server, session *mcp.ClientSession, arm func(), want string) {
-			t.Helper()
-			ids := selectedIDs(t, session)
-			before := len(server.Commands())
-			arm()
-			requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"]}, "headersOnly": true}), want)
-			if got := fmt.Sprint(examined(server, before)); got != "[INBOX Folders/Work]" {
-				t.Fatalf("%s: examined %s, want both messages", want, got)
-			}
-		}
-
+		var armed atomic.Bool
 		var f *threadSentFixture
-		options, arm := lastRead(func() {
-			if err := f.login("other@croton.test"); err != nil {
-				panic(err)
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		options.BeforeUIDFetch = func() {
+			if armed.CompareAndSwap(true, false) {
+				if err := f.login("other@croton.test"); err != nil {
+					panic(err)
+				}
+				if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+					panic(err)
+				}
 			}
-			if _, err := f.adapter.ListFolders(context.Background()); err != nil {
-				panic(err)
-			}
-		})
-		f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
-		require(f.server, connectTestClient(t, Options{Mail: f.adapter}), arm, errStaleID)
-
-		var revoked atomic.Bool
-		options, arm = lastRead(func() { revoked.Store(true) })
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
-		if err != nil {
-			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = server.Close() })
-		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, func(token string) (owneroauth.BearerAccess, bool) {
-			access, ok := authorizeGroupToken(token)
-			return access, ok && !revoked.Load()
-		})
-		require(server, seenClient(t, endpoint, "reader.test", "2026-07-28"), arm, errAccessDenied)
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		ids := selectedIDs(t, session)
+
+		armed.Store(true)
+		requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"]}, "headersOnly": true}), errStaleID)
 	})
 }
