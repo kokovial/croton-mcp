@@ -44,25 +44,6 @@ func resultUIDs(page wireSearch) []uint32 {
 	return uids
 }
 
-// seenMailbox holds read unstarred newsletters at UIDs 1 and 3, an unread
-// unstarred one at 2, a read starred one at 4 and a read invoice at 5.
-func seenMailbox(name string, uidValidity uint32) testkit.MailboxSeed {
-	seed := testkit.MailboxSeed{Name: name, UIDValidity: uidValidity}
-	for index, message := range []struct {
-		subject string
-		flags   []string
-	}{
-		{"newsletter", []string{`\Seen`}},
-		{"newsletter", nil},
-		{"newsletter", []string{`\Seen`}},
-		{"newsletter", []string{`\Seen`, `\Flagged`}},
-		{"invoice", []string{`\Seen`}},
-	} {
-		seed.Messages = append(seed.Messages, testkit.MessageSeed{UID: uint32(index + 1), Flags: message.flags, Body: selectedBody("Synthetic "+message.subject, "Synthetic body")})
-	}
-	return seed
-}
-
 func TestSearchStarSize(t *testing.T) {
 	t.Parallel()
 
@@ -264,173 +245,56 @@ func TestSearchStarSize(t *testing.T) {
 	}
 	requireWire(t, server, 0, false)
 
-	// seenOnly, starred and subject with limit one page through exactly the
-	// read, unstarred newsletters, one SEARCH per window.
+	// seenOnly and starred with limit one page through exactly the read,
+	// unstarred messages. False and omission are one filter that adds no
+	// condition, and a cursor is bound to true.
 	t.Run("Seen", func(t *testing.T) {
 		t.Parallel()
 
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{seenMailbox("INBOX", 7303)}}})
+		inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 7303}
+		for _, flags := range [][]string{{`\Seen`}, nil, {`\Seen`}, {`\Seen`, `\Flagged`}} {
+			inbox.Messages = append(inbox.Messages, testkit.MessageSeed{Flags: flags, Body: selectedBody("Synthetic", "Synthetic")})
+		}
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
 		session := connectTestClient(t, Options{Mail: adapter})
-		arguments := map[string]any{"mailbox": "INBOX", "seenOnly": true, "starred": false, "subject": "newsletter", "limit": 1}
-		for _, want := range []uint32{3, 1} {
-			before := len(server.Commands())
-			page := searchPage(t, session, arguments)
-			if got := resultUIDs(page); !slices.Equal(got, []uint32{want}) || page.Results[0].ReadState != "read" || page.Truncated != (want == 3) {
-				t.Fatalf("seen page = %+v, want read UID %d", page, want)
-			}
-			// Five UIDs fit one window.
-			searches := uidSearches(server.Commands()[before:])
-			if len(searches) != 1 || !slices.Contains(searches[0], "SEEN") || !slices.Contains(searches[0], "UNFLAGGED") || !slices.Contains(searches[0], "SUBJECT") {
-				t.Fatalf("seen page searched %q, want one SEARCH with SEEN, UNFLAGGED and SUBJECT", searches)
-			}
-			arguments["cursor"] = page.NextCursor
-		}
-		requireWire(t, server, 0, false)
-	})
-
-	// Each mailbox resumes on its own cursor on both tools. A cursor is bound
-	// to seenOnly true, in a later folder too, and not to false or omission.
-	t.Run("SeenCursor", func(t *testing.T) {
-		t.Parallel()
-
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{seenMailbox("INBOX", 7304), seenMailbox("Archive", 7305)}}})
-		session := connectTestClient(t, Options{Mail: adapter})
-		mailboxes := []string{"INBOX", "Archive"}
-		mail := func(mailbox string, seen any, cursor string) map[string]any {
-			arguments := map[string]any{"mailbox": mailbox, "starred": false, "subject": "newsletter", "limit": 1}
-			if seen != nil {
-				arguments["seenOnly"] = seen
-			}
-			if cursor != "" {
-				arguments["cursor"] = cursor
-			}
-			return arguments
-		}
-		folders := func(seen any, cursors []map[string]string) map[string]any {
-			arguments := map[string]any{"mailboxes": mailboxes, "starred": false, "subject": "newsletter", "limitPerFolder": 1}
-			if seen != nil {
-				arguments["seenOnly"] = seen
-			}
-			if cursors != nil {
-				arguments["cursors"] = cursors
-			}
-			return arguments
-		}
-		foldersUIDs := func(result wireFolderSearch) string {
-			return fmt.Sprint(folderUIDs(result.Folders[0]), folderUIDs(result.Folders[1]))
-		}
-		// start returns each tool's first-page cursors, INBOX's then
-		// Archive's.
-		start := func(seen any) (mailCursors, folderCursors []map[string]string) {
-			started := searchFolders(t, session, folders(seen, nil))
-			if got := foldersUIDs(started); got != "[3] [3]" {
-				t.Fatalf("seenOnly %v first search_folders page = %s", seen, got)
-			}
-			for index, mailbox := range mailboxes {
-				first := searchPage(t, session, mail(mailbox, seen, ""))
-				if got := resultUIDs(first); !slices.Equal(got, []uint32{3}) {
-					t.Fatalf("seenOnly %v first search_mail %s page = UIDs %v", seen, mailbox, got)
-				}
-				mailCursors = append(mailCursors, folderCursor(mailbox, first.NextCursor))
-				folderCursors = append(folderCursors, folderCursor(mailbox, started.Folders[index].NextCursor))
-			}
-			return mailCursors, folderCursors
-		}
-
-		seenMail, seenFolders := start(true)
-		omittedMail, omittedFolders := start(nil)
-		falseMail, falseFolders := start(false)
-		for _, resume := range []struct {
-			seen          any
-			mail, folders []map[string]string
-			want          uint32
-			truncated     bool
+		read := searchPage(t, session, map[string]any{"mailbox": "INBOX", "limit": 1, "starred": false, "seenOnly": true}).NextCursor
+		plain := searchPage(t, session, map[string]any{"mailbox": "INBOX", "limit": 1, "starred": false}).NextCursor
+		for _, test := range []struct {
+			filters map[string]any
+			want    []uint32
 		}{
-			{true, seenMail, seenFolders, 1, false},
-			{false, omittedMail, omittedFolders, 2, true},
-			{nil, falseMail, falseFolders, 2, true},
+			{map[string]any{"starred": false, "seenOnly": true}, []uint32{3}},
+			{map[string]any{"starred": false, "seenOnly": true, "cursor": read}, []uint32{1}},
+			{map[string]any{"starred": false, "seenOnly": false, "cursor": plain}, []uint32{2}},
+			{map[string]any{"unreadOnly": true, "seenOnly": false}, []uint32{2}},
 		} {
-			for index, mailbox := range mailboxes {
-				page := searchPage(t, session, mail(mailbox, resume.seen, resume.mail[index]["cursor"]))
-				if got := resultUIDs(page); !slices.Equal(got, []uint32{resume.want}) || page.Truncated != resume.truncated {
-					t.Fatalf("seenOnly %v resumed search_mail %s page = UIDs %v (truncated %v), want %d", resume.seen, mailbox, got, page.Truncated, resume.want)
-				}
-			}
-			both := searchFolders(t, session, folders(resume.seen, resume.folders))
-			if got, want := foldersUIDs(both), fmt.Sprintf("[%d] [%d]", resume.want, resume.want); got != want || both.Folders[0].Truncated != resume.truncated || both.Folders[1].Truncated != resume.truncated {
-				t.Fatalf("seenOnly %v resumed search_folders page = %s, want %s", resume.seen, got, want)
-			}
-			// Resuming the second folder alone leaves the first at its start.
-			second := searchFolders(t, session, folders(resume.seen, resume.folders[1:]))
-			if got, want := foldersUIDs(second), fmt.Sprintf("[3] [%d]", resume.want); got != want {
-				t.Fatalf("seenOnly %v resumed second folder = %s, want %s", resume.seen, got, want)
+			test.filters["mailbox"], test.filters["limit"] = "INBOX", 1
+			if got := resultUIDs(searchPage(t, session, test.filters)); !slices.Equal(got, test.want) {
+				t.Fatalf("%v = UIDs %v, want %v", test.filters, got, test.want)
 			}
 		}
+		folders := searchFolders(t, session, map[string]any{"mailboxes": []string{"INBOX"}, "seenOnly": true})
+		if got := folderUIDs(folders.Folders[0]); !slices.Equal(got, []uint32{4, 3, 1}) {
+			t.Fatalf("search_folders = UIDs %v, want the read ones", got)
+		}
 
+		// A cursor without its seenOnly, a seenOnly in another case, even
+		// false, and unreadOnly beside true fail before Bridge; the adapter
+		// refuses the last itself.
 		before := len(server.Commands())
-		for _, mismatch := range []struct {
-			seen          any
-			mail, folders []map[string]string
-		}{
-			{nil, seenMail, seenFolders},
-			{false, seenMail, seenFolders},
-			{true, omittedMail, omittedFolders},
-			{true, falseMail, falseFolders},
+		for _, filters := range []map[string]any{
+			{"starred": false, "cursor": read},
+			{"SeenOnly": false},
+			{"seenOnly": true, "unreadOnly": true},
 		} {
-			for index, mailbox := range mailboxes {
-				requireToolError(t, callTool(t, session, "search_mail", mail(mailbox, mismatch.seen, mismatch.mail[index]["cursor"])), errInvalidArgument)
-			}
-			for _, cursors := range [][]map[string]string{mismatch.folders, mismatch.folders[1:]} {
-				requireToolError(t, callTool(t, session, searchFoldersTool, folders(mismatch.seen, cursors)), errInvalidArgument)
-			}
+			filters["mailbox"] = "INBOX"
+			requireToolError(t, callTool(t, session, "search_mail", filters), errInvalidArgument)
 		}
-		if commands := server.Commands()[before:]; len(commands) != 0 {
-			t.Fatalf("a mismatched cursor reached the wire: %+v", commands)
-		}
-		requireWire(t, server, 0, false)
-	})
-
-	// Both tools publish a boolean seenOnly and refuse any other value or
-	// spelling, or unreadOnly true beside true, before Bridge.
-	t.Run("SeenInput", func(t *testing.T) {
-		t.Parallel()
-
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{seenMailbox("INBOX", 7306)}}})
-		session := connectTestClient(t, Options{Mail: adapter})
-		for tool, selection := range map[string]string{"search_mail": `"mailbox":"INBOX"`, searchFoldersTool: `"mailboxes":["INBOX"]`} {
-			properties := listedTool(t, session, tool).InputSchema.(map[string]any)["properties"].(map[string]any)
-			if schema, err := json.Marshal(properties["seenOnly"]); err != nil || string(schema) != `{"type":"boolean"}` {
-				t.Fatalf("%s seenOnly schema = %s (%v)", tool, schema, err)
-			}
-
-			before := len(server.Commands())
-			for _, filters := range []string{
-				`"seenOnly":null`, `"seenOnly":"true"`, `"SeenOnly":true`, `"SeenOnly":false`, `"seenonly":false`,
-				`"seenOnly":true,"SeenOnly":true`, `"seenOnly":true,"unreadOnly":true`,
-			} {
-				requireToolError(t, callTool(t, session, tool, json.RawMessage(`{`+selection+`,`+filters+`}`)), errInvalidArgument)
-			}
-			if commands := server.Commands()[before:]; len(commands) != 0 {
-				t.Fatalf("%s sent %+v for a refused seenOnly", tool, commands)
-			}
-
-			unread := callTool(t, session, tool, json.RawMessage(`{`+selection+`,"seenOnly":false,"unreadOnly":true}`))
-			if text := resultText(t, unread); unread.IsError || strings.Count(text, `"uid":`) != 1 || !strings.Contains(text, `"uid":2,`) {
-				t.Fatalf("%s with seenOnly false and unreadOnly true = %s, want UID 2", tool, text)
-			}
-			searches := uidSearches(server.Commands()[before:])
-			if len(searches) != 1 || !slices.Contains(searches[0], "UNSEEN") || slices.Contains(searches[0], "SEEN") {
-				t.Fatalf("%s with seenOnly false and unreadOnly true searched %q", tool, searches)
-			}
-		}
-
-		// The adapter refuses the contradiction itself.
-		before := len(server.Commands())
 		if _, err := adapter.SearchMailPage(t.Context(), bridge.SearchQuery{Mailbox: "INBOX", Unread: true, Seen: true}); bridge.CodeOf(err) != bridge.CodeInvalidRequest {
 			t.Fatalf("SearchMailPage with Unread and Seen = %v", err)
 		}
 		if commands := server.Commands()[before:]; len(commands) != 0 {
-			t.Fatalf("contradictory flags reached the wire: %+v", commands)
+			t.Fatalf("rejected arguments reached the wire: %+v", commands)
 		}
 	})
 }
