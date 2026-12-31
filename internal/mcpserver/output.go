@@ -61,8 +61,7 @@ func halveRunes(value string) string {
 	return value[:half]
 }
 
-// A counted result is the whole selection of countsFor or countsForMany, never
-// shrunk to part of it.
+// A counted result is the whole selection, never shrunk to part of it.
 func (result *listFoldersResult) shrinkForOutput() bool {
 	if len(result.Folders) == 0 || result.Folders[0].TotalMessages != nil {
 		return false

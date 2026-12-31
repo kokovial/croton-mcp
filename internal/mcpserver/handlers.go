@@ -68,8 +68,7 @@ func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage
 	}
 	counted := input.CountsForMany
 	if input.CountsFor != nil {
-		// countsForMany replaces countsFor rather than adding to it, even an
-		// empty one.
+		// Even an empty countsForMany cannot be combined with countsFor.
 		if counted != nil || !validMailboxArgument(*input.CountsFor) {
 			return nil, errInvalidArgument
 		}
