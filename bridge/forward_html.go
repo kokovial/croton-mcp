@@ -96,7 +96,7 @@ func (out *forwardRenderer) lineBreak() {
 // flush writes the pending prefix, if any, after its pending line end.
 func (out *forwardRenderer) flush() {
 	if out.prefix != "" {
-		out.write("", true)
+		out.separate()
 	}
 }
 
