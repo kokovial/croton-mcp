@@ -99,12 +99,13 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "get_thread",
-			description: "Resolve the local conversation thread around one message using bounded read-only fetches. By default it gathers same-subject messages in the message's own mailbox. With includeSent true or extraFolders it instead gathers only messages linked to it by Message-ID, In-Reply-To or References, never by subject: in its own mailbox, then with includeSent in the mailbox the server marks as Sent, so a reply whose subject changed is found, then in each of extraFolders, 1 to 3 exact mailbox names from list_folders, such as a folder where replies were filed. sentStatus and extraFolderStatuses, in request order, say whether each was searched, skipped, unavailable or timed_out.",
+			description: "Resolve the local conversation thread around one message using bounded read-only fetches. By default it gathers same-subject messages in the message's own mailbox. With includeSent true or extraFolders it instead gathers only messages linked to it by Message-ID, In-Reply-To or References, never by subject: in its own mailbox, then with includeSent in the mailbox the server marks as Sent, so a reply whose subject changed is found, then in each of extraFolders, 1 to 3 exact mailbox names from list_folders, such as a folder where replies were filed. sentStatus and extraFolderStatuses, in request order, say whether each was searched, skipped, unavailable or timed_out. With includeReadState true, each returned node also carries readState, read, unread or unknown, from its own copy's flags; nothing is marked read.",
 			schema: objectSchema(map[string]json.RawMessage{
-				"messageId":    stringSchema(maxMessageIDArgumentBytes),
-				"maxMessages":  integerSchema(1, maxThreadMessages),
-				"includeSent":  booleanSchema(),
-				"extraFolders": mailboxListSchema(maxThreadExtraFolders),
+				"messageId":        stringSchema(maxMessageIDArgumentBytes),
+				"maxMessages":      integerSchema(1, maxThreadMessages),
+				"includeSent":      booleanSchema(),
+				"extraFolders":     mailboxListSchema(maxThreadExtraFolders),
+				"includeReadState": booleanSchema(),
 			}, []string{"messageId"}),
 			run: runGetThread,
 		},

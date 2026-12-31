@@ -376,10 +376,12 @@ func TestGetThreadOmitsUnreadableSiblingsByReasonOnly(t *testing.T) {
 	headers := func(metadata bridge.MessageMetadata) bridge.MessageHeaders {
 		return bridge.MessageHeaders{Metadata: metadata, Headers: bridge.CanonicalHeaders{Subject: "Re: Plan", MessageID: "<" + metadata.ID + "@croton.test>"}}
 	}
+	target := identity("opaque-target", 5)
+	target.ReadState = bridge.ReadStateRead
 	mail := &fakeMail{
 		searched: []bridge.MessageMetadata{identity("opaque-stale", 4), identity("opaque-malformed", 3), identity("opaque-zero", 2), identity("opaque-ok", 1)},
 		headers: map[string]bridge.MessageHeaders{
-			"opaque-target": headers(identity("opaque-target", 5)),
+			"opaque-target": headers(target),
 			"opaque-zero":   headers(identity("opaque-zero", 0)),
 			"opaque-ok":     headers(identity("opaque-ok", 1)),
 		},
@@ -395,6 +397,17 @@ func TestGetThreadOmitsUnreadableSiblingsByReasonOnly(t *testing.T) {
 	reasons, _ := json.Marshal(thread.UnavailableMembers)
 	if len(thread.Nodes) != 2 || !thread.Truncated || string(reasons) != `[{"reason":"stale_id"},{"reason":"malformed_header"},{"reason":"invalid_identity"}]` {
 		t.Fatalf("thread = %+v, unavailable %s", thread, reasons)
+	}
+
+	// With includeReadState a node without known flags says unknown, and an
+	// omitted member still shows its reason alone.
+	if states := threadReadStates(t, session, readCalls["get_thread"]); !maps.Equal(states, map[string]string{"INBOX/5": "read", "INBOX/1": "unknown"}) {
+		t.Fatalf("read states = %v, want the target read and its sibling unknown", states)
+	}
+	stated := resultText(t, callTool(t, session, "get_thread", map[string]any{"messageId": "opaque-target", "includeReadState": true}))
+	if !strings.Contains(stated, `"unavailableMembers":[{"reason":"stale_id"},{"reason":"malformed_header"},{"reason":"invalid_identity"}]`) ||
+		strings.Contains(stated, "opaque-stale") || strings.Contains(stated, "opaque-malformed") || strings.Contains(stated, "opaque-zero") {
+		t.Fatalf("thread = %s, want omissions by reason only", stated)
 	}
 
 	// Failed attempts spend the sibling budget: maxMessages=3 allows the

@@ -541,7 +541,7 @@ client that may also send forwards has one more read,
 | `get_message` | `messageId` (required), `includeLinks` (default false) |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
-| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each) |
+| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
 | `list_attachments` | `messageId` (required), `draftFingerprints` (default false) |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
 | `server_status` | none |
@@ -3283,6 +3283,15 @@ Each node carries `key`, `mailbox`, `uidvalidity`, `uid`, `messageId` (the RFC
 `references`). `maxMessages` bounds the nodes and the reads: one target read
 plus at most `maxMessages - 1` sibling or candidate attempts; with
 `includeSent` or `extraFolders` and 1, no search runs.
+
+With `includeReadState: true`, each node also carries `readState`: `read`,
+`unread`, or `unknown` when no `FLAGS` was seen. It comes from the header read
+of the node's own `key`, so copies in two folders can differ. It adds no fetch,
+changes no flag and does not filter or reorder nodes. The states do add to the
+answer's size: one that passes the 100,000-byte output limit because of them is
+shortened like any other, which can drop `unavailableMembers` entries and later
+nodes and sets `truncated`. Omitted members get no state, and nothing is
+counted.
 
 A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |

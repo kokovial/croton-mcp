@@ -599,6 +599,8 @@ func (truncation threadNodeTruncation) any() bool {
 
 // threadNodeResult exposes header-level metadata and the member's own read
 // identity for one thread member; it never carries message body text.
+// ReadState is set only with includeReadState, so an unknown state is still
+// published.
 type threadNodeResult struct {
 	Key         string               `json:"key"`
 	Mailbox     string               `json:"mailbox"`
@@ -610,6 +612,7 @@ type threadNodeResult struct {
 	Subject     string               `json:"subject,omitempty"`
 	From        string               `json:"from,omitempty"`
 	Date        string               `json:"date,omitempty"`
+	ReadState   *bridge.ReadState    `json:"readState,omitempty"`
 	Truncation  threadNodeTruncation `json:"truncation"`
 }
 
@@ -678,10 +681,11 @@ func threadHeaderLocalFailure(err error) bool {
 
 func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		MessageID    string   `json:"messageId"`
-		MaxMessages  *int     `json:"maxMessages"`
-		IncludeSent  bool     `json:"includeSent"`
-		ExtraFolders []string `json:"extraFolders"`
+		MessageID        string   `json:"messageId"`
+		MaxMessages      *int     `json:"maxMessages"`
+		IncludeSent      bool     `json:"includeSent"`
+		ExtraFolders     []string `json:"extraFolders"`
+		IncludeReadState bool     `json:"includeReadState"`
 	}
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) ||
 		input.ExtraFolders != nil && !validFolderNames(arguments, input.ExtraFolders, maxThreadExtraFolders) {
@@ -733,6 +737,10 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 			return nil, errInternal
 		}
 		truncation := members.truncations[node.Key]
+		var readState *bridge.ReadState
+		if input.IncludeReadState {
+			readState = &identity.ReadState
+		}
 
 		result.Nodes = append(result.Nodes, threadNodeResult{
 			Key:         node.Key,
@@ -745,6 +753,7 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 			Subject:     node.Message.Headers.Subject,
 			From:        node.Message.Headers.From,
 			Date:        node.Message.Headers.Date,
+			ReadState:   readState,
 			Truncation:  truncation,
 		})
 		result.Truncated = result.Truncated || truncation.any()

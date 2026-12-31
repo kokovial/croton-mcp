@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -147,11 +149,14 @@ func TestThreadExtraFolders(t *testing.T) {
 	t.Run("Linked", func(t *testing.T) {
 		t.Parallel()
 
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}})
+		mailboxes := threadExtraMailboxes()
+		mailboxes[2].Messages[0].Flags = []string{`\Seen`}
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Mailboxes: mailboxes}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = server.Close() })
+		seeded := server.Snapshot()
 		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, threadReadAccess)
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		call := func(name string, arguments map[string]any, target any) {
@@ -180,12 +185,13 @@ func TestThreadExtraFolders(t *testing.T) {
 		if slices.Contains(examined(server, before), "Stalled") {
 			t.Fatal("a mailbox the call did not name was examined")
 		}
-		for _, mailbox := range server.Snapshot() {
-			for _, message := range mailbox.Messages {
-				if len(message.Flags) != 0 {
-					t.Fatalf("%s UID %d flags = %v, want none", mailbox.Name, message.UID, message.Flags)
-				}
-			}
+		// Archive's copy alone is read; the rest share its UID.
+		wantStates := map[string]string{"INBOX/7": "unread", "Gesendet/7": "unread", "Archive/7": "read", "Folders/Tax/7": "unread"}
+		if states := threadReadStates(t, session, map[string]any{"messageId": anchor, "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax"}}); !maps.Equal(states, wantStates) {
+			t.Fatalf("read states = %v, want %v", states, wantStates)
+		}
+		if after := server.Snapshot(); !reflect.DeepEqual(after, seeded) {
+			t.Fatalf("mailboxes = %+v, want them unchanged from %+v", after, seeded)
 		}
 	})
 
@@ -197,7 +203,9 @@ func TestThreadExtraFolders(t *testing.T) {
 		var armed atomic.Bool
 		var f *threadSentFixture
 		var cancelCall atomic.Pointer[context.CancelFunc]
-		options := &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}
+		mailboxes := threadExtraMailboxes()
+		mailboxes[2].Messages[0].Flags = []string{`\Seen`}
+		options := &testkit.StatefulOptions{Mailboxes: mailboxes}
 		options.BeforeUIDSearch = func() {
 			if armed.Load() && lastExamined(f.server) == "Stalled" {
 				if cancel := cancelCall.Load(); cancel != nil {
@@ -232,6 +240,22 @@ func TestThreadExtraFolders(t *testing.T) {
 		}
 		if searched := linkSearches(f.server, before); fmt.Sprint(searched) != "[INBOX Stalled Archive]" {
 			t.Fatalf("link searches ran in %v", searched)
+		}
+
+		// With includeReadState, the kept nodes carry their states beside the
+		// same partial statuses.
+		var stated struct {
+			Nodes               []wireItem           `json:"nodes"`
+			Truncated           bool                 `json:"truncated"`
+			ExtraFolderStatuses []threadFolderStatus `json:"extraFolderStatuses"`
+		}
+		call("get_thread", map[string]any{"messageId": anchor, "extraFolders": []string{"Missing", "Stalled", "Archive"}, "includeReadState": true}, &stated)
+		states := map[string]string{}
+		for _, node := range stated.Nodes {
+			states[fmt.Sprintf("%s/%d", node.Mailbox, node.UID)] = node.ReadState
+		}
+		if !maps.Equal(states, map[string]string{"INBOX/7": "unread", "Archive/7": "read"}) || !slices.Equal(stated.ExtraFolderStatuses, wantStatuses) || !stated.Truncated {
+			t.Fatalf("thread with includeReadState = %+v, want Archive's copy read and statuses %v", stated, wantStatuses)
 		}
 
 		// A \Noselect root, refused at EXAMINE and listed, is unavailable.

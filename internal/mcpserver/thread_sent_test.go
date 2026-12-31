@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
@@ -161,6 +165,33 @@ func threadParents(t *testing.T, thread getThreadResult) map[string]string {
 	return parents
 }
 
+// threadReadStates repeats a get_thread call with includeReadState and returns
+// each node's readState by "mailbox/uid". Apart from those states the answer
+// must be byte for byte the one without the option.
+func threadReadStates(t *testing.T, session *mcp.ClientSession, arguments map[string]any) map[string]string {
+	t.Helper()
+	plain := resultText(t, callTool(t, session, "get_thread", arguments))
+	arguments = maps.Clone(arguments)
+	arguments["includeReadState"] = true
+	result := callTool(t, session, "get_thread", arguments)
+	if strings.Contains(plain, "readState") {
+		t.Fatalf("thread without includeReadState = %s", plain)
+	}
+	stated := resultText(t, result)
+	if rest := regexp.MustCompile(`,"readState":"[a-z]+","truncation"`).ReplaceAllString(stated, `,"truncation"`); rest != plain {
+		t.Fatalf("thread with includeReadState = %s, want %s with node states alone added", stated, plain)
+	}
+	var thread struct {
+		Nodes []wireItem `json:"nodes"`
+	}
+	decodeResult(t, result, &thread)
+	states := map[string]string{}
+	for _, node := range thread.Nodes {
+		states[fmt.Sprintf("%s/%d", node.Mailbox, node.UID)] = node.ReadState
+	}
+	return states
+}
+
 // linkSearches returns the mailbox each link search since before ran in.
 func linkSearches(server *testkit.Server, before int) []string {
 	selected := map[int]string{}
@@ -207,11 +238,14 @@ func TestThreadSent(t *testing.T) {
 	t.Run("Linked", func(t *testing.T) {
 		t.Parallel()
 
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Mailboxes: threadSentMailboxes([]string{`\Sent`})}})
+		mailboxes := threadSentMailboxes([]string{`\Sent`})
+		mailboxes[0].Messages[1].Flags = []string{`\Seen`}
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Mailboxes: mailboxes}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = server.Close() })
+		seeded := server.Snapshot()
 		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, threadReadAccess)
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 		call := func(name string, arguments map[string]any, target any) {
@@ -253,6 +287,24 @@ func TestThreadSent(t *testing.T) {
 			t.Fatalf("header reads = %d, want the anchor, the kickoff, the reply and two strangers", headerReads)
 		}
 
+		// The read anchor and its unread reply share a UID and UIDVALIDITY;
+		// each node carries its own state, for the same commands. The client
+		// orders FETCH items at random, so each command's words are sorted.
+		before = len(server.Commands())
+		wantStates := map[string]string{"INBOX/6": "unread", "INBOX/7": "read", "Gesendet/7": "unread"}
+		if states := threadReadStates(t, session, map[string]any{"messageId": anchor, "includeSent": true}); !maps.Equal(states, wantStates) {
+			t.Fatalf("read states = %v, want %v", states, wantStates)
+		}
+		var sent []string
+		for _, command := range requireWire(t, server, before, false) {
+			words := strings.Fields(command.Raw)[1:]
+			slices.Sort(words)
+			sent = append(sent, strings.Join(words, " "))
+		}
+		if plain, stated := sent[:len(sent)/2], sent[len(sent)/2:]; len(plain) == 0 || !slices.Equal(stated, plain) {
+			t.Fatalf("includeReadState sent %q, want %q", stated, plain)
+		}
+
 		// The reply's own key resolves to it in Gesendet.
 		var fromReply getThreadResult
 		call("get_thread", map[string]any{"messageId": reply, "includeSent": true, "maxMessages": 1}, &fromReply)
@@ -260,12 +312,8 @@ func TestThreadSent(t *testing.T) {
 			t.Fatalf("thread from the reply = %+v", fromReply)
 		}
 		requireWire(t, server, 0, false)
-		for _, mailbox := range server.Snapshot() {
-			for _, message := range mailbox.Messages {
-				if len(message.Flags) != 0 {
-					t.Fatalf("%s UID %d flags = %v, want none", mailbox.Name, message.UID, message.Flags)
-				}
-			}
+		if after := server.Snapshot(); !reflect.DeepEqual(after, seeded) {
+			t.Fatalf("mailboxes = %+v, want them unchanged from %+v", after, seeded)
 		}
 
 		// \Sent is found by role alone, even under a name only a Bridge
@@ -480,6 +528,19 @@ func TestThreadSent(t *testing.T) {
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		call := func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }
 		ids := threadSentIDs(t, call, "INBOX", "Gesendet")
+
+		// includeReadState false answers as if omitted, and a string is
+		// refused before any IMAP command.
+		omitted := resultText(t, callTool(t, session, "get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeSent": true}))
+		disabled := callTool(t, session, "get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeSent": true, "includeReadState": false})
+		if text := resultText(t, disabled); disabled.IsError || text != omitted || strings.Contains(text, "readState") {
+			t.Fatalf("includeReadState false = %s, omitted = %s", text, omitted)
+		}
+		refused := len(f.server.Commands())
+		requireToolError(t, callTool(t, session, "get_thread", map[string]any{"messageId": ids["INBOX"][7], "includeReadState": "true"}), errInvalidArgument)
+		if commands := f.server.Commands()[refused:]; len(commands) != 0 {
+			t.Fatalf("a string includeReadState sent %d commands", len(commands))
+		}
 
 		// maxMessages=1 reads only the anchor and searches nothing.
 		before := len(f.server.Commands())
