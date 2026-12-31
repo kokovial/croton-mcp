@@ -1178,18 +1178,7 @@ reveals only the message's format. Omission consent, `text_only` or
 `html_only` returns `html_only` again. No tool that sends or previews a
 forward converts HTML.
 
-`html_only` only ever takes the place of `unsupported`, and only when the same
-`BODYSTRUCTURE` checks would pass with `convertHtml: true`. Any other refused
-call keeps the code of its first refusal, whatever `convertHtml: true` would
-return. Without `convertHtml: true`, a message with only an HTML body that
-does not get `html_only` from these checks gets `bounds_exceeded` if the MIME
-part or depth limit is reached before the HTML is refused, and otherwise
-`unsupported`. That `unsupported` can mean missing omission consent, a
-selected part that is not valid, or HTML in any other form, such as a
-`multipart/alternative` with only HTML, a second inline body or HTML beside an
-attached message. When missing consent is all that keeps `unsupported` for an
-HTML message with a PDF, giving it without `convertHtml: true` returns
-`html_only`, not a forward or a draft.
+Every other refusal keeps its existing code.
 
 ### `send_forward` (opt-in, local stdio)
 
@@ -1680,14 +1669,13 @@ are skipped automatically. Selected parts are no longer omitted. Any other
 file or attached message requires `omitUnselected: true`; without it the call
 returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
 message then refused only because its body is HTML returns
-[`html_only`](#html_only) at the same point. A selected part that is not a
-savable attachment of the current structure returns `unsupported` at the same
-point. Also from that `BODYSTRUCTURE`, a part named in
-`partMetadata` must match the message exactly as a named part
+[`html_only`](#html_only) at the same point. A
+selected part that is not a savable attachment of the current structure
+returns `unsupported` at the same point. Also from that `BODYSTRUCTURE`, a
+part named in `partMetadata` must match the message exactly as a named part
 of [`send_mail_with_attachments`](#send_mail_with_attachments) does: projected
 whole, it must list the part under exactly its approved name and type,
-declared whole, or the call returns `invalid_argument`, or `unsupported` for a
-message whose only body is HTML. Croton then reads
+declared whole, or the call returns `invalid_argument`. Croton then reads
 the complete plain section, then the complete MIME header of each named part
 by `BODY.PEEK`, within the header limit and charged to the section read
 budget below, which must declare it once that way, or the call returns
