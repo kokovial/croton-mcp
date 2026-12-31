@@ -96,13 +96,19 @@ func getSelected(t *testing.T, session *mcp.ClientSession, ids ...string) getMes
 	return result
 }
 
-// findSelected calls get_messages with findText and returns rowStatuses and
-// truncated. It requires the requested IDs in order and exactly the JSON keys
-// each status has, so no field carries message contents and only an ok row
-// has a textMatch.
-func findSelected(t *testing.T, session *mcp.ClientSession, term string, ids ...string) (rows string, truncated bool) {
+// findSelected calls get_messages with find, a string as findText or a
+// []string as findTexts, and returns rowStatuses and truncated. It requires
+// the requested IDs in order and exactly the JSON keys each status has, so no
+// field carries message contents and only an ok row has a textMatch, or
+// textMatches with one element per term.
+func findSelected(t *testing.T, session *mcp.ClientSession, find any, ids ...string) (rows string, truncated bool) {
 	t.Helper()
-	called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, "findText": term})
+	field, answer := "findText", "textMatch"
+	terms, many := find.([]string)
+	if many {
+		field, answer = "findTexts", "textMatches"
+	}
+	called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, field: find})
 	var result getMessagesResult
 	decodeResult(t, called, &result)
 	var fields map[string]json.RawMessage
@@ -115,13 +121,16 @@ func findSelected(t *testing.T, session *mcp.ClientSession, term string, ids ...
 		t.Fatalf("get_messages returned %q with %d rows for %d IDs", got, len(rowFields), len(ids))
 	}
 	keys := map[string][]string{
-		selectedMessageOK:      {"id", "status", "textMatch"},
+		selectedMessageOK:      {"id", "status", answer},
 		selectedMessageError:   {"code", "id", "status"},
 		selectedMessageSkipped: {"id", "status"},
 	}
 	for index, row := range result.Results {
 		if got := slices.Sorted(maps.Keys(rowFields[index])); row.ID != ids[index] || !slices.Equal(got, keys[row.Status]) {
 			t.Fatalf("row %d = %q with keys %q, want id %q with keys %q", index, row.ID, got, ids[index], keys[row.Status])
+		}
+		if many && row.Status == selectedMessageOK && len(row.TextMatches) != len(terms) {
+			t.Fatalf("row %d has textMatches %q for %d terms", index, row.TextMatches, len(terms))
 		}
 	}
 	return rowStatuses(result), result.Truncated
@@ -145,11 +154,12 @@ func findFixture(t *testing.T, bounds bridge.BoundsPatch, bodies ...string) (*th
 	return f, session, ids
 }
 
-// rowStatuses renders each row as its status, then its textMatch or code.
+// rowStatuses renders each row as its status, then its textMatch, its
+// textMatches joined by commas, or its code.
 func rowStatuses(result getMessagesResult) string {
 	var statuses []string
 	for _, row := range result.Results {
-		statuses = append(statuses, strings.TrimSuffix(row.Status+":"+row.TextMatch+row.Code, ":"))
+		statuses = append(statuses, strings.TrimSuffix(row.Status+":"+row.TextMatch+strings.Join(row.TextMatches, ",")+row.Code, ":"))
 	}
 	return strings.Join(statuses, " ")
 }
@@ -731,7 +741,8 @@ func TestGetMessages(t *testing.T) {
 	// Words a raw BODY comparison misses, split by a quoted-printable soft
 	// break or hidden by base64, are found in the decoded text, and a phrase
 	// matches across any run of whitespace, in exactly the reads a call
-	// without findText makes: no whole message and no attachment.
+	// without either option makes: no whole message and no attachment.
+	// Several terms are answered in term order, each as it is alone.
 	t.Run("FindText", func(t *testing.T) {
 		t.Parallel()
 
@@ -755,17 +766,22 @@ func TestGetMessages(t *testing.T) {
 		before := len(f.server.Commands())
 		getSelected(t, session, ids...)
 		plain := sent(before)
-		for term, want := range map[string]string{
-			"ScoutMarker":        "ok:found ok:found ok:not_found ok:not_found ok:not_found",
-			"Budget review":      "ok:not_found ok:not_found ok:found ok:found ok:not_found",
-			"budget \t\n REVIEW": "ok:not_found ok:not_found ok:found ok:found ok:not_found",
+		for _, tc := range []struct {
+			find any
+			want string
+		}{
+			{"ScoutMarker", "ok:found ok:found ok:not_found ok:not_found ok:not_found"},
+			{"Budget review", "ok:not_found ok:not_found ok:found ok:found ok:not_found"},
+			{"budget \t\n REVIEW", "ok:not_found ok:not_found ok:found ok:found ok:not_found"},
+			{"absent", "ok:not_found ok:not_found ok:not_found ok:not_found ok:not_found"},
+			{[]string{"ScoutMarker", "Budget review", "absent"}, "ok:found,not_found,not_found ok:found,not_found,not_found ok:not_found,found,not_found ok:not_found,found,not_found ok:not_found,not_found,not_found"},
 		} {
 			before := len(f.server.Commands())
-			if rows, truncated := findSelected(t, session, term, ids...); rows != want || truncated {
-				t.Fatalf("%q: rows = %s, truncated %v, want %s", term, rows, truncated, want)
+			if rows, truncated := findSelected(t, session, tc.find, ids...); rows != tc.want || truncated {
+				t.Fatalf("%q: rows = %s, truncated %v, want %s", tc.find, rows, truncated, tc.want)
 			}
 			if got := sent(before); !slices.Equal(got, plain) {
-				t.Fatalf("%q: findText sent %q, want %q", term, got, plain)
+				t.Fatalf("%q: sent %q, want %q", tc.find, got, plain)
 			}
 		}
 	})
@@ -821,8 +837,9 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// With findText, a stale ID's row keeps its code and a deadline-skipped
-	// row its status, neither with a textMatch.
+	// With findText or findTexts, a stale ID's row after a cut message keeps
+	// its code and a deadline-skipped row its status, neither with an answer.
+	// Each term of the cut text is answered on its own, a repeat included.
 	t.Run("FindPartial", func(t *testing.T) {
 		t.Parallel()
 
@@ -830,7 +847,7 @@ func TestGetMessages(t *testing.T) {
 		var server *testkit.Server
 		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
 		release, _ := holdSlow(options, &server, &armed)
-		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{MaxBodyBytes: bridge.Int(2048)}, 0)
 		server = f.server
 		t.Cleanup(release)
 		// Under the 4s item cap, so only the deadline ends the held read.
@@ -839,11 +856,24 @@ func TestGetMessages(t *testing.T) {
 		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
 			t.Fatal(err)
 		}
+		if err := f.server.SetMessageBody("INBOX", 1, selectedBody("Inbox one", "Synthetic visible "+strings.Repeat("p", 4096)+" hidden")); err != nil {
+			t.Fatal(err)
+		}
+		terms := []string{"visible", "hidden", "visible"}
+		// With no row skipped, the cut alone sets truncated.
+		if rows, truncated := findSelected(t, session, terms, ids["INBOX/1"], ids["Folders/Old/1"]); rows != "ok:found,unknown,found error:stale_id" || !truncated {
+			t.Fatalf("cut alone: rows = %s, truncated %v", rows, truncated)
+		}
 		armed.Store(true)
 
-		rows, truncated := findSelected(t, session, "Inbox one", ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Slow/1"], ids["INBOX/4"])
-		if rows != "ok:found error:stale_id error:timed_out skipped" || !truncated {
-			t.Fatalf("rows = %s, truncated %v", rows, truncated)
+		for _, tc := range []struct {
+			find   any
+			answer string
+		}{{"visible", "found"}, {terms, "found,unknown,found"}} {
+			rows, truncated := findSelected(t, session, tc.find, ids["INBOX/1"], ids["Folders/Old/1"], ids["Folders/Slow/1"], ids["INBOX/4"])
+			if rows != "ok:"+tc.answer+" error:stale_id error:timed_out skipped" || !truncated {
+				t.Fatalf("%q: rows = %s, truncated %v", tc.find, rows, truncated)
+			}
 		}
 	})
 
@@ -867,6 +897,44 @@ func TestGetMessages(t *testing.T) {
 			t.Fatal("a refused term reached Bridge")
 		}
 		if rows, truncated := findSelected(t, session, longest, ids...); rows != "ok:found" || truncated {
+			t.Fatalf("rows = %s, truncated %v", rows, truncated)
+		}
+	})
+
+	// Over HTTP with mail.read alone, every malformed list is refused before
+	// any Bridge command, and five terms, one of exactly 1024 UTF-8 bytes,
+	// are answered.
+	t.Run("ManyBounds", func(t *testing.T) {
+		t.Parallel()
+
+		longest := strings.Repeat("\u00e9", maxSearchTermBytes/2)
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", UIDValidity: 8401, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Longest", longest)}}},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = server.Close() })
+		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, threadReadAccess)
+		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
+		id := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX")["INBOX"][1]
+
+		before := len(server.Commands())
+		for _, field := range []string{
+			`"findTexts":null`, `"findTexts":[]`, `"findTexts":["a","b","c","d","e","f"]`, `"findTexts":"a"`,
+			`"findTexts":["a",""]`, `"findTexts":["a"," \t\r\n\u00a0"]`, `"findTexts":["a",null]`, `"findTexts":["a",1]`, `"findTexts":["a","` + longest + `a"]`,
+			`"FindTexts":["a"]`, `"findText":"a","findTexts":["a"]`, `"findText":"a","findTexts":[]`,
+		} {
+			called := callTool(t, session, getMessagesTool, json.RawMessage(`{"messageIds":["`+id+`"],`+field+`}`))
+			if !called.IsError {
+				t.Fatalf("%.40s was accepted", field)
+			}
+			requireToolError(t, called, errInvalidArgument)
+		}
+		if len(server.Commands()) != before {
+			t.Fatal("a refused list reached Bridge")
+		}
+		if rows, truncated := findSelected(t, session, []string{longest, "a", "b", "c", longest}, id); rows != "ok:found,not_found,not_found,not_found,found" || truncated {
 			t.Fatalf("rows = %s, truncated %v", rows, truncated)
 		}
 	})

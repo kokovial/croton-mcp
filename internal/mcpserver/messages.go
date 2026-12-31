@@ -17,6 +17,7 @@ const (
 	getMessagesTool = "get_messages"
 
 	maxSelectedMessages = 10
+	maxFindTexts        = 5
 )
 
 // defaultMessageReadTimeout caps each message get_messages reads, from its
@@ -35,8 +36,9 @@ const (
 	selectedMessageSkipped = "skipped"
 )
 
-// Closed textMatch values: the message's normalized text holds findText, it
-// does not, or it has no text or was cut, so a miss proves nothing.
+// Closed textMatch and textMatches values: the message's normalized text
+// holds the term, it does not, or it has no text or was cut, so a miss proves
+// nothing.
 const (
 	textMatchFound    = "found"
 	textMatchNotFound = "not_found"
@@ -44,14 +46,15 @@ const (
 )
 
 // selectedMessageResult is one requested ID's row. Only an ok row carries a
-// message, or with findText a textMatch in its place, and only an error row
-// a code.
+// message, or in its place with findText a textMatch and with findTexts a
+// textMatches in term order, and only an error row a code.
 type selectedMessageResult struct {
-	ID        string            `json:"id"`
-	Status    string            `json:"status"`
-	Code      string            `json:"code,omitempty"`
-	Message   *getMessageResult `json:"message,omitempty"`
-	TextMatch string            `json:"textMatch,omitempty"`
+	ID          string            `json:"id"`
+	Status      string            `json:"status"`
+	Code        string            `json:"code,omitempty"`
+	Message     *getMessageResult `json:"message,omitempty"`
+	TextMatch   string            `json:"textMatch,omitempty"`
+	TextMatches []string          `json:"textMatches,omitempty"`
 }
 
 type getMessagesResult struct {
@@ -65,10 +68,11 @@ func getMessagesToolDefinition() toolDefinition {
 	maximum := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        getMessagesTool,
-		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. findTexts checks 1 to 5 such terms in the same single read of each message and cannot be combined with findText: each ok row then carries textMatches, one found, not_found or unknown per term, each decided on its own, in the order given with repeats kept; terms are never echoed. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(map[string]json.RawMessage{
 			"messageIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
 			"findText":   searchTermSchema(maxSearchTermBytes),
+			"findTexts":  searchTermListSchema(1, maxFindTexts, maxSearchTermBytes),
 		}, []string{"messageIds"}),
 		run: runGetMessages,
 	}
@@ -85,15 +89,25 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	var input struct {
 		MessageIDs []string `json:"messageIds"`
 		FindText   *string  `json:"findText"`
+		FindTexts  []string `json:"findTexts"`
 	}
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "findText") || !validMessageSelection(input.MessageIDs) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "findText", "findTexts") || !validMessageSelection(input.MessageIDs) {
 		return nil, errInvalidArgument
 	}
-	term, ok := searchTerm(input.FindText, maxSearchTermBytes)
-	if !ok || input.FindText != nil && strings.TrimSpace(term) == "" {
+	// findTexts replaces findText rather than adding to it, even an empty one.
+	if input.FindTexts != nil && (input.FindText != nil || len(input.FindTexts) == 0 || len(input.FindTexts) > maxFindTexts) {
 		return nil, errInvalidArgument
 	}
-	term = foldText(term)
+	terms := input.FindTexts
+	if input.FindText != nil {
+		terms = []string{*input.FindText}
+	}
+	for index, term := range terms {
+		if _, ok := searchTerm(&term, maxSearchTermBytes); !ok || strings.TrimSpace(term) == "" {
+			return nil, errInvalidArgument
+		}
+		terms[index] = foldText(term)
+	}
 
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -121,9 +135,12 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 			return nil, errUnavailable
 		case err == nil:
 			row.Status = selectedMessageOK
-			if input.FindText != nil {
-				row.TextMatch = matchText(message, term)
-			} else {
+			switch {
+			case input.FindText != nil:
+				row.TextMatch = matchTexts(message, terms)[0]
+			case input.FindTexts != nil:
+				row.TextMatches = matchTexts(message, terms)
+			default:
 				row.Message = message
 			}
 			result.Truncated = result.Truncated || message.Truncated
@@ -142,17 +159,22 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	return result, ""
 }
 
-// matchText reports whether message's text holds term, already folded. A hit
-// wins over any cut.
-func matchText(message *getMessageResult, term string) string {
-	switch {
-	case strings.Contains(foldText(message.Text), term):
-		return textMatchFound
-	case message.TextSource == string(bridge.TextSourceNone) || message.Truncation.Text || message.Truncation.MIMEParts || message.Truncation.MIMEDepth:
-		return textMatchUnknown
-	default:
-		return textMatchNotFound
+// matchTexts reports, for each of terms in order, already folded, whether
+// message's text holds it. A hit wins over any cut.
+func matchTexts(message *getMessageResult, terms []string) []string {
+	miss := textMatchNotFound
+	if message.TextSource == string(bridge.TextSourceNone) || message.Truncation.Text || message.Truncation.MIMEParts || message.Truncation.MIMEDepth {
+		miss = textMatchUnknown
 	}
+	text := foldText(message.Text)
+	matches := make([]string, len(terms))
+	for index, term := range terms {
+		matches[index] = miss
+		if strings.Contains(text, term) {
+			matches[index] = textMatchFound
+		}
+	}
+	return matches
 }
 
 // foldText lowercases value and turns each run of whitespace into one space,
