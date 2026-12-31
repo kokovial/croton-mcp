@@ -400,6 +400,107 @@ func TestSearchFolders(t *testing.T) {
 		}
 	})
 
+	// A recipient in To, Cc or both is found once in each folder. A cursor
+	// resumes under another limit without a gap, and is bound to the term on
+	// both tools, in a later folder too.
+	t.Run("RecipientCursor", func(t *testing.T) {
+		t.Parallel()
+
+		mailbox := func(name string, uidValidity uint32) testkit.MailboxSeed {
+			seed := testkit.MailboxSeed{Name: name, UIDValidity: uidValidity}
+			for index, recipients := range []string{"To: dana@croton.test\r\nCc: bob@croton.test", "To: bob@croton.test\r\nCc: dana@croton.test", "To: dana@croton.test\r\nCc: dana@croton.test"} {
+				seed.Messages = append(seed.Messages, testkit.MessageSeed{UID: uint32(index + 1), Body: "From: alice@croton.test\r\n" + recipients + "\r\nSubject: Synthetic\r\n\r\nSynthetic body.\r\n"})
+			}
+			return seed
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("INBOX", 8906), mailbox("Archive", 8907)}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		mailboxes := []string{"INBOX", "Archive"}
+
+		// Each cursor list holds INBOX's cursor, then Archive's; plain ones were
+		// issued without the term.
+		var cursors, plain []map[string]string
+		for _, mailbox := range mailboxes {
+			first := searchPage(t, session, map[string]any{"mailbox": mailbox, "toOrCc": "dana", "limit": 1})
+			rest := searchPage(t, session, map[string]any{"mailbox": mailbox, "toOrCc": "dana", "limit": 2, "cursor": first.NextCursor})
+			if got := fmt.Sprint(resultUIDs(first), resultUIDs(rest)); got != "[3] [2 1]" || rest.NextCursor != "" {
+				t.Fatalf("search_mail %s pages = %s, cursor %q", mailbox, got, rest.NextCursor)
+			}
+			plain = append(plain, folderCursor(mailbox, searchPage(t, session, map[string]any{"mailbox": mailbox, "limit": 1}).NextCursor))
+		}
+		started := searchFolders(t, session, map[string]any{"mailboxes": mailboxes, "toOrCc": "dana", "limitPerFolder": 1})
+		for _, row := range started.Folders {
+			cursors = append(cursors, folderCursor(row.Mailbox, row.NextCursor))
+		}
+		resumed := searchFolders(t, session, map[string]any{"mailboxes": mailboxes, "toOrCc": "dana", "limitPerFolder": 2, "cursors": cursors})
+		for index, row := range resumed.Folders {
+			if got := fmt.Sprint(folderUIDs(started.Folders[index]), folderUIDs(row)); got != "[3] [2 1]" || row.NextCursor != "" {
+				t.Fatalf("search_folders %s pages = %s, cursor %q", row.Mailbox, got, row.NextCursor)
+			}
+		}
+
+		before := len(f.server.Commands())
+		for _, test := range []struct {
+			filters map[string]any
+			cursors []map[string]string
+		}{
+			{map[string]any{"toOrCc": "dana@"}, cursors},
+			{map[string]any{}, cursors},
+			{map[string]any{"to": "dana"}, cursors},
+			{map[string]any{"toOrCc": "dana"}, plain},
+		} {
+			mail := maps.Clone(test.filters)
+			mail["mailbox"], mail["cursor"] = "INBOX", test.cursors[0]["cursor"]
+			requireToolError(t, callTool(t, session, "search_mail", mail), errInvalidArgument)
+			// The second list has a cursor for only the later folder.
+			for _, entries := range [][]map[string]string{test.cursors, test.cursors[1:]} {
+				folders := maps.Clone(test.filters)
+				folders["mailboxes"], folders["cursors"] = mailboxes, entries
+				requireToolError(t, callTool(t, session, searchFoldersTool, folders), errInvalidArgument)
+			}
+		}
+		if commands := f.server.Commands()[before:]; len(commands) != 0 {
+			t.Fatalf("a mismatched cursor reached the wire: %+v", commands)
+		}
+	})
+
+	// Both tools publish one toOrCc schema, take a 1024-byte term and refuse
+	// any other shape, or to or cc beside it, before Bridge.
+	t.Run("RecipientInput", func(t *testing.T) {
+		t.Parallel()
+
+		longest := strings.Repeat("d", 1024-len("@croton.test")) + "@croton.test"
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 8908, Messages: []testkit.MessageSeed{
+			{UID: 1, Body: "From: alice@croton.test\r\nTo: " + longest + "\r\nSubject: Synthetic\r\n\r\nSynthetic body.\r\n"}, {UID: 2, Body: selectedBody("Notice", "Synthetic")},
+		}}}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		for tool, selection := range map[string]string{"search_mail": `"mailbox":"INBOX"`, searchFoldersTool: `"mailboxes":["INBOX"]`} {
+			properties := listedTool(t, session, tool).InputSchema.(map[string]any)["properties"].(map[string]any)
+			schema, err := json.Marshal(properties["toOrCc"])
+			if want := `{"maxLength":1024,"minLength":1,"type":"string","x-maxBytes":1024}`; err != nil || string(schema) != want {
+				t.Fatalf("%s toOrCc schema = %s (%v), want %s", tool, schema, err, want)
+			}
+
+			accepted := callTool(t, session, tool, json.RawMessage(`{`+selection+`,"toOrCc":"`+longest+`"}`))
+			if text := resultText(t, accepted); accepted.IsError || !strings.Contains(text, `"uid":1,`) || strings.Contains(text, `"uid":2,`) {
+				t.Fatalf("%s with a 1024-byte term = %s", tool, text)
+			}
+
+			before := len(f.server.Commands())
+			for _, filters := range []string{
+				`"toOrCc":null`, `"toOrCc":""`, `"toOrCc":" \t"`, `"toOrCc":7`, `"toOrCc":["dana"]`,
+				`"toOrCc":"d` + longest + `"`, `"toOrCc":"` + strings.Repeat("é", 513) + `"`,
+				`"ToOrCc":"dana"`, `"toorcc":"dana"`,
+				`"toOrCc":"dana","to":"dana"`, `"toOrCc":"dana","cc":"dana"`, `"toOrCc":"dana","to":"dana","cc":"dana"`,
+			} {
+				requireToolError(t, callTool(t, session, tool, json.RawMessage(`{`+selection+`,`+filters+`}`)), errInvalidArgument)
+			}
+			if commands := f.server.Commands()[before:]; len(commands) != 0 {
+				t.Fatalf("%s sent %+v for a refused term", tool, commands)
+			}
+		}
+	})
+
 	// text, even beside a subject, and a filter that names no sender or subject
 	// keep a first page to eight narrow windows, which stop short of UID 1.
 	t.Run("Narrow", func(t *testing.T) {
@@ -409,7 +510,7 @@ func TestSearchFolders(t *testing.T) {
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 8901, Messages: messages}}}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 
-		for _, arguments := range []map[string]any{{}, {"to": "owner"}, {"text": "synthetic"}, {"text": "synthetic", "subject": "receipt"}} {
+		for _, arguments := range []map[string]any{{}, {"to": "owner"}, {"toOrCc": "owner"}, {"text": "synthetic"}, {"text": "synthetic", "subject": "receipt"}} {
 			arguments["mailboxes"] = []string{"INBOX"}
 			before := len(f.server.Commands())
 			row := searchFolders(t, session, arguments).Folders[0]

@@ -164,7 +164,7 @@ func TestOrganizeScopes(t *testing.T) {
 						}
 						requireToolError(t, callTool(t, session, name, map[string]any{"unknown": true}), code)
 					}
-					requireStatus(t, session, false, false, "")
+					requireStatus(t, session, false, slices.Contains(want, editDraftTool), false, "")
 				}
 
 				// Alone, the scope brings no reads, nor the cleanup that needs them.
@@ -207,13 +207,15 @@ func TestOrganizeScopes(t *testing.T) {
 	})
 
 	t.Run("Limits", func(t *testing.T) {
-		// Every other writer is refused and audited before Bridge or SMTP.
+		// Every other writer is refused and audited before Bridge or SMTP. No
+		// scope is told of the listener's upload routes, not even with edit_draft.
 		t.Run("Writers", func(t *testing.T) {
 			f := draftFixture(t)
 			var audit auditLog
 			server, p := fullDraftEndpoint(t, f, audit.Auditor(), full)
 			for scope, tools := range narrowTools {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
+				requireStatus(t, session, false, slices.Contains(tools, editDraftTool), false, "")
 				withheld := slices.DeleteFunc(slices.Clone(scopedWriters), func(name string) bool { return slices.Contains(tools, name) })
 				requireWithheld(t, f, p, &audit, session, withheld, nil)
 			}

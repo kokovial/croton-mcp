@@ -86,9 +86,9 @@ type messageIDPayload struct {
 
 // SearchQuery accepts structured, bounded search criteria. It deliberately
 // does not expose raw IMAP query syntax. Text matches the message body; To and
-// Cc match those headers. SenderAny keeps messages whose From header contains
-// any of its terms, SubjectAny those whose Subject header does, and
-// ExcludeSubject drops those whose Subject contains it.
+// Cc match those headers, and ToOrCc either of them. SenderAny keeps messages
+// whose From header contains any of its terms, SubjectAny those whose Subject
+// header does, and ExcludeSubject drops those whose Subject contains it.
 // A non-nil Starred keeps only messages with \Flagged set when true and only
 // those without it when false. LargerThan and
 // SmallerThan, when positive, keep only messages whose RFC822.SIZE is
@@ -120,6 +120,7 @@ type SearchQuery struct {
 	Text           string
 	To             string
 	Cc             string
+	ToOrCc         string
 	Unread         bool
 	Starred        *bool
 	LargerThan     int64
@@ -572,7 +573,7 @@ func (adapter *Adapter) checkSearch(query SearchQuery) ([]byte, messageIDPayload
 	if query.Mailbox == "" {
 		return nil, messageIDPayload{}, errorCode(CodeMailboxNotFound)
 	}
-	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc)) > maxSearchTermBytes || len(query.AttachmentName) > maxAttachmentNameBytes ||
+	if len(query.Mailbox) > maxMailboxNameBytes || max(len(query.Sender), len(query.Subject), len(query.Text), len(query.To), len(query.Cc), len(query.ToOrCc)) > maxSearchTermBytes || len(query.AttachmentName) > maxAttachmentNameBytes ||
 		max(len(query.SenderAny), len(query.SubjectAny)) > maxSenderAlternatives || len(query.ExcludeSubject) > maxAlternativeTermBytes ||
 		slices.ContainsFunc(slices.Concat(query.SenderAny, query.SubjectAny), func(term string) bool { return len(term) > maxAlternativeTermBytes }) ||
 		adapter.config.Bounds.MaxOutputBytes < 2 {
@@ -632,12 +633,16 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 }
 
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
-// sealed payload carries. SubjectAny is added only when present, so cursors
-// issued without it keep their encoding.
+// sealed payload carries. SubjectAny, a list, and ToOrCc, a string, are each
+// added only when present, so cursors issued without them keep their encoding
+// and neither passes for the other.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
 	fields := []any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.Starred, query.LargerThan, query.SmallerThan, query.HasAttachments, query.AttachmentName, query.SenderAny, query.ExcludeSubject}
 	if len(query.SubjectAny) > 0 {
 		fields = append(fields, query.SubjectAny)
+	}
+	if query.ToOrCc != "" {
+		fields = append(fields, query.ToOrCc)
 	}
 	encoded, err := json.Marshal(fields)
 	if err != nil {

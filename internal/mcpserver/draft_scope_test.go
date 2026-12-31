@@ -24,10 +24,11 @@ func fullDraftEndpoint(t *testing.T, f *forwardFixture, audit *Auditor, access f
 }
 
 // mail.draft lists create_draft and list_sender_addresses and nothing else,
-// and server_status tells its client what it tells an organize client.
+// and server_status tells its client what it tells an organize client, except
+// that only the latter can edit a draft.
 func TestDraftCatalog(t *testing.T) {
 	f := draftFixture(t)
-	server, _ := fullDraftEndpoint(t, f, nil, authorizeGroupToken)
+	server, p := fullDraftEndpoint(t, f, nil, authorizeGroupToken)
 	draft := []string{createDraftTool, listSenderAddressesTool}
 	organize := slices.Concat(organizeTools, []string{saveAttachmentTool, listSenderAddressesTool})
 	for token, want := range map[string][]string{
@@ -39,9 +40,16 @@ func TestDraftCatalog(t *testing.T) {
 	} {
 		requireCatalog(t, seenClient(t, server, token, "2026-07-28"), want...)
 	}
-	for _, token := range []string{"draft.test", "both.test"} {
+	for token, editDraft := range map[string]bool{"draft.test": false, "both.test": true} {
 		session := seenClient(t, server, token, "2026-07-28")
-		requireStatus(t, session, true, false, "", "localHost", "pairedMac", "privatePicker")
+		// The last caller's sender listing leaves its Bridge connection open.
+		f.takeLog()
+		connections := bridgeConnections(f)
+		requireStatus(t, session, true, editDraft, false, "", "localHost", "pairedMac", "privatePicker")
+		requireNoBridgeTraffic(t, f, connections, "a status check")
+		if p.connections.Load() != 0 {
+			t.Fatal("a status check reached SMTP")
+		}
 		requireSenders(t, f, session, forwardLogin, draftAlias)
 	}
 	requireToolError(t, callTool(t, seenClient(t, server, "drafter.test", "2026-07-28"), "list_folders", map[string]any{}), errAccessDenied)

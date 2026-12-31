@@ -25,39 +25,40 @@ import (
 
 // statusText is the documented server_status result, with draftUploadLimits
 // only when there are routes and sendQuota only when quota is not empty.
-func statusText(createDraft, sendDraft bool, quota string, routes ...string) string {
+func statusText(createDraft, editDraft, sendDraft bool, quota string, routes ...string) string {
 	list, limits := "", ""
 	if len(routes) > 0 {
 		list = `"` + strings.Join(routes, `","`) + `"`
 		limits = `,"draftUploadLimits":{"maxFiles":10,"maxTotalBytes":18000000}`
 	}
-	text := fmt.Sprintf(`{"version":%q,"createDraft":%t,"draftUploadRoutes":[%s]%s,"sendDraft":%t`, version, createDraft, list, limits, sendDraft)
+	text := fmt.Sprintf(`{"version":%q,"createDraft":%t,"draftUploadRoutes":[%s]%s,"editDraft":%t,"sendDraft":%t`, version, createDraft, list, limits, editDraft, sendDraft)
 	if quota != "" {
 		text += `,"sendQuota":"` + quota + `"`
 	}
 	return text + "}"
 }
 
-// requireStatus requires session's tools/list to offer create_draft and
-// send_draft exactly as wanted, server_status to report the same, sendQuota
-// to be quota and draftUploadRoutes to be routes, with the batch limits beside
-// any.
-func requireStatus(t *testing.T, session *mcp.ClientSession, createDraft, sendDraft bool, quota string, routes ...string) {
+// requireStatus requires session's tools/list to offer create_draft,
+// edit_draft and send_draft exactly as wanted, server_status to report the
+// same, sendQuota to be quota and draftUploadRoutes to be routes, with the
+// batch limits beside any.
+func requireStatus(t *testing.T, session *mcp.ClientSession, createDraft, editDraft, sendDraft bool, quota string, routes ...string) {
 	t.Helper()
 	list, err := session.ListTools(t.Context(), nil)
 	requireForwardSetup(t, err)
 	listed := func(name string) bool {
 		return slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == name })
 	}
-	if listed(createDraftTool) != createDraft || listed(sendDraftTool) != sendDraft {
-		t.Fatalf("tools/list offers create_draft %t and send_draft %t, want %t and %t", listed(createDraftTool), listed(sendDraftTool), createDraft, sendDraft)
+	if listed(createDraftTool) != createDraft || listed(editDraftTool) != editDraft || listed(sendDraftTool) != sendDraft {
+		t.Fatalf("tools/list offers create_draft %t, edit_draft %t and send_draft %t, want %t, %t and %t",
+			listed(createDraftTool), listed(editDraftTool), listed(sendDraftTool), createDraft, editDraft, sendDraft)
 	}
 	hints := listedTool(t, session, serverStatusTool).Annotations
 	if !hints.ReadOnlyHint || hints.OpenWorldHint == nil || *hints.OpenWorldHint {
 		t.Fatalf("server_status hints = %+v, want read-only", hints)
 	}
 	result := callTool(t, session, serverStatusTool, map[string]any{})
-	if want := statusText(createDraft, sendDraft, quota, routes...); result.IsError || resultText(t, result) != want {
+	if want := statusText(createDraft, editDraft, sendDraft, quota, routes...); result.IsError || resultText(t, result) != want {
 		t.Fatalf("server_status = %s, want %s", resultText(t, result), want)
 	}
 }
@@ -171,17 +172,17 @@ func TestServerStatus(t *testing.T) {
 		organize := bridge.WriteGroups{bridge.WriteGroupOrganize}
 		send := bridge.WriteGroups{bridge.WriteGroupSend}
 		for _, tc := range []struct {
-			name                   string
-			writes                 bool
-			groups                 *bridge.WriteGroups
-			submission             bridge.ForwardConfig
-			createDraft, sendDraft bool
+			name                              string
+			writes                            bool
+			groups                            *bridge.WriteGroups
+			submission                        bridge.ForwardConfig
+			createDraft, editDraft, sendDraft bool
 		}{
-			{"read-only", false, nil, p.config, false, false},
-			{"organize-only", true, &organize, p.config, true, false},
-			{"send-only", true, &send, p.config, false, true},
-			{"writers without SMTP", true, nil, bridge.ForwardConfig{}, true, false},
-			{"every writer", true, nil, p.config, true, true},
+			{"read-only", false, nil, p.config, false, false, false},
+			{"organize-only", true, &organize, p.config, true, true, false},
+			{"send-only", true, &send, p.config, false, false, true},
+			{"writers without SMTP", true, nil, bridge.ForwardConfig{}, true, true, false},
+			{"every writer", true, nil, p.config, true, true, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				store := NewForwardPreviews(adapter)
@@ -191,12 +192,12 @@ func TestServerStatus(t *testing.T) {
 				if tc.sendDraft {
 					quota = "checked"
 				}
-				requireStatus(t, session, tc.createDraft, tc.sendDraft, quota)
+				requireStatus(t, session, tc.createDraft, tc.editDraft, tc.sendDraft, quota)
 			})
 		}
 
 		// A server with no draft tools at all still reports.
-		requireStatus(t, connectTestClient(t, Options{Mail: &fakeMail{}}), false, false, "")
+		requireStatus(t, connectTestClient(t, Options{Mail: &fakeMail{}}), false, false, false, "")
 	})
 
 	// Initialized, missing and malformed quota state read as checked, missing
@@ -224,7 +225,7 @@ func TestServerStatus(t *testing.T) {
 			store.Submission.StateDir = tc.dir
 			var audit auditLog
 			session := connectTestClient(t, Options{Mail: adapter, Forward: store, Writes: true, Audit: audit.Auditor()})
-			requireStatus(t, session, true, true, tc.quota)
+			requireStatus(t, session, true, true, true, tc.quota)
 			if after := stateTree(t, parent); !maps.Equal(before, after) {
 				t.Fatalf("%s state changed: %v, then %v", tc.quota, before, after)
 			}
@@ -247,6 +248,7 @@ func TestServerStatus(t *testing.T) {
 			"stop and explain the overage; never split the selection or omit a file",
 			"create_draft's encoded message limit still applies",
 			"edit_draft, where also offered, can instead add the same staged files, by uploadId",
+			"editDraft alone does not authorize staging",
 		} {
 			if !strings.Contains(description, want) {
 				t.Errorf("server_status does not say %q", want)
@@ -279,10 +281,11 @@ func TestServerStatus(t *testing.T) {
 }
 
 func TestRemoteServerStatus(t *testing.T) {
-	const reader, sender = "reader.test", "sender.test"
+	const reader, sender, editor = "reader.test", "sender.test", "editor.test"
 	grants := map[string]owneroauth.BearerAccess{
 		reader: {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
 		sender: {Client: "s", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSend}},
+		editor: {Client: "e", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}},
 	}
 	access := func(token string) (owneroauth.BearerAccess, bool) {
 		grant, ok := grants[token]
@@ -290,7 +293,8 @@ func TestRemoteServerStatus(t *testing.T) {
 	}
 
 	// A reader and a reader that may send query one service; only the
-	// sender sees quota status, and a revoked grant sees none.
+	// sender sees quota status, and a revoked grant sees none. A grant that
+	// narrows during the quota check loses edit_draft, or with its read all.
 	t.Run("Grants", func(t *testing.T) {
 		f := draftFixture(t)
 		marker := filepath.Join(t.TempDir(), "helper")
@@ -298,18 +302,22 @@ func TestRemoteServerStatus(t *testing.T) {
 		p := newSMTPPeer(t, "", "")
 		connections := bridgeConnections(f)
 		var revoked atomic.Bool
+		var narrowed atomic.Pointer[[]string]
 		var checks atomic.Int32
 		access := func(token string) (owneroauth.BearerAccess, bool) {
 			checks.Add(1)
 			grant, ok := grants[token]
+			if scopes := narrowed.Load(); token == editor && scopes != nil {
+				grant.Scopes = *scopes
+			}
 			return grant, ok && !(token == sender && revoked.Load())
 		}
 		var audit auditLog
 		server := timedEndpoint(t, adapter, true, &p.config, audit.Auditor(), access, 10*time.Second)
 		readSession := seenClient(t, server, reader, "2026-07-28")
 		sendSession := seenClient(t, server, sender, "2026-07-28")
-		requireStatus(t, readSession, false, false, "")
-		requireStatus(t, sendSession, false, true, "checked")
+		requireStatus(t, readSession, false, false, false, "")
+		requireStatus(t, sendSession, false, false, true, "checked")
 
 		// A grant revoked while the quota check waits for its lock, after
 		// dispatch passed, discloses nothing.
@@ -318,9 +326,30 @@ func TestRemoteServerStatus(t *testing.T) {
 		if result, err := sendSession.CallTool(t.Context(), &mcp.CallToolParams{Name: serverStatusTool, Arguments: map[string]any{}}); err == nil && !result.IsError {
 			t.Fatalf("a revoked grant saw status: %s", resultText(t, result))
 		}
-		requireStatus(t, readSession, false, false, "")
 
-		for _, private := range []string{reader, sender, filepath.Dir(p.config.StateDir), "@"} {
+		// The editor keeps create_draft and send_draft, so only editDraft
+		// can show the lost permission. Without mail.read it learns nothing,
+		// though it may still edit.
+		editSession := seenClient(t, server, editor, "2026-07-28")
+		requireStatus(t, editSession, true, true, true, "checked")
+		result = statusDuringQuota(t, editSession, p.config.StateDir, &checks, func() {
+			narrowed.Store(&[]string{owneroauth.ScopeRead, owneroauth.ScopeDraft, owneroauth.ScopeSend})
+		})
+		if want := statusText(true, false, true, "checked"); result.IsError || resultText(t, result) != want {
+			t.Fatalf("server_status = %s, want %s", resultText(t, result), want)
+		}
+		narrowed.Store(nil)
+		result = statusDuringQuota(t, editSession, p.config.StateDir, &checks, func() {
+			narrowed.Store(&[]string{owneroauth.ScopeOrganize, owneroauth.ScopeSend})
+		})
+		requireToolError(t, result, errAccessDenied)
+		// The SDK's server info is the only metadata.
+		if result.StructuredContent != nil || len(result.Meta) != 1 {
+			t.Fatalf("access_denied carried structured content %v and metadata %v", result.StructuredContent, result.Meta)
+		}
+		requireStatus(t, readSession, false, false, false, "")
+
+		for _, private := range []string{reader, sender, editor, filepath.Dir(p.config.StateDir), "@"} {
 			if strings.Contains(audit.String(), private) {
 				t.Fatalf("audit names %q: %s", private, audit.String())
 			}
@@ -343,8 +372,8 @@ func TestRemoteServerStatus(t *testing.T) {
 			timedEndpoint(t, adapter, false, &p.config, nil, access, 10*time.Second),
 			timedEndpoint(t, adapter, true, nil, nil, access, 10*time.Second),
 		} {
-			requireStatus(t, seenClient(t, server, reader, "2026-07-28"), false, false, "")
-			requireStatus(t, seenClient(t, server, sender, "2026-07-28"), false, false, "")
+			requireStatus(t, seenClient(t, server, reader, "2026-07-28"), false, false, false, "")
+			requireStatus(t, seenClient(t, server, sender, "2026-07-28"), false, false, false, "")
 		}
 	})
 
@@ -358,7 +387,7 @@ func TestRemoteServerStatus(t *testing.T) {
 		session := seenClient(t, server, sender, "2026-07-28")
 		defer holdQuota(t, p.config.StateDir)()
 		started := time.Now()
-		requireStatus(t, session, false, true, "unavailable")
+		requireStatus(t, session, false, false, true, "unavailable")
 		if elapsed := time.Since(started); elapsed > 4*time.Second {
 			t.Fatalf("server_status waited %v past a one-second deadline", elapsed)
 		}

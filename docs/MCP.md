@@ -539,7 +539,7 @@ client that may also send forwards has one more read,
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
@@ -707,6 +707,16 @@ and `text` matches the message body, each through the IMAP `SEARCH` key of
 the same meaning (`FROM`, `SUBJECT`, `TO`, `CC`, `BODY`). Bridge decides how a
 term matches. An empty `text`, `to` or `cc` fails with `invalid_argument`.
 
+`toOrCc` keeps messages whose visible `To` or `Cc` header, or both, contains
+its one term, matched like `to` and `cc`, as one `OR` of a `TO` and a `CC` key
+in each window's `UID SEARCH`; `to` with `cc` instead needs both headers to
+match. The term is a substring, not an exact address. Senders supply both
+headers, so a match proves neither identity nor delivery, and Bcc is not
+searched. `toOrCc` with `to` or `cc`, an empty, blank or longer term, `null`,
+or a value that is not a string fails with `invalid_argument` before any
+Bridge command. So does `toOrCc` spelled in another case, or beside any
+argument that is.
+
 `text` compares the encoded message, not the text a reader sees. A
 quoted-printable soft line break can split a word and base64 hides every
 word, so an empty result does not prove a word is absent. To check, search by
@@ -769,7 +779,7 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
-same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
 page; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
@@ -3506,15 +3516,17 @@ and over HTTP to a grant with `mail.read`. It takes no arguments; any
 argument returns `invalid_argument`. The result is:
 
 ```json
-{"version": "v1.2.3", "createDraft": true, "draftUploadRoutes": ["localHost"], "draftUploadLimits": {"maxFiles": 10, "maxTotalBytes": 18000000}, "sendDraft": true, "sendQuota": "checked"}
+{"version": "v1.2.3", "createDraft": true, "draftUploadRoutes": ["localHost"], "draftUploadLimits": {"maxFiles": 10, "maxTotalBytes": 18000000}, "editDraft": true, "sendDraft": true, "sendQuota": "checked"}
 ```
 
-`version` is the Croton build. `createDraft` and `sendDraft` say whether this
-caller's `tools/list` offers [`create_draft`](#create_draft) and
-[`send_draft`](#send_draft): on stdio, as the owner's `writes.enabled`,
-`writes.groups` and SMTP settings register them; over HTTP, as the bearer's
-grant and the listener's configuration allow them. A tool the owner did not
-configure and one the caller was not granted both read as `false`.
+`version` is the Croton build. `createDraft`, `editDraft` and `sendDraft` say
+whether this caller's `tools/list` offers [`create_draft`](#create_draft),
+[`edit_draft`](#edit_draft) and [`send_draft`](#send_draft): on stdio, as the
+owner's `writes.enabled`, `writes.groups` and SMTP settings register them;
+over HTTP, as the bearer's grant and the listener's configuration allow them.
+A tool the owner did not configure and one the caller was not granted both
+read as `false`. A result without `editDraft` comes from an older build and
+means unknown, not `false`.
 
 `draftUploadRoutes` lists the configured ways to stage new files, such as
 files from the chat, for this caller's `create_draft`, always in this order:
@@ -3527,7 +3539,9 @@ files from the chat, for this caller's `create_draft`, always in this order:
 
 It is `[]` whenever `createDraft` is false, on stdio, and over HTTP with
 none of these configured; `create_draft` then takes no `uploadId`. A client
-also offered [`edit_draft`](#edit_draft) can give it a staged batch instead. The list
+whose `editDraft` is also true can give `edit_draft` a staged batch instead.
+`editDraft` alone does not authorize staging: adding new files to an existing
+draft needs `createDraft`, `editDraft` and a listed route. The list
 reports configuration only. It does not say that this client can use a
 route, that a Mac is paired, that a file is available or that the one upload
 slot is free, and it names no host, path, upload ID or file. A result
@@ -3559,11 +3573,13 @@ be delivered. Neither the result, an error nor the audit line names a path,
 address or token.
 
 Over HTTP the bearer is checked at dispatch and again once the quota check
-ends, before the result is released: a grant revoked meanwhile returns
-`access_denied`, one that lost `mail.send` or `mail.send.messages` gets `sendDraft: false` and no
-`sendQuota`, and one left with neither `mail.organize` nor `mail.draft` gets
-`createDraft: false`, no routes and no `draftUploadLimits`. Either scope
-reports the same routes and limits.
+ends, before the result is released: a grant revoked meanwhile, or one that
+lost `mail.read`, returns `access_denied`, one that lost `mail.send` or
+`mail.send.messages` gets `sendDraft: false` and no `sendQuota`, one left with
+neither `mail.organize` nor `mail.organize.replace_drafts` gets
+`editDraft: false`, and one left with neither `mail.organize` nor `mail.draft`
+gets `createDraft: false`, no routes and no `draftUploadLimits`. Either of the last
+two scopes reports the same routes and limits.
 
 ### `preview_cleanup`
 
