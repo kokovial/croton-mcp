@@ -1,0 +1,417 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/wevial/croton-mcp/internal/testkit"
+)
+
+// inventoryFile is a message with a text part, then one base64 part of
+// contentType with the disposition and file name, holding content.
+func inventoryFile(subject, contentType, disposition, file, content string) string {
+	return "From: Sender <sender@example.test>\r\nTo: Owner <owner@croton.test>\r\nSubject: " + subject + "\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n" +
+		"Content-Type: multipart/mixed; boundary=inventory\r\n\r\n--inventory\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic body\r\n" +
+		"--inventory\r\nContent-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + disposition + "; filename=\"" + file + "\"\r\n\r\n" +
+		base64.StdEncoding.EncodeToString([]byte(content)) + "\r\n--inventory--\r\n"
+}
+
+// listInventory calls list_attachments with ids and requires a bounded result
+// that always carries truncated, whose rows keep the requested IDs in order
+// and hold exactly the keys of their status.
+func listInventory(t *testing.T, session *mcp.ClientSession, ids ...string) attachmentInventoryResult {
+	t.Helper()
+	called := callTool(t, session, "list_attachments", map[string]any{"messageIds": ids})
+	return requireInventory(t, resultText(t, called), ids...)
+}
+
+func requireInventory(t *testing.T, text string, ids ...string) attachmentInventoryResult {
+	t.Helper()
+	var result attachmentInventoryResult
+	var fields struct {
+		Results   []map[string]json.RawMessage `json:"results"`
+		Truncated *bool                        `json:"truncated"`
+	}
+	if json.Unmarshal([]byte(text), &result) != nil || json.Unmarshal([]byte(text), &fields) != nil || len(text) > maxToolResultBytes || fields.Truncated == nil || len(result.Results) != len(ids) {
+		t.Fatalf("inventory of %d IDs = %d bytes: %.300s", len(ids), len(text), text)
+	}
+	keys := map[string]string{selectedMessageOK: "listing", selectedMessageError: "code"}
+	for index, row := range result.Results {
+		want := 2
+		if key := keys[row.Status]; key != "" {
+			want = 3
+			if fields.Results[index][key] == nil {
+				t.Fatalf("row %d has no %s: %+v", index, key, row)
+			}
+		}
+		if row.MessageID != ids[index] || len(fields.Results[index]) != want || row.Listing != nil && row.Listing.ID != row.MessageID {
+			t.Fatalf("row %d = %+v, want messageId %q and %d keys", index, row, ids[index], want)
+		}
+	}
+	return result
+}
+
+func inventoryStatuses(result attachmentInventoryResult) string {
+	var statuses []string
+	for _, row := range result.Results {
+		statuses = append(statuses, strings.TrimSuffix(row.Status+":"+row.Code, ":"))
+	}
+	return strings.Join(statuses, " ")
+}
+
+func TestAttachmentInventory(t *testing.T) {
+	t.Parallel()
+
+	// A named inline image, a message without files and two PDFs in the same
+	// MIME section come back in request order, each the listing messageId
+	// alone returns, from one structure read each. Each part ID still selects
+	// its own message's file.
+	t.Run("Read", func(t *testing.T) {
+		t.Parallel()
+
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", UIDValidity: 8501, Messages: []testkit.MessageSeed{
+				{UID: 1, Body: inventoryFile("Report", "application/pdf", "attachment", "report.pdf", "synthetic report")},
+				{UID: 2, Body: selectedBody("Empty", "")},
+				{UID: 3, Body: inventoryFile("Chart", "image/png", "inline", "chart.png", "synthetic chart")},
+			}},
+			{Name: "Folders", Attributes: []string{`\Noselect`}},
+			{Name: "Folders/Work", UIDValidity: 8502, Messages: []testkit.MessageSeed{{UID: 1, Body: inventoryFile("Invoice", "application/pdf", "attachment", "invoice.pdf", "synthetic invoice")}}},
+		}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		found := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX", "Folders/Work")
+		ids := []string{found["INBOX"][3], found["INBOX"][2], found["Folders/Work"][1], found["INBOX"][1]}
+		snapshot := f.server.Snapshot()
+
+		before := len(f.server.Commands())
+		result := listInventory(t, session, ids...)
+		requireWire(t, f.server, before, false)
+		batched := fetchTranscript(f.server, before)
+		if inventoryStatuses(result) != "ok ok ok ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+		}
+
+		// The same reads as one call per message.
+		before = len(f.server.Commands())
+		for index, id := range ids {
+			var single listAttachmentsResult
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": id}, &single)
+			if !reflect.DeepEqual(&single, result.Results[index].Listing) {
+				t.Fatalf("row %d = %+v, messageId alone = %+v", index, result.Results[index].Listing, single)
+			}
+		}
+		if singles := fetchTranscript(f.server, before); !slices.Equal(batched, singles) {
+			t.Fatalf("batch sent %q, single calls sent %q", batched, singles)
+		}
+
+		for index, want := range []struct{ file, contentType, disposition, content string }{
+			{"chart.png", "image/png", "inline", ""}, {}, {"invoice.pdf", "application/pdf", "attachment", "synthetic invoice"}, {"report.pdf", "application/pdf", "attachment", "synthetic report"},
+		} {
+			listing := result.Results[index].Listing
+			if want.file == "" {
+				if listing.Attachments == nil || len(listing.Attachments) != 0 || listing.Truncated {
+					t.Fatalf("empty message listing = %+v", listing)
+				}
+				continue
+			}
+			if len(listing.Attachments) != 1 || listing.Attachments[0].Filename != want.file || listing.Attachments[0].ContentType != want.contentType ||
+				listing.Attachments[0].Disposition != want.disposition || (listing.Attachments[0].PartID != "") != (want.content != "") {
+				t.Fatalf("row %d attachments = %+v, want %+v", index, listing.Attachments, want)
+			}
+			if want.content != "" {
+				if content, err := f.adapter.ReadAttachment(t.Context(), listing.Attachments[0].PartID); err != nil || string(content) != want.content {
+					t.Fatalf("row %d part = %q, %v, want %q", index, content, err, want.content)
+				}
+			}
+		}
+		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
+			t.Fatal("list_attachments changed mailbox state")
+		}
+	})
+
+	// A stale, a missing and an oversized selection each fail their own row,
+	// and their neighbours are still listed.
+	t.Run("Isolation", func(t *testing.T) {
+		t.Parallel()
+
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		ids := selectedIDs(t, session)
+		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.server.RemoveMessage("INBOX", 2); err != nil {
+			t.Fatal(err)
+		}
+		// A file name beyond the 128 KiB structure response budget.
+		if err := f.server.SetMessageBody("INBOX", 3, selectedBody("Inbox three", "Synthetic", strings.Repeat("f", 140<<10))); err != nil {
+			t.Fatal(err)
+		}
+
+		result := listInventory(t, session, ids["Folders/Work/1"], ids["Folders/Old/1"], ids["INBOX/1"])
+		if got := inventoryStatuses(result); got != "ok error:stale_id ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
+		}
+		if files := result.Results[0].Listing.Attachments; len(files) != 1 || files[0].Filename != "invoice.pdf" || result.Results[2].Listing.UID != 1 {
+			t.Fatalf("neighbours = %+v and %+v", result.Results[0].Listing, result.Results[2].Listing)
+		}
+
+		result = listInventory(t, session, ids["INBOX/2"], ids["INBOX/3"], ids["Folders/Work/1"])
+		if got := inventoryStatuses(result); got != "error:not_found error:bounds_exceeded ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
+		}
+	})
+
+	// A held message times out at its own cap and the next one is still
+	// listed. Once the call's deadline has passed, later ones are skipped,
+	// unread.
+	t.Run("Deadline", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		release, _ := holdSlow(options, &server, &armed)
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		server = f.server
+		t.Cleanup(release)
+		ids := selectedIDs(t, connectTestClient(t, Options{Mail: f.adapter}))
+		armed.Store(true)
+
+		capped := connectTestClient(t, Options{Mail: f.adapter, messageReadTimeout: time.Second})
+		if result := listInventory(t, capped, ids["Folders/Slow/1"], ids["INBOX/1"]); inventoryStatuses(result) != "error:timed_out ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+		}
+
+		// Under the 4s item cap, so only the deadline ends the held read.
+		session := connectTestClient(t, Options{Mail: f.adapter, messagesDeadline: 2 * time.Second})
+		before := len(f.server.Commands())
+		result := listInventory(t, session, ids["Folders/Work/1"], ids["Folders/Slow/1"], ids["INBOX/1"], ids["INBOX/4"])
+		if got := inventoryStatuses(result); got != "ok error:timed_out skipped skipped" || !result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", got, result.Truncated)
+		}
+		if got := fmt.Sprint(examined(f.server, before)); got != "[Folders/Work Folders/Slow]" {
+			t.Fatalf("examined %s; a skipped message was read", got)
+		}
+	})
+
+	// Shrinking halves the longest attachment lists by whole entries, marks
+	// each cut listing and leaves a genuinely empty one complete. A listing
+	// that cannot fit even empty becomes a bounds_exceeded row.
+	t.Run("Shrink", func(t *testing.T) {
+		t.Parallel()
+
+		files := make([]string, 100)
+		for index := range files {
+			files[index] = fmt.Sprintf("%03d-%s.bin", index, strings.Repeat("f", 200))
+		}
+		many := selectedBody("Many", "Synthetic", files...)
+		_, session, ids := findFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)},
+			many, selectedBody("Empty", "Synthetic"), many, many, selectedBody("One", "Synthetic", "one.pdf"))
+		result := listInventory(t, session, ids...)
+		if inventoryStatuses(result) != "ok ok ok ok ok" || !result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+		}
+		cut := 0
+		for index, row := range result.Results {
+			var single listAttachmentsResult
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index]}, &single)
+			kept := len(row.Listing.Attachments)
+			shortened := kept < len(single.Attachments)
+			if shortened {
+				cut++
+			}
+			if single.Truncated || shortened && kept == 0 || !slices.EqualFunc(row.Listing.Attachments, single.Attachments[:kept], func(a, b attachmentResult) bool { return reflect.DeepEqual(a, b) }) ||
+				row.Listing.Truncation != (attachmentListTruncation{Output: shortened}) || row.Listing.Truncated != shortened {
+				t.Fatalf("row %d kept %d of %d attachments, truncation %+v", index, kept, len(single.Attachments), row.Listing.Truncation)
+			}
+		}
+		if cut == 0 || len(result.Results[1].Listing.Attachments) != 0 || len(result.Results[4].Listing.Attachments) != 1 {
+			t.Fatalf("%d lists were cut", cut)
+		}
+
+		// A listing cut by the attachment limit also sets the overall
+		// truncated.
+		_, limited, few := findFixture(t, bridge.BoundsPatch{MaxAttachmentCount: bridge.Int(1)}, selectedBody("Two", "Synthetic", "a.bin", "b.bin"), selectedBody("Empty", "Synthetic"))
+		result = listInventory(t, limited, few...)
+		if inventoryStatuses(result) != "ok ok" || !result.Truncated || result.Results[0].Listing.Truncation != (attachmentListTruncation{Attachments: true}) || result.Results[1].Listing.Truncated {
+			t.Fatalf("limited rows = %+v, truncated %v", result.Results, result.Truncated)
+		}
+
+		listing := func(id, mailbox string) *listAttachmentsResult {
+			return &listAttachmentsResult{ID: id, Mailbox: mailbox, UIDValidity: 3001, UID: 7, Attachments: []attachmentResult{}}
+		}
+		encoded, truncated, err := encodeBounded(&attachmentInventoryResult{Results: []attachmentInventoryRow{
+			{MessageID: "opaque-kept", Status: selectedMessageOK, Listing: listing("opaque-kept", "INBOX")},
+			{MessageID: "opaque-huge", Status: selectedMessageOK, Listing: listing("opaque-huge", strings.Repeat("m", maxToolResultBytes))},
+			{MessageID: "opaque-stale", Status: selectedMessageError, Code: errStaleID},
+		}})
+		if err != nil || !truncated {
+			t.Fatalf("replacing shrink = %v, %v", truncated, err)
+		}
+		result = requireInventory(t, string(encoded), "opaque-kept", "opaque-huge", "opaque-stale")
+		if got := inventoryStatuses(result); got != "ok error:bounds_exceeded error:stale_id" || !result.Truncated || !reflect.DeepEqual(result.Results[0].Listing, listing("opaque-kept", "INBOX")) {
+			t.Fatalf("replacing shrink = %s, truncated %v", got, result.Truncated)
+		}
+	})
+
+	// Every malformed or mixed selection is refused before any Bridge
+	// command, and messageId alone still works beside a false
+	// draftFingerprints.
+	t.Run("Arguments", func(t *testing.T) {
+		t.Parallel()
+
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, selectedBody("One", "Synthetic", "one.pdf"), selectedBody("Two", "Synthetic"))
+		schema, err := json.Marshal(listedTool(t, session, "list_attachments").InputSchema)
+		if want := `"messageIds":{"items":{"maxLength":1366,"minLength":1,"type":"string","x-maxBytes":1366},"maxItems":5,"minItems":2,"type":"array","uniqueItems":true}`; err != nil || !strings.Contains(string(schema), want) || strings.Contains(string(schema), `"required"`) {
+			t.Fatalf("schema = %s, %v", schema, err)
+		}
+
+		pair := `"messageIds":["` + ids[0] + `","` + ids[1] + `"]`
+		before := len(f.server.Commands())
+		for _, arguments := range []string{
+			`{}`, `{"messageIds":null}`, `{"messageIds":[]}`, `{"messageIds":["` + ids[0] + `"]}`, `{"messageIds":"` + ids[0] + `"}`,
+			`{"messageIds":["a","b","c","d","e","f"]}`, `{"messageIds":["` + ids[0] + `","` + ids[0] + `"]}`,
+			`{"messageIds":["` + ids[0] + `",""]}`, `{"messageIds":["` + ids[0] + `"," \t"]}`, `{"messageIds":["` + ids[0] + `",null]}`, `{"messageIds":["` + ids[0] + `",1]}`,
+			`{"messageIds":["` + ids[0] + `","` + strings.Repeat("a", maxMessageIDArgumentBytes+1) + `"]}`,
+			`{"messageId":"` + ids[0] + `",` + pair + `}`, `{"messageId":"",` + pair + `}`, `{"messageId":null,` + pair + `}`,
+			`{"messageId":"` + ids[0] + `","messageIds":[]}`, `{"messageId":"` + ids[0] + `","messageIds":null}`,
+			`{` + pair + `,"draftFingerprints":true}`, `{` + pair + `,"draftFingerprints":false}`, `{` + pair + `,"draftFingerprints":null}`,
+			`{` + pair + `,"limit":1}`, strings.Replace(`{`+pair+`}`, "messageIds", "MessageIds", 1),
+			`{"messageId":""}`, `{"messageId":null}`, `{"draftFingerprints":true}`,
+		} {
+			called := callTool(t, session, "list_attachments", json.RawMessage(arguments))
+			if !called.IsError {
+				t.Fatalf("%.80s was accepted", arguments)
+			}
+			requireToolError(t, called, errInvalidArgument)
+		}
+		if len(f.server.Commands()) != before {
+			t.Fatal("a refused selection reached Bridge")
+		}
+
+		var single listAttachmentsResult
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "draftFingerprints": false}, &single)
+		if single.ID != ids[0] || len(single.Attachments) != 1 || single.Attachments[0].Filename != "one.pdf" {
+			t.Fatalf("messageId alone = %+v", single)
+		}
+	})
+
+	// A session that reopens as another login after the first message fails
+	// the call before any command runs under that login.
+	t.Run("Login", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var f *threadSentFixture
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		options.BeforeUIDFetch = func() {
+			if armed.CompareAndSwap(true, false) {
+				if err := f.login("other@croton.test"); err != nil {
+					panic(err)
+				}
+				if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+					panic(err)
+				}
+			}
+		}
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		ids := selectedIDs(t, session)
+
+		before := len(f.server.Commands())
+		armed.Store(true)
+		requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"], ids["INBOX/4"]}}), errStaleID)
+		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Work]" {
+			t.Fatalf("examined %s, want the first message, then the dropped EXAMINE", got)
+		}
+	})
+
+	// A grant revoked after the first message fails the call before the
+	// second is examined.
+	t.Run("Grant", func(t *testing.T) {
+		t.Parallel()
+
+		var revoked, armed atomic.Bool
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		options.BeforeUIDFetch = func() {
+			if armed.Load() {
+				revoked.Store(true)
+			}
+		}
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = server.Close() })
+		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, func(token string) (owneroauth.BearerAccess, bool) {
+			access, ok := authorizeGroupToken(token)
+			return access, ok && !revoked.Load()
+		})
+		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
+		ids := selectedIDs(t, session)
+
+		before := len(server.Commands())
+		armed.Store(true)
+		requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["INBOX/4"]}}), errAccessDenied)
+		if got := fmt.Sprint(examined(server, before)); got != "[INBOX]" {
+			t.Fatalf("examined %s after the grant was revoked", got)
+		}
+	})
+
+	// The caller's cancellation and a Bridge failure that a replay does not
+	// cure each fail the whole call, keeping no listing read before it.
+	t.Run("Failure", func(t *testing.T) {
+		t.Parallel()
+
+		var armed, drop atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		release, held := holdSlow(options, &server, &armed)
+		slow := options.BeforeUIDFetch
+		options.BeforeUIDFetch = func() {
+			if drop.CompareAndSwap(true, false) {
+				for range 2 {
+					if _, err := server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+						panic(err)
+					}
+				}
+			}
+			slow()
+		}
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{}, 0)
+		server = f.server
+		t.Cleanup(release)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		ids := selectedIDs(t, session)
+
+		drop.Store(true)
+		requireToolError(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["INBOX/4"]}}), errUnavailable)
+
+		armed.Store(true)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			<-held
+			cancel()
+		}()
+		arguments, err := json.Marshal(map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Slow/1"], ids["INBOX/4"]}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result, code := runListAttachments(ctx, Options{Mail: f.adapter}, arguments); code != errCanceled || result != nil {
+			t.Fatalf("a canceled call returned %v, %q", result, code)
+		}
+	})
+}

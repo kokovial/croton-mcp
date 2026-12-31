@@ -1106,27 +1106,53 @@ type draftFingerprintResult struct {
 	SHA256      string `json:"sha256"`
 }
 
-// runListAttachments projects one selected structure read. It never reads
-// message metadata, headers or the body, and exposes no transfer octets.
-// draftFingerprints instead inspects one selected draft whole.
+// runListAttachments lists one selected message's attachments, or with
+// messageIds those of several. draftFingerprints instead inspects one selected
+// draft whole.
 func runListAttachments(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		MessageID         string `json:"messageId"`
-		DraftFingerprints bool   `json:"draftFingerprints"`
+		MessageID         string   `json:"messageId"`
+		MessageIDs        []string `json:"messageIds"`
+		DraftFingerprints bool     `json:"draftFingerprints"`
 	}
-	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
+	if !decodeArguments(arguments, &input) {
+		return nil, errInvalidArgument
+	}
+	if input.MessageIDs != nil {
+		// messageIds stands alone: even an empty messageId or a false
+		// draftFingerprints cannot be combined with it.
+		if !exactFields(arguments, "messageIds") || len(input.MessageIDs) < minInventoryMessages || len(input.MessageIDs) > maxInventoryMessages || !validMessageSelection(input.MessageIDs) {
+			return nil, errInvalidArgument
+		}
+		return runAttachmentInventory(ctx, deps, input.MessageIDs)
+	}
+	if !validMessageIdentifier(input.MessageID) {
 		return nil, errInvalidArgument
 	}
 	if input.DraftFingerprints {
 		return runDraftFingerprints(ctx, deps, input.MessageID)
 	}
 
-	structure, err := deps.Mail.GetMessageAttachmentStructure(ctx, input.MessageID)
+	listing, err := listAttachments(ctx, deps, input.MessageID)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
-	if structure.ID != input.MessageID || structure.Mailbox == "" || structure.UIDValidity == 0 || structure.UID == 0 {
+	if listing == nil {
 		return nil, errUnavailable
+	}
+	return listing, ""
+}
+
+// listAttachments projects one selected structure read. It never reads
+// message metadata, headers or the body, and exposes no transfer octets. It
+// returns nil without an error when the adapter supplied no usable identity.
+func listAttachments(ctx context.Context, deps Options, identifier string) (*listAttachmentsResult, error) {
+	structure, err := deps.Mail.GetMessageAttachmentStructure(ctx, identifier)
+	if err != nil {
+		return nil, err
+	}
+	if structure.ID != identifier || structure.Mailbox == "" || structure.UIDValidity == 0 || structure.UID == 0 {
+		return nil, nil
 	}
 
 	attachments := make([]bridge.AttachmentMetadata, 0, len(structure.Attachments))
@@ -1151,7 +1177,7 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 		Attachments: results,
 		Truncation:  truncation,
 		Truncated:   truncation.any(),
-	}, ""
+	}, nil
 }
 
 // runDraftFingerprints identifies each file of one selected draft by its
