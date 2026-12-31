@@ -343,6 +343,10 @@ func TestRemoteServerStatus(t *testing.T) {
 			narrowed.Store(&[]string{owneroauth.ScopeOrganize, owneroauth.ScopeSend})
 		})
 		requireToolError(t, result, errAccessDenied)
+		// The SDK's server info is the only metadata.
+		if result.StructuredContent != nil || len(result.Meta) != 1 {
+			t.Fatalf("access_denied carried structured content %v and metadata %v", result.StructuredContent, result.Meta)
+		}
 		requireStatus(t, readSession, false, false, false, "")
 
 		for _, private := range []string{reader, sender, editor, filepath.Dir(p.config.StateDir), "@"} {
