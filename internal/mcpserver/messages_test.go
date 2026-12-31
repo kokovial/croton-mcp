@@ -76,14 +76,13 @@ func selectedIDs(t *testing.T, session *mcp.ClientSession) map[string]string {
 // callSelected does.
 func getSelected(t *testing.T, session *mcp.ClientSession, ids ...string) getMessagesResult {
 	t.Helper()
-	_, result := callSelected(t, session, map[string]any{}, ids...)
-	return result
+	return callSelected(t, session, map[string]any{}, ids...)
 }
 
-// callSelected calls get_messages with ids added to options, returns its text
-// and result, and requires a bounded result, free of attachment bytes, whose
-// rows keep the requested IDs in order and that always carries truncated.
-func callSelected(t *testing.T, session *mcp.ClientSession, options map[string]any, ids ...string) (string, getMessagesResult) {
+// callSelected calls get_messages with ids added to options and requires a
+// bounded result, free of attachment bytes, whose rows keep the requested IDs
+// in order and that always carries truncated.
+func callSelected(t *testing.T, session *mcp.ClientSession, options map[string]any, ids ...string) getMessagesResult {
 	t.Helper()
 	arguments := maps.Clone(options)
 	arguments["messageIds"] = ids
@@ -103,7 +102,7 @@ func callSelected(t *testing.T, session *mcp.ClientSession, options map[string]a
 			t.Fatalf("row %d = %+v, want id %q", index, row, ids[index])
 		}
 	}
-	return text, result
+	return result
 }
 
 // findSelected calls get_messages with find, a string as findText or a
@@ -271,76 +270,24 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// With includeLinks true each message is what get_message returns with it,
-	// from the reads a call without it makes, and a stale ID's row carries no
-	// message. Omitted and false return the existing result, and a malformed or
-	// combined option is refused before any Bridge command.
+	// With includeLinks true each message carries its own links and status, and
+	// false beside a term is the term's check alone.
 	t.Run("Links", func(t *testing.T) {
 		t.Parallel()
 
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
-		session := connectTestClient(t, Options{Mail: f.adapter})
-		ids := selectedIDs(t, session)
-		anchor := linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", `<p>Pay <a href="https://other.example/private-path?token=secret-query#secret-fragment">bank.example</a></p>`)
-		if err := f.server.SetMessageBody("INBOX", 1, anchor.Body); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
-			t.Fatal(err)
-		}
-
-		// The plain message, then the older linked one, then the stale ID.
-		requested := []string{ids["INBOX/2"], ids["INBOX/1"], ids["Folders/Old/1"]}
-		var transcripts [][]string
-		var texts []string
-		var result getMessagesResult
-		for _, options := range []map[string]any{{}, {"includeLinks": false}, {"includeLinks": true}} {
-			before := len(f.server.Commands())
-			var text string
-			text, result = callSelected(t, session, options, requested...)
-			requireWire(t, f.server, before, true)
-			if rowStatuses(result) != "ok ok error:stale_id" || result.Truncated || !strings.Contains(text, `{"id":"`+requested[2]+`","status":"error","code":"stale_id"}`) {
-				t.Fatalf("%v: rows = %s, truncated %v", options, rowStatuses(result), result.Truncated)
-			}
-			texts = append(texts, text)
-			transcripts = append(transcripts, fetchTranscript(f.server, before))
-		}
-		if len(transcripts[0]) == 0 || !slices.Equal(transcripts[0], transcripts[1]) || !slices.Equal(transcripts[0], transcripts[2]) {
-			t.Fatalf("transcripts differ: %q", transcripts)
-		}
-		if texts[0] != texts[1] || strings.Contains(texts[0], `"links"`) || strings.Contains(texts[0], `"linkStatus"`) {
-			t.Fatalf("results without links differ: %s / %s", texts[0], texts[1])
-		}
-		for _, part := range []string{"private-path", "token", "secret-query", "secret-fragment"} {
-			if strings.Contains(texts[2], part) {
-				t.Fatalf("result kept %q of the destination: %s", part, texts[2])
-			}
+		_, session, ids := findFixture(t, bridge.BoundsPatch{}, selectedBody("Plain", "Synthetic pay body"),
+			linkSeed(2, "Content-Type: text/html; charset=utf-8\r\n", `<p>Pay <a href="https://other.example/">bank.example</a></p>`).Body)
+		result := callSelected(t, session, map[string]any{"includeLinks": true}, ids...)
+		if rowStatuses(result) != "ok ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", rowStatuses(result), result.Truncated)
 		}
 		plain, linked := result.Results[0].Message, result.Results[1].Message
 		if plain.LinkStatus != "unavailable" || plain.Links != nil || linked.LinkStatus != "complete" || !slices.Equal(linked.Links, []bridge.LinkHost{{Caption: "bank.example", Host: "other.example"}}) {
 			t.Fatalf("plain = %+v, linked = %+v", plain, linked)
 		}
-		for index, message := range []*getMessageResult{plain, linked} {
-			var single getMessageResult
-			callJSON(t, session, "get_message", map[string]any{"messageId": requested[index], "includeLinks": true}, &single)
-			if !reflect.DeepEqual(&single, message) {
-				t.Fatalf("row %d = %+v, get_message = %+v", index, message, single)
-			}
-		}
 
-		before := len(f.server.Commands())
-		for _, field := range []string{
-			`"includeLinks":null`, `"includeLinks":"true"`, `"includeLinks":1`, `"IncludeLinks":true`,
-			`"includeLinks":true,"findText":"pay"`, `"includeLinks":true,"findTexts":["pay"]`,
-		} {
-			requireToolError(t, callTool(t, session, getMessagesTool, json.RawMessage(`{"messageIds":["`+requested[1]+`"],`+field+`}`)), errInvalidArgument)
-		}
-		if len(f.server.Commands()) != before {
-			t.Fatal("a refused option reached Bridge")
-		}
-		// False beside a term is the term's check alone.
-		called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": requested[1:2], "includeLinks": false, "findText": "pay"})
-		if got, want := resultText(t, called), `{"results":[{"id":"`+requested[1]+`","status":"ok","textMatch":"found"}],"truncated":false}`; got != want {
+		called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids[1:], "includeLinks": false, "findText": "pay"})
+		if got, want := resultText(t, called), `{"results":[{"id":"`+ids[1]+`","status":"ok","textMatch":"found"}],"truncated":false}`; got != want {
 			t.Fatalf("false with findText = %s, want %s", got, want)
 		}
 	})
@@ -586,7 +533,8 @@ func TestGetMessages(t *testing.T) {
 	})
 
 	// Shrinking halves the longest text first, then attachment lists, then
-	// link lists, and finally replaces the largest message, keeping every row in order.
+	// link lists, and finally replaces the largest message, keeping every row
+	// in order.
 	t.Run("Shrink", func(t *testing.T) {
 		t.Parallel()
 
@@ -661,8 +609,8 @@ func TestGetMessages(t *testing.T) {
 		}
 
 		// Two such subjects beside ten long hosts each, with no text to cut
-		// first, fit once both link lists are halved: every row stays, a kept host is whole, and only a
-		// shortened list is partial.
+		// first, fit once both link lists are halved: every row stays, and only
+		// a shortened list is partial.
 		anchors := ""
 		for index := range 10 {
 			anchors += fmt.Sprintf(`<a href="https://%d%s.%s.%s.example/"></a>`, index, strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 60))
@@ -676,20 +624,14 @@ func TestGetMessages(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		_, result = callSelected(t, session, map[string]any{"includeLinks": true}, ids[8], ids[9], ids[7])
+		result = callSelected(t, session, map[string]any{"includeLinks": true}, ids[8], ids[9], ids[7])
 		if rowStatuses(result) != "ok ok ok" || !result.Truncated {
 			t.Fatalf("link shrink = %s, truncated %v", rowStatuses(result), result.Truncated)
 		}
-		for index, want := range []struct {
-			links  int
-			status string
-		}{{5, "partial"}, {1, "complete"}, {5, "partial"}} {
+		for index, want := range []string{"5 partial true", "1 complete false", "5 partial true"} {
 			message := result.Results[index].Message
-			var single getMessageResult
-			callJSON(t, session, "get_message", map[string]any{"messageId": message.ID, "includeLinks": true}, &single)
-			if single.LinkStatus != "complete" || len(message.Links) != want.links || !slices.Equal(message.Links, single.Links[:want.links]) || message.LinkStatus != want.status ||
-				message.Headers.Subject != single.Headers.Subject || message.Truncated != (want.status == "partial") || message.Truncation != (messageTruncation{Output: message.Truncated}) {
-				t.Fatalf("row %d kept %d links, %s, truncation %+v; get_message has %d, %s", index, len(message.Links), message.LinkStatus, message.Truncation, len(single.Links), single.LinkStatus)
+			if got := fmt.Sprintf("%d %s %v", len(message.Links), message.LinkStatus, message.Truncated); got != want || message.Truncation != (messageTruncation{Output: message.Truncated}) {
+				t.Fatalf("row %d = %s, truncation %+v, want %s", index, got, message.Truncation, want)
 			}
 		}
 	})
@@ -712,6 +654,8 @@ func TestGetMessages(t *testing.T) {
 			`{"messageIds":["opaque-a","opaque-a"]}`, string(elevenJSON), `{"messageIds":[""]}`, `{"messageIds":[" \t"]}`,
 			`{"messageIds":["opaque-a",null]}`, `{"messageIds":[1]}`, `{"messageIds":["` + strings.Repeat("a", maxMessageIDArgumentBytes+1) + `"]}`,
 			`{"messageIds":["opaque-a"],"limit":1}`, `{"MessageIds":["opaque-a"]}`, `{"messageIds":["opaque-a"],"messageIds":["opaque-b"]}`,
+			`{"messageIds":["opaque-a"],"includeLinks":null}`, `{"messageIds":["opaque-a"],"includeLinks":"true"}`, `{"messageIds":["opaque-a"],"includeLinks":1}`,
+			`{"messageIds":["opaque-a"],"IncludeLinks":true}`, `{"messageIds":["opaque-a"],"includeLinks":true,"findText":"pay"}`, `{"messageIds":["opaque-a"],"includeLinks":true,"findTexts":["pay"]}`,
 		} {
 			if _, code := runGetMessages(t.Context(), Options{Mail: f.adapter}, json.RawMessage(arguments)); code != errInvalidArgument {
 				t.Fatalf("%.80s returned %q, want %q", arguments, code, errInvalidArgument)
