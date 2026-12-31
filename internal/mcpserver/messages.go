@@ -68,11 +68,12 @@ func getMessagesToolDefinition() toolDefinition {
 	maximum := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        getMessagesTool,
-		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. findTexts checks 1 to 5 such terms in the same single read of each message and cannot be combined with findText: each ok row then carries textMatches, one found, not_found or unknown per term, each decided on its own, in the order given with repeats kept; terms are never echoed. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With includeLinks true, each message also has links and linkStatus as get_message returns them, to compare each caption with the literal host its link names; hosts are read offline, never visited or resolved, and captions are untrusted sender text. includeLinks true cannot be combined with findText or findTexts. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. findTexts checks 1 to 5 such terms in the same single read of each message and cannot be combined with findText: each ok row then carries textMatches, one found, not_found or unknown per term, each decided on its own, in the order given with repeats kept; terms are never echoed. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(map[string]json.RawMessage{
-			"messageIds": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
-			"findText":   searchTermSchema(maxSearchTermBytes),
-			"findTexts":  searchTermListSchema(1, maxFindTexts, maxSearchTermBytes),
+			"messageIds":   json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
+			"includeLinks": booleanSchema(),
+			"findText":     searchTermSchema(maxSearchTermBytes),
+			"findTexts":    searchTermListSchema(1, maxFindTexts, maxSearchTermBytes),
 		}, []string{"messageIds"}),
 		run: runGetMessages,
 	}
@@ -87,15 +88,20 @@ func getMessagesToolDefinition() toolDefinition {
 // fail the call.
 func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		MessageIDs []string `json:"messageIds"`
-		FindText   *string  `json:"findText"`
-		FindTexts  []string `json:"findTexts"`
+		MessageIDs   []string `json:"messageIds"`
+		IncludeLinks bool     `json:"includeLinks"`
+		FindText     *string  `json:"findText"`
+		FindTexts    []string `json:"findTexts"`
 	}
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "findText", "findTexts") || !validMessageSelection(input.MessageIDs) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "includeLinks", "findText", "findTexts") || !validMessageSelection(input.MessageIDs) {
 		return nil, errInvalidArgument
 	}
 	// findTexts replaces findText rather than adding to it, even an empty one.
 	if input.FindTexts != nil && (input.FindText != nil || len(input.FindTexts) == 0 || len(input.FindTexts) > maxFindTexts) {
+		return nil, errInvalidArgument
+	}
+	// A text check returns no message to carry links.
+	if input.IncludeLinks && (input.FindText != nil || input.FindTexts != nil) {
 		return nil, errInvalidArgument
 	}
 	terms := input.FindTexts
@@ -127,7 +133,7 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 			continue
 		}
 
-		message, err := getMessage(bridge.WithReadCap(ctx, timeout), deps, identifier, false)
+		message, err := getMessage(bridge.WithReadCap(ctx, timeout), deps, identifier, input.IncludeLinks)
 		row := selectedMessageResult{ID: identifier, Status: selectedMessageError}
 		var failure *bridge.Error
 		switch code := bridge.CodeOf(err); {
@@ -208,9 +214,10 @@ func validMessageSelection(identifiers []string) bool {
 }
 
 // Selection shrinking halves the longest text, then, once no text is left,
-// the longest attachment list, marking that message's output truncation.
-// Once neither is left it replaces the largest message with a
-// bounds_exceeded row, so every requested ID keeps its row in order.
+// the longest attachment list, then the longest link list, marking that
+// message's output truncation. Once none is left it replaces the largest
+// message with a bounds_exceeded row, so every requested ID keeps its row in
+// order.
 func (result *getMessagesResult) shrinkForOutput() bool {
 	longest := func(size func(*getMessageResult) int) *getMessageResult {
 		var chosen *getMessageResult
@@ -226,6 +233,9 @@ func (result *getMessagesResult) shrinkForOutput() bool {
 	message := longest(func(message *getMessageResult) int { return len(message.Text) })
 	if message == nil {
 		message = longest(func(message *getMessageResult) int { return len(message.Attachments) })
+	}
+	if message == nil {
+		message = longest(func(message *getMessageResult) int { return len(message.Links) })
 	}
 	if message != nil {
 		return message.shrinkForOutput()
