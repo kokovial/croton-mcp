@@ -488,6 +488,20 @@ type getMessageResult struct {
 	LinkStatus string            `json:"linkStatus,omitempty"`
 }
 
+// messageHeadersResult is the get_message result with headersOnly true. It
+// has no text, attachment or link fields, so it never reports them as empty.
+type messageHeadersResult struct {
+	HeadersOnly bool                    `json:"headersOnly"`
+	ID          string                  `json:"id"`
+	Mailbox     string                  `json:"mailbox"`
+	UIDValidity uint32                  `json:"uidvalidity"`
+	UID         uint32                  `json:"uid"`
+	Size        int64                   `json:"size,omitempty"`
+	Headers     bridge.CanonicalHeaders `json:"headers"`
+	Truncation  messageTruncation       `json:"truncation"`
+	Truncated   bool                    `json:"truncated,omitempty"`
+}
+
 func validMessageIdentifier(identifier string) bool {
 	return identifier != "" && len(identifier) <= maxMessageIDArgumentBytes
 }
@@ -515,9 +529,13 @@ func runGetMessage(ctx context.Context, deps Options, arguments json.RawMessage)
 	var input struct {
 		MessageID    string `json:"messageId"`
 		IncludeLinks bool   `json:"includeLinks"`
+		HeadersOnly  bool   `json:"headersOnly"`
 	}
-	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) {
+	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) || input.HeadersOnly && input.IncludeLinks {
 		return nil, errInvalidArgument
+	}
+	if input.HeadersOnly {
+		return getMessageHeaders(ctx, deps, input.MessageID)
 	}
 
 	message, err := getMessage(ctx, deps, input.MessageID, input.IncludeLinks)
@@ -529,6 +547,36 @@ func runGetMessage(ctx context.Context, deps Options, arguments json.RawMessage)
 	}
 
 	return message, ""
+}
+
+// getMessageHeaders reads one message's headers with a single header-only
+// operation. It refuses every header getMessage refuses, with the same code,
+// and a read whose identity is not the requested one.
+func getMessageHeaders(ctx context.Context, deps Options, identifier string) (any, string) {
+	selected, err := deps.Mail.GetMessageHeaders(bridge.WithWholeHeader(ctx), identifier)
+	if err != nil {
+		return nil, mapAdapterError(err)
+	}
+	if !validReadIdentity(selected.Metadata) || selected.Metadata.ID != identifier {
+		return nil, errUnavailable
+	}
+
+	truncation := messageTruncation{
+		Headers:     selected.Truncation.Headers || selected.CcTruncated(),
+		HeaderCount: selected.Truncation.HeaderCount,
+		References:  selected.Truncation.References,
+	}
+	return &messageHeadersResult{
+		HeadersOnly: true,
+		ID:          selected.Metadata.ID,
+		Mailbox:     selected.Metadata.Mailbox,
+		UIDValidity: selected.Metadata.UIDValidity,
+		UID:         selected.Metadata.UID,
+		Size:        selected.Metadata.Size,
+		Headers:     selected.Headers,
+		Truncation:  truncation,
+		Truncated:   truncation != messageTruncation{},
+	}, ""
 }
 
 // getMessage composes the two read-only adapter operations behind

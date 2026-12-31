@@ -236,6 +236,15 @@ func (section *textSection) decode(message *NormalizedMessage, raw []byte, fetch
 	return nil
 }
 
+type wholeHeaderKey struct{}
+
+// WithWholeHeader makes GetMessageHeaders refuse a header GetMessageMetadata
+// refuses, one with a malformed line past the kept field count. Without it
+// that line is dropped with the other fields past the count.
+func WithWholeHeader(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wholeHeaderKey{}, true)
+}
+
 // GetMessageHeaders resolves an opaque message identifier after a fresh
 // read-only EXAMINE confirms its UIDVALIDITY generation, then returns the
 // metadata and bounded canonical headers of one header-only FETCH. The body
