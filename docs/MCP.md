@@ -2586,7 +2586,8 @@ This line stands above the forwarded-message header:
   adjacent breaks give one line end. Each `li` starts with `- `, and a tab
   separates the cells of a row. A `p`, `div`, `br`, heading, `tr` or `pre`
   that opens a list item, or a cell after the first, adds no line end there,
-  and one that ends a cell adds none before the next cell's tab.
+  nor does an `li` that opens a cell after the first, and one that ends a cell
+  adds none before the next cell's tab.
 - Every other element is inline. Markup that HTML itself treats as plain
   text, such as the content of `iframe` or `textarea`, is kept as written,
   with any address in it.

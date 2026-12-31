@@ -522,6 +522,7 @@ func TestCreateForwardDraft(t *testing.T) {
 			{"<ul><li></li><li>a<ol><li>b</ol></ul>c", "- \n- a\n- b\nc"},
 			{"<table><tr><td>a<td><th>b<tr><td><td></table>", "a\t\tb\n\t"},
 			{"a<table><tr><td><p>Item</p></td><td><p>Price<br></p></td></tr><tr><td><p></p></td><td><p>b</p><p>c</p></td><td>d</td></tr></table>e", "a\nItem\tPrice\n\tb\nc\td\ne"},
+			{"<table><tr><td>Item</td><td><ul><li>Widget</li><li>Bolt</li></ul></td><td><ul><li></li></ul></td></tr></table>e", "Item\t- Widget\n- Bolt\t- \ne"},
 			{"<h1>a</h1><br><br><div><div>b</div></div>c<br>d", "a\nb\nc\nd"},
 			{"a<i> </i>b <noscript>no</noscript><template>no</template><!-- no --> c", "a b c"},
 			{"<li><pre>  a\tb  \r\n</pre>c", "-   a\tb  \n\nc"},

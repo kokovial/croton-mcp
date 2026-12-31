@@ -29,7 +29,8 @@ func forwardHTML(source string) (string, error) {
 type forwardRenderer struct {
 	text strings.Builder
 	// prefix is the marker of the list item or later table cell just
-	// entered. A break before the item's first content adds nothing to it.
+	// entered, or both for an item that opens such a cell. A break before
+	// the first content adds nothing to it.
 	prefix  string
 	brk     bool
 	space   bool
@@ -50,9 +51,12 @@ func (out *forwardRenderer) render(node *html.Node, pre bool) {
 			out.lineBreak()
 			return
 		case "li":
-			out.flush()
-			out.lineBreak()
-			out.prefix = "- "
+			// An item that opens a later cell keeps its marker after the tab.
+			if out.prefix != "\t" {
+				out.flush()
+				out.lineBreak()
+			}
+			out.prefix += "- "
 			block = true
 		case "td", "th":
 			if hasEarlierCell(node) {
