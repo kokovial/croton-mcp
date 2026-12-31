@@ -35,9 +35,9 @@ const (
 // edit_draft. The batch is bound to the Bridge login and session that Sender
 // returned when it was kept, never to an OAuth token, and a paired Mac's
 // batch also to its upload grant. It leaves the slot when a call takes it,
-// at expiry, or when that session closes, and a restart forgets it. A batch
-// whose grant ended works for no call and gives up the slot to the next
-// upload.
+// at expiry, when that session closes, or when an edit finds the login no
+// longer current, and a restart forgets it. A batch whose grant ended works
+// for no call and gives up the slot to the next upload.
 type DraftUploads struct {
 	mail     *bridge.Adapter
 	routes   []string // the configured ways to fill the slot, never changed
@@ -139,9 +139,7 @@ func (uploads *DraftUploads) Keep(ctx context.Context, filenames []string, conte
 		case <-timer.C:
 		case <-held.done:
 		}
-		uploads.mu.Lock()
-		defer uploads.mu.Unlock()
-		uploads.drop(held)
+		uploads.end(held)
 	}()
 
 	upload.ID, upload.Expires = held.id, held.expires
@@ -193,8 +191,9 @@ func (uploads *DraftUploads) peek(id string) *draftUpload {
 // take checks the batch id names and its bound login's sender while holding
 // the slot. A live batch with a refused sender stays in the slot. With an
 // approved sender it is removed before serialization, so only one call can
-// use it. An admit is asked last, once every other check has passed, and a
-// batch it refuses stays in the slot too.
+// use it. An admit is asked once every other check has passed, and a batch
+// it refuses stays in the slot too. Those checks can take time, so a batch
+// that expired meanwhile is dropped, not returned.
 func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string, admit func() bool) (*draftUpload, string, string) {
 	uploads.mu.Lock()
 	defer uploads.mu.Unlock()
@@ -209,8 +208,19 @@ func (uploads *DraftUploads) take(id string, mail *bridge.Adapter, from *string,
 	if admit != nil && !admit() {
 		return nil, "", errAccessDenied
 	}
+	expired := !uploads.now().Before(held.expires)
 	uploads.drop(held)
+	if expired {
+		return nil, "", errNotFound
+	}
 	return held, sender, ""
+}
+
+// end drops held for a caller that does not hold mu.
+func (uploads *DraftUploads) end(held *draftUpload) {
+	uploads.mu.Lock()
+	defer uploads.mu.Unlock()
+	uploads.drop(held)
 }
 
 // drop empties the slot if it still holds held. Caller holds mu.

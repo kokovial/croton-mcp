@@ -380,8 +380,9 @@ type DraftChoice struct {
 // prepared, and sender is the From of compose: login itself or an address
 // DraftSender approves for it. The IDs must have been issued for the same
 // account, which must still be current and unchanged since the edit queued.
-// An admit that ctx carries under WithReadAdmission must then still pass.
-// The server must advertise native MOVE. On that one session, each added file is first read
+// The server must advertise native MOVE. An admit that ctx carries under
+// WithReadAdmission must then pass, asked once, after every check that needs
+// no command. On that one session, each added file is first read
 // in order under the rules of ReadSelectedFiles, with no replay. Then a fresh
 // LIST must show a unique selectable \Drafts holder holding the ID's mailbox
 // and a different unique \Trash holder, under the rules of
@@ -427,16 +428,16 @@ func (adapter *Adapter) EditDraft(ctx context.Context, identifier, login, sender
 	if adapter.closed || !adapter.pinnedCurrent(worker) || worker.session == nil || worker.login != login || !sessionOpen(closed) {
 		return DraftEdit{}, errorCode(CodeAuthentication)
 	}
-	// An exclusive lease runs no admit of its own.
-	if !ReadAdmitted(ctx) {
-		return DraftEdit{}, errorCode(CodeAccessDenied)
-	}
 	session := worker.session
 	if id.Account != worker.account {
 		return DraftEdit{}, errorCode(CodeStaleMessageID)
 	}
 	if !session.SupportsMove() {
 		return DraftEdit{}, errorCode(CodeUnsupported)
+	}
+	// An exclusive lease runs no admit of its own.
+	if !ReadAdmitted(ctx) {
+		return DraftEdit{}, errorCode(CodeAccessDenied)
 	}
 
 	// Added files are read first, so the original is selected and checked

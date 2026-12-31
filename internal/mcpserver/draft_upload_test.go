@@ -788,6 +788,9 @@ func TestDraftUploadBatch(t *testing.T) {
 		// only the grants narrowed names.
 		var narrowed atomic.Value
 		var passes, checks atomic.Int32
+		// Once late is set the slot's clock reads past a batch's expiry, and
+		// lapsing makes the next bearer check set it.
+		var late, lapsing atomic.Bool
 		narrow := func(left string, after int32) {
 			narrowed.Store(left)
 			checks.Store(0)
@@ -796,6 +799,9 @@ func TestDraftUploadBatch(t *testing.T) {
 		narrow("", -1)
 		settings := owneroauth.Settings{RemoteWrites: true}
 		access := func(token string) (owneroauth.BearerAccess, bool) {
+			if lapsing.Load() {
+				late.Store(true)
+			}
 			if after := passes.Load(); checks.Add(1) > after && after >= 0 {
 				token = narrowed.Load().(string)
 			}
@@ -864,7 +870,14 @@ func TestDraftUploadBatch(t *testing.T) {
 			_, _, err = f.store.adapter.Sender(t.Context())
 			requireForwardSetup(t, err)
 		}
+		// The first draft ID predates those logins, which a live batch
+		// survives. The search below reaches Bridge, so check this first.
+		id = stageBatch(t, x.uploads, files)
+		requireToolError(t, callTool(t, writer, editDraftTool, staged(id)), errStaleID)
+		x.requireNoBridge(t, "a draft ID of an earlier login")
 		draft = x.draftID(t, f.client)
+		requireEdit(t, callTool(t, writer, editDraftTool, staged(id)), "accepted", bridge.OutcomeApplied, "")
+		x.takeLog()
 
 		// So does another login after the take, before either SELECT of
 		// Drafts, the APPEND or its final byte: nothing is saved from it.
@@ -889,18 +902,28 @@ func TestDraftUploadBatch(t *testing.T) {
 			f.login(t, forwardLogin)
 		}
 
-		// Checking that a paired Mac's batch is live takes time. A bearer that
-		// loses a grant or expires meanwhile leaves the batch to a caller that
-		// still holds both. A batch found dead there is gone.
+		// Checking that a paired Mac's batch is live takes time, and so does
+		// checking the bearer. A bearer that loses a grant or expires meanwhile
+		// leaves the batch to a caller that still holds both. A batch found
+		// dead there, or that expires during either check, is gone.
+		x.setClock(func() time.Time {
+			if late.Load() {
+				return time.Now().Add(draftUploadLifetime)
+			}
+			return time.Now()
+		})
 		for _, tc := range []struct {
-			left string
-			live bool
-			want string
+			left    string
+			live    bool
+			expires *atomic.Bool
+			want    string
 		}{
-			{replaces, true, errAccessDenied},
-			{"mail.read,mail.draft", true, errAccessDenied},
-			{"", true, errAccessDenied},
-			{writes, false, errNotFound},
+			{replaces, true, nil, errAccessDenied},
+			{"mail.read,mail.draft", true, nil, errAccessDenied},
+			{"", true, nil, errAccessDenied},
+			{writes, false, nil, errNotFound},
+			{writes, true, &late, errNotFound},
+			{writes, true, &lapsing, errNotFound},
 		} {
 			lookups := 0
 			if !x.uploads.Reserve() {
@@ -911,6 +934,9 @@ func TestDraftUploadBatch(t *testing.T) {
 				// as it takes them.
 				if lookups++; lookups == 3 {
 					narrow(tc.left, 0)
+					if tc.expires != nil {
+						tc.expires.Store(true)
+					}
 					return tc.live
 				}
 				return true
@@ -920,12 +946,14 @@ func TestDraftUploadBatch(t *testing.T) {
 			}
 			requireToolError(t, callTool(t, writer, editDraftTool, staged(upload.ID)), tc.want)
 			narrow("", -1)
+			late.Store(false)
+			lapsing.Store(false)
 			x.requireNoBridge(t, "a lapse before the take")
 			if lookups != 3 {
 				t.Fatalf("%d liveness checks, want 3", lookups)
 			}
-			if !tc.live {
-				x.requireEmpty(t, "a batch whose grant ended")
+			if tc.want == errNotFound {
+				x.requireEmpty(t, "a batch whose grant or time ended")
 				continue
 			}
 			requireEdit(t, callTool(t, writer, editDraftTool, staged(upload.ID)), "accepted", bridge.OutcomeApplied, "")
@@ -969,6 +997,41 @@ func TestDraftUploadBatch(t *testing.T) {
 		}
 		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), draft) || strings.Contains(audit.String(), files[0].filename) {
 			t.Fatal("audit carried an identifier or filename")
+		}
+	})
+
+	// With two sessions, another login can become current on one while the
+	// batch's own stays open on the other. The edit is refused and gives up the
+	// slot, as no call can use the batch again.
+	t.Run("EditOldLogin", func(t *testing.T) {
+		f := newForwardFixture(t, bridge.BoundsPatch{ReadSessions: bridge.Int(2)})
+		x := &uploadFixture{forwardFixture: f, uploads: NewDraftUploads(f.store.adapter, nil), settings: owneroauth.Settings{RemoteWrites: true}}
+		session := seenClient(t, x.endpoint(t, x.uploads, nil), "organize.test", "2026-07-28")
+		id := stageBatch(t, x.uploads, uploadBatch(1))
+		_, bound, err := f.store.adapter.Sender(t.Context())
+		requireForwardSetup(t, err)
+
+		// The outer lease keeps the batch's session busy and sends nothing, so
+		// the inner one logs in on the other.
+		_, _, _ = f.store.adapter.Sender(bridge.WithReadAdmission(t.Context(), func() bool {
+			f.login(t, draftAlias)
+			login, _, err := f.store.adapter.Sender(t.Context())
+			if err != nil || login != draftAlias {
+				t.Errorf("the second session's login = %q, %v", login, err)
+			}
+			return false
+		}))
+		x.takeLog()
+		x.requireHeld(t, id, "a login on the other session")
+		args := editPartsArgs(f.id)
+		args["text"], args["uploadId"] = partsText, id
+		requireToolError(t, callTool(t, session, editDraftTool, args), errUnavailable)
+		x.requireNoBridge(t, "a batch of an earlier login")
+		x.requireEmpty(t, "a batch of an earlier login")
+		select {
+		case <-bound:
+			t.Fatal("the batch's session closed, so its login was not what ended it")
+		default:
 		}
 	})
 

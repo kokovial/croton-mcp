@@ -655,6 +655,18 @@ func TestEditDraftParts(t *testing.T) {
 			}
 		}
 
+		// So is an edit through a server without MOVE.
+		plain, original := editDraftFixture(t, false)
+		slot := NewDraftUploads(plain.store.adapter, nil)
+		uploadID := stageBatch(t, slot, batch("1.bin"))
+		args := staged(uploadID)
+		args["messageId"] = original
+		requireToolError(t, callTool(t, seenClient(t, httpEndpoint(t, plain.store.adapter, owneroauth.Settings{RemoteWrites: true}, nil, "", slot, nil, authorizeGroupToken, 10*time.Second), "organize.test", "2026-07-28"), editDraftTool, args), errUnsupported)
+		plain.requireNoBridge(t, "no MOVE")
+		if _, _, code := slot.take(uploadID, plain.store.adapter, nil, nil); code != "" {
+			t.Fatal("an edit without MOVE spent the upload")
+		}
+
 		// Only the read of the original finds these, after the take.
 		for _, choice := range []map[string]any{
 			{"keep": kept[0], "filename": "other.pdf", "contentType": "application/pdf"},

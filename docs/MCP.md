@@ -2230,7 +2230,8 @@ Exceeding that limit returns `bounds_exceeded` with the exact numeric
 at most one batch, in memory only, bound to the Bridge login and session
 that were current when it was uploaded, not to any bearer. It forgets
 every file of the batch when a call takes it, after 15 minutes, when that
-session closes, including on a reconnect or a login change, and on restart.
+session closes, including on a reconnect or a login change, when an
+`edit_draft` with its ID finds that login no longer current, and on restart.
 A paired Mac's batch also works only while the Mac's
 `draft.upload` grant does: once the owner revokes it or it ends, the ID
 returns `not_found` before any Bridge command, and the next upload may take
@@ -2699,18 +2700,22 @@ without changing its expiry:
   names of the replacement alike in any case, whether kept, generated or
   uploaded
 - `bounds_exceeded` for more than ten kept and uploaded files together
-- `stale_id` for a `messageId` or `keep` this process did not issue
+- `stale_id` for a `messageId` or `keep` this process did not issue, or issued
+  before the Bridge login changed
+- `unsupported` for a server without `MOVE`
 - `not_found` for an ID that does not name the live batch
 - `sender_not_approved`, `busy`, and `access_denied` for a grant that is missing
   or lapses before Croton takes the batch
-- `timed_out`, `canceled` or `unavailable` while the edit waits for its Bridge
-  session
+- `timed_out` or `canceled` while the edit waits for its Bridge session
 
-Once the edit holds its Bridge session, Croton checks the ID, session, expiry
-and any upload grant, then the caller's grants, and takes the batch before it
-selects any mailbox. Every later refusal or outcome spends the ID,
-including a `messageId` whose draft is gone or that predates a login change, a
-server without `MOVE`, a `keep` whose name or type does
+Once the edit holds its Bridge session, Croton checks that the login is still
+current, then the draft ID and `MOVE`, then the upload ID, session and any upload
+grant, then the caller's grants and last the expiry, and takes the batch before
+it selects any mailbox. If the login is no longer current or the bound session closed, the call returns
+`unavailable` and the batch, which no call can use again, leaves the slot, so the
+files can be staged anew. Every later refusal or outcome spends the ID,
+including a `messageId` whose draft is gone, Drafts or Trash that Croton cannot
+identify, a `keep` whose name or type does
 not match the original, a grant lost after that and a replacement over the
 encoded limit. The edit
 runs only on the login and session the batch was bound to: if the login changes
@@ -2893,7 +2898,9 @@ the draft, and no other grant unless the call has an `uploadId`. As for `create_
 gets `access_denied` before Croton takes the write slot or sends any Bridge
 command. Croton checks both grants again each time the edit gets a Bridge
 session, before it selects any mailbox, so a client that loses either while
-waiting for one also gets `access_denied` and nothing is saved. It checks
+waiting for one also gets `access_denied`, unless its `messageId` is from before
+a login change (`stale_id`) or the server lacks `MOVE` (`unsupported`), and
+nothing is saved. It checks
 once more after both writes, before returning the ID. If either is gone by
 that last check, both outcomes stand and only the ID is withheld. With an
 `uploadId`, each of these checks covers the `create_draft` grant too.

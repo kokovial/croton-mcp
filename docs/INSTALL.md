@@ -846,8 +846,10 @@ path, a URL or file bytes.
   already on the Linux host that runs `serve` can be staged
   [there](#stage-files-on-the-linux-host), with mail writes on and
   `--local-upload` but without a tailnet. Each upload returns one
-  `uploadId`, which `create_draft` over HTTP uses once. Stdio takes no
-  upload.
+  `uploadId`, which `create_draft` or `edit_draft` over HTTP uses once.
+  `edit_draft` adds the files while it replaces a draft, and needs a client
+  with `mail.organize`, or with both `mail.organize.replace_drafts` and
+  `mail.draft` (see [MCP.md](MCP.md#edit_draft)). Stdio takes no upload.
 
 Either way, a draft holds one to ten files. The complete encoded draft, with
 its headers, text, MIME delimiters and base64 file bodies, must fit within
@@ -878,8 +880,9 @@ in the order your browser sent them, with its name, decoded size and
 SHA-256, then one expiry and one upload ID for all of them. Give that ID to
 your MCP client yourself, with the exact draft you approve: one client with
 `mail.organize` or `mail.draft` can then save the files, in the listed order, in one new
-draft with `create_draft` (see [MCP.md](MCP.md#create_draft)). The ID cannot
-send the draft. Croton checks the Host, TLS, your device and the page's exact
+draft with `create_draft` (see [MCP.md](MCP.md#create_draft)), or one that may
+use `edit_draft` with an upload can add them to the replacement of a draft. The
+ID cannot send the draft. Croton checks the Host, TLS, your device and the page's exact
 `Origin` on every upload, keeps the files only in memory and holds one upload
 at a time: another upload is refused, not swapped in, until the waiting files
 are used, expire after 15 minutes, or are dropped because Bridge disconnects
