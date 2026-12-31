@@ -439,12 +439,12 @@ func TestDigestSenderSummary(t *testing.T) {
 	for _, from := range ranked[:10] {
 		senders = append(senders, fmt.Sprintf(`{"from":"%s","count":1}`, from))
 	}
-	want := `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":14,"ungrouped":3,"senders":[` + strings.Join(senders, ",") + `]}`
+	want := `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":14,"ungrouped":3,"senders":[` + strings.Join(senders, ",") + `],"truncated":false}`
 	if got := summarize(items...); got != want {
 		t.Fatalf("summary = %s, want %s", got, want)
 	}
 
-	if got, want := summarize(), `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":0,"ungrouped":0,"senders":[]}`; got != want {
+	if got, want := summarize(), `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":0,"ungrouped":0,"senders":[],"truncated":false}`; got != want {
 		t.Fatalf("empty summary = %s, want %s", got, want)
 	}
 
@@ -452,7 +452,7 @@ func TestDigestSenderSummary(t *testing.T) {
 	// higher count outranks byte order.
 	large := sent("a")
 	large.Subject = strings.Repeat("s", maxToolResultBytes/10)
-	if got, want := summarize(append(slices.Repeat([]bridge.MessageMetadata{large}, 49), sent("Z"))...), `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":50,"ungrouped":0,"senders":[{"from":"a","count":49},{"from":"Z","count":1}]}`; got != want {
+	if got, want := summarize(append(slices.Repeat([]bridge.MessageMetadata{large}, 49), sent("Z"))...), `{"mailbox":"INBOX","totalMessages":0,"unseenCount":0,"sampled":50,"ungrouped":0,"senders":[{"from":"a","count":49},{"from":"Z","count":1}],"truncated":false}`; got != want {
 		t.Fatalf("large summary = %s, want %s", got, want)
 	}
 }

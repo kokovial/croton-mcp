@@ -3263,7 +3263,7 @@ With `senderSummaryOnly` true, the same reads answer who sent the sampled
 mail, with no subject, message ID or other per-message field:
 
 ```json
-{"mailbox": "INBOX", "totalMessages": 40, "unseenCount": 12, "sampled": 5, "ungrouped": 1, "senders": [{"from": "News <news@example.test>", "count": 3}, {"from": "ada@example.test", "count": 1}]}
+{"mailbox": "INBOX", "totalMessages": 40, "unseenCount": 12, "sampled": 5, "ungrouped": 1, "senders": [{"from": "News <news@example.test>", "count": 3}, {"from": "ada@example.test", "count": 1}], "truncated": false}
 ```
 
 `sampled` is the number of messages ordinary mode would select, at most
@@ -3271,8 +3271,8 @@ mail, with no subject, message ID or other per-message field:
 `from` text, highest `count` first, then by ascending UTF-8 bytes, and lists at
 most ten. Messages from any further sender count only in `sampled`. `ungrouped`
 counts messages whose `from` is missing, blank or cut to its byte bound.
-`truncated` keeps its meaning above and says nothing about the ten-sender
-limit. The senders are labels the senders supplied, not verified people: one
+`truncated` keeps its meaning above, is always present here, even when false,
+and says nothing about the ten-sender limit. The senders are labels the senders supplied, not verified people: one
 person writing under two names is two entries. The counts cover this sample,
 not the mailbox.
 

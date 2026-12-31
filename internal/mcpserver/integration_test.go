@@ -562,13 +562,16 @@ func TestDigestLimit(t *testing.T) {
 	from := []string{"b@croton.test", "a@croton.test", "b@croton.test", "a@croton.test", "c@croton.test"}
 	for _, tc := range []struct {
 		name      string
+		first     uint32 // lowest UID
 		messages  int
 		arguments map[string]any
 		sampled   int
+		truncated bool
 		want      string
 	}{
-		{"Sender summary/five messages, limit omitted", 5, map[string]any{}, 5, `{"mailbox":"INBOX","totalMessages":5,"unseenCount":5,"sampled":5,"ungrouped":0,"senders":[{"from":"a@croton.test","count":2},{"from":"b@croton.test","count":2},{"from":"c@croton.test","count":1}],"truncated":true}`},
-		{"Sender summary/limit three of forty", 40, map[string]any{"limit": 3}, 3, `{"mailbox":"INBOX","totalMessages":40,"unseenCount":40,"sampled":3,"ungrouped":0,"senders":[{"from":"a@croton.test","count":1},{"from":"b@croton.test","count":1},{"from":"c@croton.test","count":1}],"truncated":true}`},
+		{"Sender summary/five messages, complete", 1, 5, map[string]any{}, 5, false, `{"mailbox":"INBOX","totalMessages":5,"unseenCount":5,"sampled":5,"ungrouped":0,"senders":[{"from":"a@croton.test","count":2},{"from":"b@croton.test","count":2},{"from":"c@croton.test","count":1}],"truncated":false}`},
+		{"Sender summary/five messages, older UIDs unexamined", 7511, 5, map[string]any{}, 5, true, `{"mailbox":"INBOX","totalMessages":5,"unseenCount":5,"sampled":5,"ungrouped":0,"senders":[{"from":"a@croton.test","count":2},{"from":"b@croton.test","count":2},{"from":"c@croton.test","count":1}],"truncated":true}`},
+		{"Sender summary/limit three of forty", 7511, 40, map[string]any{"limit": 3}, 3, true, `{"mailbox":"INBOX","totalMessages":40,"unseenCount":40,"sampled":3,"ungrouped":0,"senders":[{"from":"a@croton.test","count":1},{"from":"b@croton.test","count":1},{"from":"c@croton.test","count":1}],"truncated":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -576,7 +579,7 @@ func TestDigestLimit(t *testing.T) {
 			inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
 			for index := range tc.messages {
 				inbox.Messages = append(inbox.Messages, testkit.MessageSeed{
-					UID:          7511 + uint32(index),
+					UID:          tc.first + uint32(index),
 					Body:         "From: " + from[index%len(from)] + "\r\nSubject: Synthetic digest\r\n\r\nSynthetic digest body.\r\n",
 					InternalDate: time.Now().UTC(),
 				})
@@ -614,7 +617,7 @@ func TestDigestLimit(t *testing.T) {
 			if err := json.Unmarshal([]byte(omitted), &digest); err != nil {
 				t.Fatal(err)
 			}
-			if len(digest.Candidates) != tc.sampled || digest.TotalMessages != tc.messages || digest.UnseenCount != tc.messages || !digest.Truncated {
+			if len(digest.Candidates) != tc.sampled || digest.TotalMessages != tc.messages || digest.UnseenCount != tc.messages || digest.Truncated != tc.truncated {
 				t.Fatalf("ordinary result = %s", omitted)
 			}
 			explicit, off := call(false)

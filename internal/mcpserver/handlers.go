@@ -1171,7 +1171,7 @@ type digestSender struct {
 }
 
 // digestSendersResult is the senderSummaryOnly result. Truncated describes the
-// sample, never the maxDigestSenders cut.
+// sample, never the maxDigestSenders cut, and is present even when false.
 type digestSendersResult struct {
 	Mailbox       string         `json:"mailbox"`
 	TotalMessages int            `json:"totalMessages"`
@@ -1179,7 +1179,7 @@ type digestSendersResult struct {
 	Sampled       int            `json:"sampled"`
 	Ungrouped     int            `json:"ungrouped"`
 	Senders       []digestSender `json:"senders"`
-	Truncated     bool           `json:"truncated,omitempty"`
+	Truncated     bool           `json:"truncated"`
 }
 
 // rankDigestSenders counts candidates by exact From string, most frequent
