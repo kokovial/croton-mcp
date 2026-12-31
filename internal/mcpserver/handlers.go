@@ -67,18 +67,15 @@ func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage
 		return nil, errInvalidArgument
 	}
 	counted := input.CountsForMany
-	switch {
-	case input.CountsFor != nil:
+	if input.CountsFor != nil {
 		// countsForMany replaces countsFor rather than adding to it, even an
 		// empty one.
-		if input.CountsForMany != nil || !validMailboxArgument(*input.CountsFor) {
+		if counted != nil || !validMailboxArgument(*input.CountsFor) {
 			return nil, errInvalidArgument
 		}
 		counted = []string{*input.CountsFor}
-	case input.CountsForMany != nil:
-		if len(input.CountsForMany) < minCountedFolders || !validFolderNames(arguments, input.CountsForMany, maxCountedFolders) {
-			return nil, errInvalidArgument
-		}
+	} else if counted != nil && (len(counted) < minCountedFolders || !validFolderNames(arguments, counted, maxCountedFolders)) {
+		return nil, errInvalidArgument
 	}
 	if counted != nil {
 		counts, err := deps.Mail.FolderCounts(ctx, counted...)
