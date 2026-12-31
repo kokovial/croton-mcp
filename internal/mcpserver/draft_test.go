@@ -568,16 +568,10 @@ func TestCreateDraft(t *testing.T) {
 		drafter := seenClient(t, server, "drafter.test", "2026-07-28")
 		reader := seenClient(t, server, "draft.test", "2026-07-28")
 
-		if !uploads.Reserve() {
-			t.Fatal("the upload slot is taken")
-		}
-		upload, ok := uploads.Keep(t.Context(), []string{"report.pdf"}, [][]byte{[]byte("synthetic report")}, nil)
-		if !ok {
-			t.Fatal("the upload was not kept")
-		}
+		uploadID := stageBatch(t, uploads, []sentFile{{filename: "report.pdf", content: []byte("synthetic report")}})
 		f.takeLog()
 		args := receiptArgs("Hello", "Text")
-		args["uploadId"] = upload.ID
+		args["uploadId"] = uploadID
 		requireToolError(t, callTool(t, drafter, createDraftTool, args), errAccessDenied)
 		requireToolError(t, callTool(t, drafter, createDraftTool, receiptArgs("Hello", "Text")), errAccessDenied)
 		f.requireNoBridge(t, "returnId without mail.read")
@@ -636,7 +630,7 @@ func TestCreateDraft(t *testing.T) {
 			requireRemoteOutcome(t, callTool(t, reader, createDraftTool, receiptArgs("Hello", "Text")), "accepted")
 			f.requireOneAppend(t)
 		}
-		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), upload.ID) {
+		if strings.Contains(audit.String(), id) || strings.Contains(audit.String(), uploadID) {
 			t.Fatal("audit carried an identifier")
 		}
 	})

@@ -229,16 +229,12 @@ func takeForEdit(mail *bridge.Adapter, uploads *DraftUploads, message *forwardPr
 	if len(kept)+len(names) > maxDraftFiles {
 		return nil, errBoundsExceeded
 	}
-	parts := make([]string, len(kept))
+	partIDs := make([]string, len(kept))
 	for index, file := range kept {
-		part, issued := mail.AttachmentPartKey(file.Keep)
-		switch {
-		case !issued:
-			return nil, errStaleID
-		case slices.Contains(parts[:index], part):
-			return nil, errInvalidArgument
-		}
-		parts[index] = part
+		partIDs[index] = file.Keep
+	}
+	if code = distinctParts(mail, partIDs); code != "" {
+		return nil, code
 	}
 	headers, code := keptFileHeaders(kept, names)
 	if code != "" {

@@ -123,6 +123,21 @@ func (f *forwardFixture) requireEditRefused(t *testing.T, want []string) {
 	}
 }
 
+// requireReopenedFiles requires the listed fingerprints of a replacement to be
+// those of files, in order.
+func requireReopenedFiles(t *testing.T, listed []map[string]any, files []sentFile) {
+	t.Helper()
+	if len(listed) != len(files) {
+		t.Fatalf("%d files reopened, want %d", len(listed), len(files))
+	}
+	for index, file := range files {
+		sum := sha256.Sum256(file.content)
+		if got := listed[index]; got["filename"] != file.filename || got["contentType"] != file.contentType || got["sha256"] != hex.EncodeToString(sum[:]) {
+			t.Fatalf("file %d reopened as %v", index, got)
+		}
+	}
+}
+
 func TestEditDraftParts(t *testing.T) {
 	report, notes, substitute := exportPayload(700), []byte("synthetic notes\r\n"), []byte(strings.Repeat("synthetic substitute\r\n", 40))
 	two := []draftPart{filePart("report.pdf", "application/pdf", report), filePart("notes.txt", "text/plain", notes)}
@@ -226,17 +241,8 @@ func TestEditDraftParts(t *testing.T) {
 		literal := f.requireEditParts(t, f.wholeDraftReads(), f.editMoved()...)
 		g := draftFixture(t)
 		g.serveSavedDraft(t, literal)
-		reopened := listFingerprints(t, g.client, g.draftID(t, g.client))
-		want := []sentFile{{"payload.bin", "application/octet-stream", payload}, {"attachment-2.bin", "application/octet-stream", report}}
-		if len(reopened) != len(want) {
-			t.Fatal("the replacement lost a file")
-		}
-		for index, file := range want {
-			sum := sha256.Sum256(file.content)
-			if reopened[index]["filename"] != file.filename || reopened[index]["contentType"] != file.contentType || reopened[index]["sha256"] != hex.EncodeToString(sum[:]) {
-				t.Fatalf("file %d reopened as %v", index, reopened[index])
-			}
-		}
+		requireReopenedFiles(t, listFingerprints(t, g.client, g.draftID(t, g.client)),
+			[]sentFile{{"payload.bin", "application/octet-stream", payload}, {"attachment-2.bin", "application/octet-stream", report}})
 
 		// Without filename, a first kept file still saves as
 		// attachment-1.bin.
@@ -341,16 +347,7 @@ func TestEditDraftParts(t *testing.T) {
 		g := draftFixture(t)
 		g.useDraftSenders(t, aliasSender)
 		g.serveSavedDraft(t, literal)
-		reopened := listFingerprints(t, g.client, g.draftID(t, g.client))
-		if len(reopened) != len(want) {
-			t.Fatal("the replacement lost a file")
-		}
-		for index, file := range want {
-			sum := sha256.Sum256(file.content)
-			if reopened[index]["filename"] != file.filename || reopened[index]["contentType"] != file.contentType || reopened[index]["sha256"] != hex.EncodeToString(sum[:]) {
-				t.Fatalf("file %d reopened as %v", index, reopened[index])
-			}
-		}
+		requireReopenedFiles(t, listFingerprints(t, g.client, g.draftID(t, g.client)), want)
 
 		// A .pdf or .PNG stored as application/octet-stream is not approved
 		// as application/pdf or image/png, nor a PDF or PNG under another
@@ -566,15 +563,10 @@ func TestEditDraftParts(t *testing.T) {
 		requireFiles(t, requireComposedParts(t, appended[1], uploadTo...), want)
 		var reopened wireFingerprints
 		decodeResult(t, callTool(t, session, "list_attachments", fingerprintArgs(id)), &reopened)
-		if id == saved || reopened.UIDValidity != 9100 || reopened.UID != 2 || len(reopened.Attachments) != len(want) {
-			t.Fatalf("reopened UID %d of %d with %d files", reopened.UID, reopened.UIDValidity, len(reopened.Attachments))
+		if id == saved || reopened.UIDValidity != 9100 || reopened.UID != 2 {
+			t.Fatalf("reopened UID %d of %d", reopened.UID, reopened.UIDValidity)
 		}
-		for index, file := range want {
-			sum := sha256.Sum256(file.content)
-			if got := reopened.Attachments[index]; got["filename"] != file.filename || got["contentType"] != file.contentType || got["sha256"] != hex.EncodeToString(sum[:]) {
-				t.Fatalf("file %d reopened as %v", index, got)
-			}
-		}
+		requireReopenedFiles(t, reopened.Attachments, want)
 		if drafts, _ := server.MailboxSnapshot("Entw&APw-rfe"); len(drafts.Messages) != 1 {
 			t.Fatalf("Drafts holds %d messages, want only the replacement", len(drafts.Messages))
 		}
