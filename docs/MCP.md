@@ -3441,10 +3441,13 @@ With `excludeRead` true, messages whose `readState` is `read` are left out of
 the page; `unread` and `unknown` ones stay, in the same order. It adds no
 `SEARCH` and changes no flag. `limit` still bounds the messages examined, not
 the ones returned, so a page whose messages were all read is empty, with
-`truncated` true when more remain. `nextCursor` moves past the excluded
-messages: a later call from it without `excludeRead` does not bring them back.
-A call without `cursor` still only records where INBOX ends and returns no
-older unread mail.
+`truncated` true when more remain. `nextCursor` moves past every message
+examined, excluded ones included, unless output shrinking dropped messages;
+then it stops just above the last message kept, and the next call examines
+everything after that again, read mail included. A later call without
+`excludeRead` does not bring back an excluded message whose UID the cursor has
+moved past, but can return one it has not. A call without `cursor` still only
+records where INBOX ends and returns no older unread mail.
 
 The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
 unchecked UID and the Bridge login generation. One from another Croton run,
