@@ -397,6 +397,23 @@ func TestGetThreadOmitsUnreadableSiblingsByReasonOnly(t *testing.T) {
 		t.Fatalf("thread = %+v, unavailable %s", thread, reasons)
 	}
 
+	// With includeReadState a node without known flags says unknown, and an
+	// omitted member still shows its reason alone.
+	seen := mail.headers["opaque-target"]
+	seen.Metadata.ReadState = bridge.ReadStateRead
+	mail.headers["opaque-target"] = seen
+	call := func(name string, arguments map[string]any, target any) {
+		result := callTool(t, session, name, arguments)
+		decodeResult(t, result, target)
+		text := resultText(t, result)
+		if !strings.Contains(text, `"unavailableMembers":`+string(reasons)) || strings.Contains(text, "opaque-stale") || strings.Contains(text, "opaque-malformed") || strings.Contains(text, "opaque-zero") {
+			t.Fatalf("thread = %s, want omissions by reason only", text)
+		}
+	}
+	if states := threadReadStates(t, call, readCalls["get_thread"]); !maps.Equal(states, map[string]string{"INBOX/5": "read", "INBOX/1": "unknown"}) {
+		t.Fatalf("read states = %v, want the target read and its sibling unknown", states)
+	}
+
 	// Failed attempts spend the sibling budget: maxMessages=3 allows the
 	// target read plus two sibling attempts, however many siblings are stale.
 	stale := &fakeMail{headers: mail.headers, headerErr: map[string]error{}}
