@@ -206,22 +206,16 @@ func TestOrganizeScopes(t *testing.T) {
 		})
 	})
 
-	// A reader that can edit drafts but not create them is told so, with no
-	// upload route or limit, though the listener has every route.
-	t.Run("Staged", func(t *testing.T) {
-		server, _ := fullDraftEndpoint(t, draftFixture(t), nil, full)
-		session := seenClient(t, server, "mail.read,mail.organize.replace_drafts", "2026-07-28")
-		requireStatus(t, session, false, true, false, "")
-	})
-
 	t.Run("Limits", func(t *testing.T) {
-		// Every other writer is refused and audited before Bridge or SMTP.
+		// Every other writer is refused and audited before Bridge or SMTP. No
+		// scope is told of the listener's upload routes, not even with edit_draft.
 		t.Run("Writers", func(t *testing.T) {
 			f := draftFixture(t)
 			var audit auditLog
 			server, p := fullDraftEndpoint(t, f, audit.Auditor(), full)
 			for scope, tools := range narrowTools {
 				session := seenClient(t, server, "mail.read,"+scope, "2026-07-28")
+				requireStatus(t, session, false, slices.Contains(tools, editDraftTool), false, "")
 				withheld := slices.DeleteFunc(slices.Clone(scopedWriters), func(name string) bool { return slices.Contains(tools, name) })
 				requireWithheld(t, f, p, &audit, session, withheld, nil)
 			}

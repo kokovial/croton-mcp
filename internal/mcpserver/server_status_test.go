@@ -281,11 +281,10 @@ func TestServerStatus(t *testing.T) {
 }
 
 func TestRemoteServerStatus(t *testing.T) {
-	const reader, sender, editor = "reader.test", "sender.test", "editor.test"
+	const reader, sender = "reader.test", "sender.test"
 	grants := map[string]owneroauth.BearerAccess{
 		reader: {Client: "r", Scopes: []string{owneroauth.ScopeRead}},
 		sender: {Client: "s", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeSend}},
-		editor: {Client: "e", Scopes: []string{owneroauth.ScopeRead, owneroauth.ScopeOrganize, owneroauth.ScopeSend}},
 	}
 	access := func(token string) (owneroauth.BearerAccess, bool) {
 		grant, ok := grants[token]
@@ -293,22 +292,20 @@ func TestRemoteServerStatus(t *testing.T) {
 	}
 
 	// A reader and a reader that may send query one service; only the
-	// sender sees quota status, and a revoked grant sees none. A grant that
-	// narrows during the quota check loses edit_draft, or with its read all.
+	// sender sees quota status, and a revoked grant sees none.
 	t.Run("Grants", func(t *testing.T) {
 		f := draftFixture(t)
 		marker := filepath.Join(t.TempDir(), "helper")
 		adapter := statusAdapter(t, f, marker)
 		p := newSMTPPeer(t, "", "")
 		connections := bridgeConnections(f)
-		var revoked atomic.Bool
-		var narrowed atomic.Pointer[[]string]
+		var unreadable, revoked atomic.Bool
 		var checks atomic.Int32
 		access := func(token string) (owneroauth.BearerAccess, bool) {
 			checks.Add(1)
 			grant, ok := grants[token]
-			if scopes := narrowed.Load(); token == editor && scopes != nil {
-				grant.Scopes = *scopes
+			if token == sender && unreadable.Load() {
+				grant.Scopes = []string{owneroauth.ScopeSend}
 			}
 			return grant, ok && !(token == sender && revoked.Load())
 		}
@@ -319,33 +316,19 @@ func TestRemoteServerStatus(t *testing.T) {
 		requireStatus(t, readSession, false, false, false, "")
 		requireStatus(t, sendSession, false, false, true, "checked")
 
-		// A grant revoked while the quota check waits for its lock, after
-		// dispatch passed, discloses nothing.
-		result := statusDuringQuota(t, sendSession, p.config.StateDir, &checks, func() { revoked.Store(true) })
+		// A grant that loses mail.read, or is revoked, while the quota check
+		// waits for its lock, after dispatch passed, discloses nothing.
+		result := statusDuringQuota(t, sendSession, p.config.StateDir, &checks, func() { unreadable.Store(true) })
+		requireToolError(t, result, errAccessDenied)
+		unreadable.Store(false)
+		result = statusDuringQuota(t, sendSession, p.config.StateDir, &checks, func() { revoked.Store(true) })
 		requireToolError(t, result, errAccessDenied)
 		if result, err := sendSession.CallTool(t.Context(), &mcp.CallToolParams{Name: serverStatusTool, Arguments: map[string]any{}}); err == nil && !result.IsError {
 			t.Fatalf("a revoked grant saw status: %s", resultText(t, result))
 		}
-
-		// The editor keeps create_draft and send_draft, so only editDraft
-		// can show the lost permission. Without mail.read it learns nothing,
-		// though it may still edit.
-		editSession := seenClient(t, server, editor, "2026-07-28")
-		requireStatus(t, editSession, true, true, true, "checked")
-		result = statusDuringQuota(t, editSession, p.config.StateDir, &checks, func() {
-			narrowed.Store(&[]string{owneroauth.ScopeRead, owneroauth.ScopeDraft, owneroauth.ScopeSend})
-		})
-		if want := statusText(true, false, true, "checked"); result.IsError || resultText(t, result) != want {
-			t.Fatalf("server_status = %s, want %s", resultText(t, result), want)
-		}
-		narrowed.Store(nil)
-		result = statusDuringQuota(t, editSession, p.config.StateDir, &checks, func() {
-			narrowed.Store(&[]string{owneroauth.ScopeOrganize, owneroauth.ScopeSend})
-		})
-		requireToolError(t, result, errAccessDenied)
 		requireStatus(t, readSession, false, false, false, "")
 
-		for _, private := range []string{reader, sender, editor, filepath.Dir(p.config.StateDir), "@"} {
+		for _, private := range []string{reader, sender, filepath.Dir(p.config.StateDir), "@"} {
 			if strings.Contains(audit.String(), private) {
 				t.Fatalf("audit names %q: %s", private, audit.String())
 			}

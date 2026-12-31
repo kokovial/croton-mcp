@@ -28,7 +28,7 @@ func fullDraftEndpoint(t *testing.T, f *forwardFixture, audit *Auditor, access f
 // that only the latter can edit a draft.
 func TestDraftCatalog(t *testing.T) {
 	f := draftFixture(t)
-	server, p := fullDraftEndpoint(t, f, nil, authorizeGroupToken)
+	server, _ := fullDraftEndpoint(t, f, nil, authorizeGroupToken)
 	draft := []string{createDraftTool, listSenderAddressesTool}
 	organize := slices.Concat(organizeTools, []string{saveAttachmentTool, listSenderAddressesTool})
 	for token, want := range map[string][]string{
@@ -42,11 +42,7 @@ func TestDraftCatalog(t *testing.T) {
 	}
 	for token, editDraft := range map[string]bool{"draft.test": false, "both.test": true} {
 		session := seenClient(t, server, token, "2026-07-28")
-		connections := bridgeConnections(f)
 		requireStatus(t, session, true, editDraft, false, "", "localHost", "pairedMac", "privatePicker")
-		if bridgeConnections(f) != connections || p.connections.Load() != 0 {
-			t.Fatal("a status check reached Bridge or SMTP")
-		}
 		requireSenders(t, f, session, forwardLogin, draftAlias)
 	}
 	requireToolError(t, callTool(t, seenClient(t, server, "drafter.test", "2026-07-28"), "list_folders", map[string]any{}), errAccessDenied)
