@@ -635,7 +635,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `linkHostsOnly` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms), `includeMatchExcerpt` (default false; true only with `findText`); at most one of `includeLinks` true, `linkHostsOnly` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
-| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
+| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false), `countsOnly` (default false) |
 | `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) and `selectableOnly` (default false) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` or `selectableOnly` |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSender` (1–255 bytes, not blank) |
 | `server_status` | none |
@@ -3791,7 +3791,27 @@ changes no flag and does not filter or reorder nodes. The states do add to the
 answer's size: one that passes the 100,000-byte output limit because of them is
 shortened like any other, which can drop `unavailableMembers` entries and later
 nodes and sets `truncated`. Omitted members get no state, and nothing is
-counted.
+counted without `countsOnly`.
+
+With `countsOnly: true`, the result is
+`{"read", "unread", "unknown", "truncated"}`, plus `sentStatus`,
+`extraFolderStatuses` and `unavailableMembers` when they apply: how many
+messages have each `readState`, and no sender, subject or message ID.
+`truncated` is always present, `false` included. `includeReadState` is not
+needed and changes nothing here. Croton still reads the same headers from
+Bridge, with the same commands, and counting marks nothing as read. A null or
+non-boolean `countsOnly`, or with `countsOnly` any argument spelled in another
+case, returns `invalid_argument` before any Bridge read.
+
+- The counts cover only the messages `get_thread` would have listed in this
+  call with `includeReadState: true`, after any output shortening, so they are
+  not conversation totals. The target counts too, unless that shortening drops
+  it. `unread` 0 does not mean the conversation has no unread mail when
+  `truncated` is true, a folder was not searched or `unknown` is not 0.
+- Without `includeSent` or `extraFolders`, only same-subject messages in the
+  target's own folder are counted, some of which may be unrelated.
+- A message stored in several searched folders counts once in each.
+- Omitted members are not counted, not even in `unknown`.
 
 A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |

@@ -40,6 +40,7 @@ func recheckCalls(anchor string) []recheckCall {
 		{"Thread", "get_thread", runGetThread, map[string]any{"messageId": anchor}},
 		{"Sent", "get_thread", runGetThread, map[string]any{"messageId": anchor, "includeSent": true}},
 		{"Extra", "get_thread", runGetThread, map[string]any{"messageId": anchor, "extraFolders": []string{"Archive", "Folders/Tax"}}},
+		{"Counts", "get_thread", runGetThread, map[string]any{"messageId": anchor, "includeSent": true, "countsOnly": true}},
 		{"Digest", "select_digest_candidates", runSelectDigestCandidates, map[string]any{"mailbox": "INBOX"}},
 		{"Senders", "select_digest_candidates", runSelectDigestCandidates, map[string]any{"mailbox": "INBOX", "senderSummaryOnly": true}},
 	}

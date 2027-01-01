@@ -102,13 +102,14 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "get_thread",
-			description: "Resolve the local conversation thread around one message using bounded read-only fetches. By default it gathers same-subject messages in the message's own mailbox. With includeSent true or extraFolders it instead gathers only messages linked to it by Message-ID, In-Reply-To or References, never by subject: in its own mailbox, then with includeSent in the mailbox the server marks as Sent, so a reply whose subject changed is found, then in each of extraFolders, 1 to 3 exact mailbox names from list_folders, such as a folder where replies were filed. sentStatus and extraFolderStatuses, in request order, say whether each was searched, skipped, unavailable or timed_out. With includeReadState true, each returned node also carries readState, read, unread or unknown, from its own copy's flags; nothing is marked read.",
+			description: "Resolve the local conversation thread around one message using bounded read-only fetches. By default it gathers same-subject messages in the message's own mailbox. With includeSent true or extraFolders it instead gathers only messages linked to it by Message-ID, In-Reply-To or References, never by subject: in its own mailbox, then with includeSent in the mailbox the server marks as Sent, so a reply whose subject changed is found, then in each of extraFolders, 1 to 3 exact mailbox names from list_folders, such as a folder where replies were filed. sentStatus and extraFolderStatuses, in request order, say whether each was searched, skipped, unavailable or timed_out. With includeReadState true, each returned node also carries readState, read, unread or unknown, from its own copy's flags; nothing is marked read. countsOnly true returns no messages, senders, subjects or IDs, only how many messages are read, unread and unknown, with truncated, always present, and sentStatus, extraFolderStatuses and unavailableMembers when they apply; includeReadState is not needed. The counts cover only the messages get_thread would have listed in this call, normally the target too, so they are not conversation totals: unread 0 does not mean the conversation has no unread mail when truncated is true, a folder was not searched or unknown is not 0. Without includeSent or extraFolders, only same-subject messages in the target's own mailbox are counted, some of which may be unrelated. A message stored in several searched folders counts once in each. Counting marks nothing as read.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"messageId":        stringSchema(maxMessageIDArgumentBytes),
 				"maxMessages":      integerSchema(1, maxThreadMessages),
 				"includeSent":      booleanSchema(),
 				"extraFolders":     mailboxListSchema(maxThreadExtraFolders),
 				"includeReadState": booleanSchema(),
+				"countsOnly":       booleanSchema(),
 			}, []string{"messageId"}),
 			run: runGetThread,
 		},
