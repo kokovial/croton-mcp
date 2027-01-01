@@ -106,10 +106,8 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 // whether it is normal, plain or simple, the formats a new message sent
 // without a draft takes.
 func immediateFormat(format *string) (string, bool) {
-	if format == nil {
-		return "normal", true
-	}
-	return *format, *format == "normal" || *format == "plain" || *format == "simple"
+	approved, known := normalPlainFormat(format)
+	return approved, known || approved == "simple"
 }
 
 // normalHTML renders body, with CRLF line ends, as escaped literal lines
