@@ -79,11 +79,11 @@ func arrivalUIDs(page arrivalsPage) []uint32 {
 }
 
 // checkArrivals calls check_inbox_arrivals and requires a result within the
-// tool output cap.
+// tool output cap and without the senderContains key.
 func checkArrivals(t *testing.T, session *mcp.ClientSession, args map[string]any) arrivalsPage {
 	t.Helper()
 	result := callTool(t, session, checkInboxArrivalsTool, args)
-	if text := resultText(t, result); len(text) > maxToolResultBytes || !strings.Contains(text, `"messages":[`) || !strings.Contains(text, `"truncated":`) {
+	if text := resultText(t, result); len(text) > maxToolResultBytes || !strings.Contains(text, `"messages":[`) || !strings.Contains(text, `"truncated":`) || strings.Contains(text, "senderCoverageIncomplete") {
 		t.Fatalf("arrivals result of %d bytes: %.200s", len(text), text)
 	}
 	var page arrivalsPage
@@ -402,12 +402,7 @@ func TestInboxArrivals(t *testing.T) {
 		for _, want := range [][]uint32{nil, {match}} {
 			args := map[string]any{"cursor": cursor, "limit": 2}
 			before := len(server.Commands())
-			result := callTool(t, session, checkInboxArrivalsTool, args)
-			if text := resultText(t, result); strings.Contains(text, "senderCoverageIncomplete") {
-				t.Fatalf("ordinary page = %s", text)
-			}
-			var ordinary arrivalsPage
-			decodeResult(t, result, &ordinary)
+			ordinary := checkArrivals(t, session, args)
 			commands := transcript(before)
 
 			before = len(server.Commands())
@@ -552,9 +547,7 @@ func TestInboxArrivals(t *testing.T) {
 		session := connectTestClient(t, Options{Mail: adapter})
 		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
 		subject := strings.Repeat("s", 5000)
-		if _, err := server.InsertMessage("INBOX", testkit.MessageSeed{Body: "Subject: " + subject + "\r\n\r\nSynthetic arrival\r\n"}); err != nil {
-			t.Fatal(err)
-		}
+		deliverBody(t, server, senderlessBody(subject))
 		page := checkArrivals(t, session, map[string]any{"cursor": cursor})
 		if len(page.Messages) != 1 || page.Truncated {
 			t.Fatalf("bounded page = %+v", page)
