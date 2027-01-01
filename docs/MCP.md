@@ -631,7 +631,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox) or `nameContains` (1–512 bytes, not blank); at most one of the three |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `participant` (1–1024 bytes, not blank; not with `sender`, `senderAny`, `to`, `cc` or `toOrCc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
@@ -827,6 +827,20 @@ or a value that is not a string fails with `invalid_argument` before any
 Bridge command. So does `toOrCc` spelled in another case, or beside any
 argument that is.
 
+`participant` finds mail involving someone on either side of a conversation:
+it keeps messages whose visible `From`, `To` or `Cc` header contains its one
+term, matched like `sender`, `to` and `cc`, as one nested `OR` of a `FROM`, a
+`TO` and a `CC` key in each window's `UID SEARCH`, so a message matching in
+several headers is one result. It never searches Bcc, so mail where the person
+was only a Bcc recipient is missed. The term is a substring, not an exact
+address, and senders supply these headers, so a match proves neither identity
+nor delivery. It combines by AND with every other filter: a message that
+`excludeSender` also matches is still dropped. `participant` with `sender`,
+`senderAny`, `to`, `cc` or `toOrCc`, even an empty one, an empty, blank or
+longer term, `null`, or a value that is not a string fails with
+`invalid_argument` before any Bridge command. So does `participant` spelled in
+another case, or beside any argument that is.
+
 `text` compares the encoded message, not the text a reader sees. A
 quoted-printable soft line break can split a word and base64 hides every
 word, so an empty result does not prove a word is absent. To check, search by
@@ -909,7 +923,7 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
-same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `excludeSender`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `seenOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `excludeSender`, `text`, `to`, `cc`, `toOrCc`, `participant`, `unreadOnly`, `seenOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
 page; an omitted `seenOnly` and false are the same filter; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
