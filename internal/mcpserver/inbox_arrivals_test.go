@@ -510,7 +510,7 @@ func TestInboxArrivals(t *testing.T) {
 	})
 
 	// Refused terms carry a valid cursor, so only senderContains can refuse
-	// them, and the longest term reaches Bridge.
+	// them, and the longest term reaches Bridge, even beside countsOnly false.
 	t.Run("SenderInput", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 		session := connectTestClient(t, Options{Mail: adapter})
@@ -538,7 +538,7 @@ func TestInboxArrivals(t *testing.T) {
 			t.Fatalf("refused terms reached Bridge: %v", got)
 		}
 
-		if page, text, _ := checkSender(t, session, map[string]any{"cursor": cursor}, strings.Repeat("é", 127)+"m"); !slices.Equal(arrivalUIDs(page), []uint32{uid}) {
+		if page, text, _ := checkSender(t, session, map[string]any{"cursor": cursor, "countsOnly": false}, strings.Repeat("é", 127)+"m"); !slices.Equal(arrivalUIDs(page), []uint32{uid}) {
 			t.Fatalf("255-byte term = %s, want UID %d", text, uid)
 		}
 	})
