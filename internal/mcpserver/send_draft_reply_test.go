@@ -11,6 +11,7 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -171,11 +172,7 @@ func TestSendDraftReply(t *testing.T) {
 		if n := len(fetched) - len(want); n < 0 || !slices.Equal(fetched[n:], want) || slices.Contains(fetched[:n], want[0]) {
 			t.Fatalf("Bridge commands = %q, want them to end with one read %q", fetched, want)
 		}
-		if after := s.Snapshot(); !slices.EqualFunc(before, after, func(a, b testkit.MailboxState) bool {
-			left, _ := json.Marshal(a)
-			right, _ := json.Marshal(b)
-			return string(left) == string(right)
-		}) {
+		if !reflect.DeepEqual(s.Snapshot(), before) {
 			t.Fatal("the send changed a flag, the draft or the original")
 		}
 
