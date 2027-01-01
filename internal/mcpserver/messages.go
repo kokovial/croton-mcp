@@ -286,7 +286,6 @@ func foldText(value string) string {
 	return strings.ToLower(collapseSpace(value))
 }
 
-// collapseSpace turns each run of whitespace in value into one space.
 func collapseSpace(value string) string {
 	var collapsed strings.Builder
 	spaced := false
