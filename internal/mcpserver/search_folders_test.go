@@ -85,6 +85,49 @@ func searchFolders(t *testing.T, session *mcp.ClientSession, arguments map[strin
 	return result
 }
 
+// countRow is the exact JSON of a countsOnly row. A negative count is a row
+// that was not counted, and a cursor is present only when it is not empty.
+func countRow(mailbox, status string, count int, truncated bool, cursor string, namesIncomplete bool) string {
+	row := fmt.Sprintf(`{"mailbox":%q,"status":%q`, mailbox, status)
+	if count >= 0 {
+		row += fmt.Sprintf(`,"pageCount":%d`, count)
+	}
+	if truncated {
+		row += `,"truncated":true`
+	}
+	if cursor != "" {
+		row += fmt.Sprintf(`,"nextCursor":%q`, cursor)
+	}
+	if namesIncomplete {
+		row += `,"attachmentNamesIncomplete":true`
+	}
+	return row + "}"
+}
+
+// requireFolderCounts calls search_folders with countsOnly and requires
+// exactly these rows and incomplete, so no result or message field.
+func requireFolderCounts(t *testing.T, session *mcp.ClientSession, arguments map[string]any, incomplete bool, rows ...string) {
+	t.Helper()
+	arguments = maps.Clone(arguments)
+	arguments["countsOnly"] = true
+	want := fmt.Sprintf(`{"folders":[%s],"incomplete":%t}`, strings.Join(rows, ","), incomplete)
+	if called := callTool(t, session, searchFoldersTool, arguments); called.IsError || resultText(t, called) != want {
+		t.Fatalf("counts = %.2000s, want %s", resultText(t, called), want)
+	}
+}
+
+// commandWords returns the sorted words of each command since before, without
+// its tag: the client sends FETCH items in no fixed order.
+func commandWords(server *testkit.Server, before int) []string {
+	var commands []string
+	for _, command := range server.Commands()[before:] {
+		words := strings.FieldsFunc(command.Raw, func(char rune) bool { return strings.ContainsRune(" ()\r\n", char) })[1:]
+		slices.Sort(words)
+		commands = append(commands, strings.Join(words, " "))
+	}
+	return commands
+}
+
 func folderUIDs(row wireFolderRow) []uint32 {
 	uids := []uint32{}
 	for _, item := range row.Results {
@@ -583,6 +626,175 @@ func TestSearchFolders(t *testing.T) {
 		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
 			t.Fatal("search_folders changed mailbox state")
 		}
+	})
+
+	// Counting returns each folder's page size and continuation in request
+	// order, and a cursor from either mode resumes in the other.
+	t.Run("Counts", func(t *testing.T) {
+		t.Parallel()
+
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		arguments := map[string]any{"mailboxes": []string{"Folders/Work", "INBOX"}, "limitPerFolder": 2}
+
+		// The ordinary page's cursors are the ones the counts carry.
+		first := searchFolders(t, session, arguments)
+		work, inbox := first.Folders[0].NextCursor, first.Folders[1].NextCursor
+		if work == "" || inbox == "" {
+			t.Fatalf("first page = %+v", first)
+		}
+		before := len(f.server.Commands())
+		requireFolderCounts(t, session, arguments, false,
+			countRow("Folders/Work", "searched", 2, true, work, false), countRow("INBOX", "searched", 2, true, inbox, false))
+		requireWire(t, f.server, before, false)
+
+		arguments["limitPerFolder"] = 5
+		arguments["cursors"] = []map[string]string{folderCursor("Folders/Work", work), folderCursor("INBOX", inbox)}
+		rest := searchFolders(t, session, arguments)
+		if fmt.Sprint(folderUIDs(rest.Folders[0]), folderUIDs(rest.Folders[1])) != "[1] [3 2 1]" || rest.Folders[0].Truncated || rest.Folders[1].Truncated {
+			t.Fatalf("rest = %+v", rest)
+		}
+		requireFolderCounts(t, session, arguments, false,
+			countRow("Folders/Work", "searched", 1, false, "", false), countRow("INBOX", "searched", 3, false, "", false))
+	})
+
+	// A file name past the attachment bound counts zero and says a match may
+	// be missing, and a missing mailbox is not counted at all.
+	t.Run("CountCoverage", func(t *testing.T) {
+		t.Parallel()
+
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}, bridge.BoundsPatch{MaxAttachmentCount: bridge.Int(2)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		requireFolderCounts(t, session, map[string]any{"mailboxes": []string{"Folders/Work", "Folders/Missing"}, "attachmentName": "invoice"}, true,
+			countRow("Folders/Work", "searched", 0, false, "", true), countRow("Folders/Missing", "unavailable", -1, false, "", false))
+	})
+
+	// Counting covers all of each adapter page where output shrinking cuts the
+	// ordinary one, with that page's cursor and the same Bridge commands.
+	t.Run("CountSize", func(t *testing.T) {
+		t.Parallel()
+
+		mailbox := func(name string, uidValidity uint32, count int) testkit.MailboxSeed {
+			messages := make([]testkit.MessageSeed, count)
+			for index := range messages {
+				messages[index] = testkit.MessageSeed{UID: uint32(index + 1), Body: selectedBody(fmt.Sprintf("%d %s", index+1, strings.Repeat("s", 9000)), "Synthetic")}
+			}
+			return testkit.MailboxSeed{Name: name, UIDValidity: uidValidity, Messages: messages}
+		}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("INBOX", 8411, 8), mailbox("Archive", 8412, 9)}}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		snapshot := f.server.Snapshot()
+
+		// One search_mail page of seven fits the output limit, so its cursor is
+		// the adapter's own.
+		cursors := map[string]string{}
+		for _, name := range []string{"Archive", "INBOX"} {
+			page := searchPage(t, session, map[string]any{"mailbox": name, "limit": 7})
+			if len(page.Results) != 7 || page.NextCursor == "" {
+				t.Fatalf("%s page = %d results, cursor %q", name, len(page.Results), page.NextCursor)
+			}
+			cursors[name] = page.NextCursor
+		}
+
+		arguments := map[string]any{"mailboxes": []string{"Archive", "INBOX"}, "limitPerFolder": 7}
+		before := len(f.server.Commands())
+		shrunk := searchFolders(t, session, arguments)
+		ordinary := commandWords(f.server, before)
+		if len(shrunk.Folders[0].Results)+len(shrunk.Folders[1].Results) >= 14 {
+			t.Fatal("the ordinary page was not shrunk")
+		}
+		before = len(f.server.Commands())
+		requireFolderCounts(t, session, arguments, false,
+			countRow("Archive", "searched", 7, true, cursors["Archive"], false), countRow("INBOX", "searched", 7, true, cursors["INBOX"], false))
+		if counted := commandWords(f.server, before); !slices.Equal(counted, ordinary) {
+			t.Fatalf("counting sent %q, want %q", counted, ordinary)
+		}
+
+		rest := searchFolders(t, session, map[string]any{"mailboxes": []string{"Archive", "INBOX"}, "limitPerFolder": 7,
+			"cursors": []map[string]string{folderCursor("Archive", cursors["Archive"]), folderCursor("INBOX", cursors["INBOX"])}})
+		if got := fmt.Sprint(folderUIDs(rest.Folders[0]), folderUIDs(rest.Folders[1])); got != "[2 1] [1]" {
+			t.Fatalf("rest = %s", got)
+		}
+		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
+			t.Fatal("counting changed mailbox state")
+		}
+	})
+
+	// Any countsOnly but an exact boolean is refused before Bridge, false
+	// answers with the bytes an omitted one does, and search_mail takes none.
+	t.Run("CountInput", func(t *testing.T) {
+		t.Parallel()
+
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		for _, field := range []string{`"countsOnly":null`, `"countsOnly":1`, `"countsOnly":"true"`, `"CountsOnly":true`, `"countsonly":true`} {
+			requireToolError(t, callTool(t, session, searchFoldersTool, json.RawMessage(`{"mailboxes":["INBOX"],`+field+`}`)), errInvalidArgument)
+		}
+		for _, field := range []string{`"countsOnly":true`, `"countsOnly":false`} {
+			requireToolError(t, callTool(t, session, "search_mail", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)), errInvalidArgument)
+		}
+		if commands := f.server.Commands(); len(commands) != 0 {
+			t.Fatalf("a refused countsOnly reached Bridge: %+v", commands)
+		}
+
+		arguments := map[string]any{"mailboxes": []string{"INBOX", "Folders/Missing"}, "limitPerFolder": 2}
+		if omitted := searchFolders(t, session, arguments); fmt.Sprint(folderUIDs(omitted.Folders[0])) != "[5 4]" {
+			t.Fatalf("omitted = %+v", omitted)
+		}
+		want := resultText(t, callTool(t, session, searchFoldersTool, arguments))
+		arguments["countsOnly"] = false
+		if got := resultText(t, callTool(t, session, searchFoldersTool, arguments)); got != want {
+			t.Fatalf("countsOnly false = %s, want %s", got, want)
+		}
+	})
+
+	// A stale, out-of-bounds, timed-out or skipped row is not counted and
+	// keeps the cursor the ordinary mode returns for it.
+	t.Run("CountStatuses", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}
+		release, _ := holdSlow(options, &server, &armed)
+		// A refused EXAMINE whose LIST passes two folders is out of bounds.
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{MaxFolderResults: bridge.Int(2)}, 0)
+		server = f.server
+		t.Cleanup(release)
+		// Only the call's deadline ends the held folder, so the last is skipped.
+		session := connectTestClient(t, Options{Mail: f.adapter, folderSearchTimeout: 20 * time.Second, foldersDeadline: 3 * time.Second})
+
+		mailboxes := []string{"INBOX", "Folders/Old", "Folders/Other", "Folders/Slow", "Folders/Work"}
+		given := map[string]string{}
+		var cursors []map[string]string
+		for _, mailbox := range mailboxes {
+			given[mailbox] = searchPage(t, session, map[string]any{"mailbox": mailbox, "limit": 1}).NextCursor
+			if given[mailbox] == "" {
+				t.Fatalf("%s page has no cursor", mailbox)
+			}
+			cursors = append(cursors, folderCursor(mailbox, given[mailbox]))
+		}
+		if err := f.server.ReplaceUIDValidity("Folders/Old", 9303); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.server.RemoveMailbox("Folders/Other"); err != nil {
+			t.Fatal(err)
+		}
+		armed.Store(true)
+
+		arguments := map[string]any{"mailboxes": mailboxes, "cursors": cursors}
+		ordinary := searchFolders(t, session, arguments)
+		if got := folderStatuses(ordinary); got != "searched stale_id bounds_exceeded timed_out skipped" || !ordinary.Incomplete {
+			t.Fatalf("statuses = %s, incomplete %v", got, ordinary.Incomplete)
+		}
+		if ordinary.Folders[1].NextCursor != "" || ordinary.Folders[2].NextCursor != given["Folders/Other"] || ordinary.Folders[3].NextCursor != given["Folders/Slow"] || ordinary.Folders[4].NextCursor != given["Folders/Work"] {
+			t.Fatalf("rows = %+v", ordinary.Folders)
+		}
+		rows := []string{countRow("INBOX", "searched", 4, false, "", false)}
+		for _, row := range ordinary.Folders[1:] {
+			rows = append(rows, countRow(row.Mailbox, row.Status, -1, false, row.NextCursor, false))
+		}
+		requireFolderCounts(t, session, arguments, true, rows...)
 	})
 
 	// Shrinking keeps every row and resumes a shrunk folder just below its

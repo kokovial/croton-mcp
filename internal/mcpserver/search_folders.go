@@ -45,18 +45,39 @@ type searchFoldersResult struct {
 	Incomplete bool                 `json:"incomplete"`
 }
 
+// folderCountResult is one requested folder's countsOnly row. PageCount is how
+// many results a searched row's page holds, zero included, and is absent from
+// any other row, which was not counted.
+type folderCountResult struct {
+	Mailbox                   string `json:"mailbox"`
+	Status                    string `json:"status"`
+	PageCount                 *int   `json:"pageCount,omitempty"`
+	Truncated                 bool   `json:"truncated,omitempty"`
+	NextCursor                string `json:"nextCursor,omitempty"`
+	AttachmentNamesIncomplete bool   `json:"attachmentNamesIncomplete,omitempty"`
+}
+
+// folderCountsResult is the countsOnly result. It counts all of each adapter
+// page and has nothing for output shrinking to drop, so every Truncated and
+// NextCursor is the page's own.
+type folderCountsResult struct {
+	Folders    []folderCountResult `json:"folders"`
+	Incomplete bool                `json:"incomplete"`
+}
+
 // searchFoldersToolDefinition is search_folders on both transports, a read
 // over a Bridge adapter only.
 func searchFoldersToolDefinition() toolDefinition {
 	cursor := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        searchFoldersTool,
-		description: "Search 1 to 5 named mailboxes, exact names from list_folders, one after another with the search_mail filters, and return one row per mailbox in request order. No other mailbox is searched. toOrCc finds mail addressed or copied to someone, by a term in the sender-supplied To or Cc header. text compares the encoded message, so an empty result does not prove a word is absent: line wraps and base64 can hide it. To check, search by sender or date without text and pass up to ten result ids to get_messages with findText. Each row has status searched, with up to limitPerFolder results, newest UID first, and its own truncated, nextCursor and attachmentNamesIncomplete as search_mail returns them; unavailable when the mailbox is missing or not selectable; stale_id when its cursor's mailbox generation or login has changed, so start that mailbox again without cursor; timed_out when its time ran out before its page made progress; bounds_exceeded when a result or Bridge answer cannot fit its bounds; or skipped once the call's read deadline ran out. incomplete is set when any row is not searched. To continue, pass each nextCursor back in cursors as {mailbox, cursor} with the same filters; naming only some mailboxes continues those alone. An unavailable, timed_out, bounds_exceeded or skipped row returns the cursor it was given as nextCursor. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Search 1 to 5 named mailboxes, exact names from list_folders, one after another with the search_mail filters, and return one row per mailbox in request order. No other mailbox is searched. toOrCc finds mail addressed or copied to someone, by a term in the sender-supplied To or Cc header. text compares the encoded message, so an empty result does not prove a word is absent: line wraps and base64 can hide it. To check, search by sender or date without text and pass up to ten result ids to get_messages with findText. Each row has status searched, with up to limitPerFolder results, newest UID first, and its own truncated, nextCursor and attachmentNamesIncomplete as search_mail returns them; unavailable when the mailbox is missing or not selectable; stale_id when its cursor's mailbox generation or login has changed, so start that mailbox again without cursor; timed_out when its time ran out before its page made progress; bounds_exceeded when a result or Bridge answer cannot fit its bounds; or skipped once the call's read deadline ran out. incomplete is set when any row is not searched. To continue, pass each nextCursor back in cursors as {mailbox, cursor} with the same filters; naming only some mailboxes continues those alone. An unavailable, timed_out, bounds_exceeded or skipped row returns the cursor it was given as nextCursor. countsOnly true returns no results, subjects, senders or IDs: each searched row has pageCount, how many results its page holds, zero included, in place of results, and any other row has neither. pageCount covers only this page of that mailbox: truncated true means more matches may remain uncounted, so it is not a total. A row without pageCount was not counted, not empty. attachmentNamesIncomplete means a match may be missing from the count. One message can count in several mailboxes, so do not add the counts up. nextCursor moves past the counted messages; keep the cursor you passed if their details may be wanted later. To see them, repeat the call without countsOnly and with that original cursor, or with none for a first page. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(searchFilterSchemas(map[string]json.RawMessage{
 			"mailboxes":      mailboxListSchema(maxSearchFolders),
 			"limitPerFolder": integerSchema(1, maxFolderSearchLimit),
 			"cursors": json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSearchFolders) + `,"items":{"type":"object","additionalProperties":false,"required":["mailbox","cursor"],"properties":{` +
 				`"mailbox":` + string(stringSchema(maxMailboxArgumentBytes)) + `,"cursor":{"type":"string","minLength":1,"maxLength":` + cursor + `,"x-maxBytes":` + cursor + `}}}}`),
+			"countsOnly": booleanSchema(),
 		}), []string{"mailboxes"}),
 		run: runSearchFolders,
 	}
@@ -69,15 +90,17 @@ func searchFoldersToolDefinition() toolDefinition {
 // search that timed out before any result or one past its bounds fails its
 // row alone; the call's read deadline or budget running out skips every
 // later row. The caller's cancellation, a login changed or a grant lost
-// before the call returns and any other failure fail the call.
+// before the call returns and any other failure fail the call. countsOnly
+// changes only what is returned of the rows.
 func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		Mailboxes []string `json:"mailboxes"`
 		searchFilterArguments
 		LimitPerFolder *int              `json:"limitPerFolder"`
 		Cursors        []json.RawMessage `json:"cursors"`
+		CountsOnly     bool              `json:"countsOnly"`
 	}
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, append([]string{"mailboxes", "limitPerFolder", "cursors"}, searchFilterFields...)...) ||
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, append([]string{"mailboxes", "limitPerFolder", "cursors", "countsOnly"}, searchFilterFields...)...) ||
 		!validFolderNames(arguments, input.Mailboxes, maxSearchFolders) {
 		return nil, errInvalidArgument
 	}
@@ -167,7 +190,25 @@ func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessa
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
 	}
+	if input.CountsOnly {
+		return countFolders(result), ""
+	}
 	return result, ""
+}
+
+// countFolders keeps each row's place, status and page state and replaces a
+// searched row's results with their number.
+func countFolders(result *searchFoldersResult) folderCountsResult {
+	counts := folderCountsResult{Folders: make([]folderCountResult, 0, len(result.Folders)), Incomplete: result.Incomplete}
+	for _, row := range result.Folders {
+		count := folderCountResult{Mailbox: row.Mailbox, Status: row.Status, Truncated: row.Truncated, NextCursor: row.NextCursor, AttachmentNamesIncomplete: row.AttachmentNamesIncomplete}
+		if row.Status == threadFolderSearched {
+			matches := len(row.Results)
+			count.PageCount = &matches
+		}
+		counts.Folders = append(counts.Folders, count)
+	}
+	return counts
 }
 
 // folderCursors maps each requested mailbox to its cursor. Each entry must
