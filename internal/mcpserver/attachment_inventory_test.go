@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -668,6 +669,362 @@ func TestAttachmentInventory(t *testing.T) {
 				t.Fatalf("%s with false = %s, omitted = %s", selection, resultText(t, called), resultText(t, omitted))
 			}
 		}
+	})
+
+	// attachmentType keeps only the files declared as that type in any ASCII
+	// case, whatever their names, as the ordinary listing gives them and from
+	// the same structure reads.
+	t.Run("Type", func(t *testing.T) {
+		t.Parallel()
+
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, partsBody([][2]string{
+			{"image/png", `inline; filename="logo.png"`}, {"image/png", `attachment; filename="chart.pdf"`}, {"application/pdf", `attachment; filename="report.bin"`},
+		}), selectedBody("Other", "Synthetic", "other.pdf"))
+		snapshot := f.server.Snapshot()
+
+		before := len(f.server.Commands())
+		ordinary := listInventory(t, session, ids...)
+		reads := fetchTranscript(f.server, before)
+		whole := ordinary.Results[0].Listing.Attachments
+		if len(whole) != 3 || whole[2].Filename != "report.bin" || whole[2].ContentType != "application/pdf" || whole[2].PartID == "" || len(ordinary.Results[1].Listing.Attachments) != 1 {
+			t.Fatalf("ordinary listings = %+v", ordinary.Results)
+		}
+
+		before = len(f.server.Commands())
+		result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentType": "Application/PDF"})), ids...)
+		requireWire(t, f.server, before, false)
+		if got := fetchTranscript(f.server, before); !slices.Equal(got, reads) {
+			t.Fatalf("batch sent %q, want the ordinary reads %q", got, reads)
+		}
+		if inventoryStatuses(result) != "ok ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+		}
+
+		before = len(f.server.Commands())
+		for index, files := range [][]attachmentResult{whole[2:], {}} {
+			var single listAttachmentsResult
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index], "attachmentType": "Application/PDF"}, &single)
+			if !single.Filtered || single.Truncated || !reflect.DeepEqual(single.Attachments, files) || !reflect.DeepEqual(&single, result.Results[index].Listing) {
+				t.Fatalf("row %d alone = %+v, in a batch %+v, want %+v", index, single, result.Results[index].Listing, files)
+			}
+		}
+		requireWire(t, f.server, before, false)
+		if got := fetchTranscript(f.server, before); !slices.Equal(got, reads) {
+			t.Fatalf("single calls sent %q, want the ordinary reads %q", got, reads)
+		}
+		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
+			t.Fatal("attachmentType changed mailbox state")
+		}
+	})
+
+	// A file must match every filter given. attachmentType filters what the
+	// same call without it returns: its error rows, cuts and order stay, and a
+	// PDF it lost stays lost. The audit event says the result was cut.
+	t.Run("TypeCut", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("Combined", func(t *testing.T) {
+			t.Parallel()
+
+			_, session, ids := findFixture(t, bridge.BoundsPatch{}, partsBody([][2]string{
+				{"image/png", `inline; filename="logo.pdf"`}, {"image/png", `attachment; filename="photo.png"`},
+				{"image/png", `attachment; filename="chart.pdf"`}, {"application/pdf", `attachment; filename="report.pdf"`},
+			}), selectedBody("Other", "Synthetic", "other.pdf"))
+			want := listInventory(t, session, ids...)
+			want.Results[0].Listing.Attachments, want.Results[1].Listing.Attachments = want.Results[0].Listing.Attachments[2:3], []attachmentResult{}
+			want.Results[0].Listing.Filtered, want.Results[1].Listing.Filtered = true, true
+
+			text := resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentType": "image/png", "attachmentName": ".pdf", "selectableOnly": true}))
+			if got := requireInventory(t, text, ids...); got.Results[0].Listing.Attachments[0].Filename != "chart.pdf" || !reflect.DeepEqual(got, want) {
+				t.Fatalf("combined filters = %s, want chart.pdf alone", text)
+			}
+		})
+
+		t.Run("Lost", func(t *testing.T) {
+			t.Parallel()
+
+			// Each & takes six bytes in the result and one in the structure.
+			file := func(contentType, disposition string) [2]string {
+				return [2]string{contentType, disposition + `; filename="` + strings.Repeat("&", 200) + `.bin"`}
+			}
+			last := append(slices.Repeat([][2]string{file("image/png", "attachment")}, 99), file("application/pdf", "attachment"))
+			mixed := slices.Repeat([][2]string{file("application/pdf", "inline"), file("application/pdf", "attachment"), file("image/png", "attachment"), file("image/png", "inline")}, 25)
+			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+				{Name: "INBOX", UIDValidity: 8701, Messages: []testkit.MessageSeed{{UID: 1, Body: partsBody(last)}, {UID: 2, Body: selectedBody("Huge", "Synthetic")}, {UID: 3, Body: partsBody(mixed)}}},
+				{Name: "Folders", Attributes: []string{`\Noselect`}},
+				{Name: "Folders/Old", UIDValidity: 8702, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Old", "Synthetic", "old.pdf")}}},
+			}}, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, 0)
+			var audit auditLog
+			session := connectTestClient(t, Options{Mail: f.adapter, Audit: audit.Auditor()})
+			found := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX", "Folders/Old")
+			// A file name beyond the 128 KiB structure response budget.
+			if err := f.server.SetMessageBody("INBOX", 2, selectedBody("Huge", "Synthetic", strings.Repeat("f", 140<<10))); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.server.ReplaceUIDValidity("Folders/Old", 9702); err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{found["INBOX"][1], found["Folders/Old"][1], found["INBOX"][3], found["INBOX"][2]}
+
+			// pdfs is a cut listing as attachmentType must return it.
+			pdfs := func(listing listAttachmentsResult) *listAttachmentsResult {
+				if !listing.Truncation.Output {
+					t.Fatalf("equivalent listing of %d files was not cut", len(listing.Attachments))
+				}
+				files := []attachmentResult{}
+				for _, entry := range listing.Attachments {
+					if entry.ContentType == "application/pdf" {
+						files = append(files, entry)
+					}
+				}
+				listing.Attachments, listing.Filtered = files, true
+				return &listing
+			}
+			// typed adds attachmentType to arguments and requires a cut audited.
+			typed := func(arguments map[string]any) string {
+				arguments["attachmentType"] = "application/pdf"
+				audit.Reset()
+				text := resultText(t, callTool(t, session, "list_attachments", arguments))
+				if got := audit.String(); got != `{"event":"tool_call","tool":"list_attachments","outcome":"ok","truncated":true}`+"\n" {
+					t.Fatalf("cut listing audited %s", got)
+				}
+				return text
+			}
+			for _, filters := range []map[string]any{{}, {"attachmentName": ".bin"}, {"selectableOnly": true}, {"attachmentName": ".bin", "selectableOnly": true}} {
+				batch, alone := maps.Clone(filters), maps.Clone(filters)
+				batch["messageIds"], alone["messageId"] = ids, ids[0]
+				want := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", batch)), ids...)
+				if inventoryStatuses(want) != "ok error:stale_id ok error:bounds_exceeded" {
+					t.Fatalf("%v equivalent rows = %s", filters, inventoryStatuses(want))
+				}
+				want.Results[0].Listing, want.Results[2].Listing = pdfs(*want.Results[0].Listing), pdfs(*want.Results[2].Listing)
+				text := typed(batch)
+				if got := requireInventory(t, text, ids...); len(got.Results[0].Listing.Attachments) != 0 || len(got.Results[2].Listing.Attachments) == 0 || !reflect.DeepEqual(got, want) {
+					t.Fatalf("%v batch = %.600s, want %+v", filters, text, want)
+				}
+
+				var whole, single listAttachmentsResult
+				callJSON(t, session, "list_attachments", alone, &whole)
+				if err := json.Unmarshal([]byte(typed(alone)), &single); err != nil {
+					t.Fatal(err)
+				}
+				if len(single.Attachments) != 0 || !reflect.DeepEqual(&single, pdfs(whole)) {
+					t.Fatalf("%v messageId alone kept %d files, truncation %+v", filters, len(single.Attachments), single.Truncation)
+				}
+			}
+		})
+
+		// The ordinary result is exactly the output limit, so the filtered key
+		// alone cuts a result that keeps every file. The last file comes back
+		// only if the same call without attachmentType holds it.
+		t.Run("Limit", func(t *testing.T) {
+			t.Parallel()
+
+			const count = 80
+			f, session, ids := findFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(count)}, selectedBody("One", "Synthetic"))
+			// fill gives the message files that take padding more bytes than
+			// the shortest ones, the last of them of lastType.
+			fill := func(lastType string, padding int) {
+				files := make([][2]string, count)
+				for index := range files {
+					extra := padding / count
+					if index < padding%count {
+						extra++
+					}
+					files[index] = [2]string{"image/png", `attachment; filename="` + strings.Repeat("&", 160) + strings.Repeat("f", extra) + `"`}
+				}
+				files[count-1][0] = lastType
+				if err := f.server.SetMessageBody("INBOX", 1, partsBody(files)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list := func(filters map[string]any) (string, listAttachmentsResult) {
+				arguments := maps.Clone(filters)
+				arguments["messageId"] = ids[0]
+				text := resultText(t, callTool(t, session, "list_attachments", arguments))
+				var listing listAttachmentsResult
+				if err := json.Unmarshal([]byte(text), &listing); err != nil {
+					t.Fatal(err)
+				}
+				return text, listing
+			}
+			for _, test := range []struct {
+				lastType string
+				filters  map[string]any
+				cut      bool
+				from, to int
+			}{
+				{"application/pdf", map[string]any{"attachmentType": "application/pdf"}, false, count - 1, count},
+				{"application/pdf", map[string]any{"attachmentType": "application/pdf", "selectableOnly": true}, true, 0, 0},
+				{"image/png", map[string]any{"attachmentType": "image/png"}, true, 0, count / 2},
+				{"image/png", map[string]any{"attachmentType": "image/png", "selectableOnly": true}, true, 0, count / 2},
+			} {
+				fill(test.lastType, 0)
+				shortest, _ := list(map[string]any{})
+				fill(test.lastType, maxToolResultBytes-len(shortest))
+				text, whole := list(map[string]any{})
+				if len(text) != maxToolResultBytes || whole.Truncated || len(whole.Attachments) != count {
+					t.Fatalf("ordinary listing is %d bytes with %d files, want all at the limit", len(text), len(whole.Attachments))
+				}
+				want := whole
+				want.Attachments, want.Filtered, want.Truncation.Output, want.Truncated = whole.Attachments[test.from:test.to], true, test.cut, test.cut
+				if _, got := list(test.filters); !reflect.DeepEqual(got, want) {
+					t.Fatalf("%v with a last %s kept %d files, truncation %+v, want files %d to %d, cut %v", test.filters, test.lastType, len(got.Attachments), got.Truncation, test.from, test.to, test.cut)
+				}
+			}
+		})
+	})
+
+	// Two components of 127 bytes are accepted. A malformed attachmentType, or
+	// any beside draftFingerprints, is refused before any Bridge command, and
+	// leaving it out changes nothing.
+	t.Run("TypeInput", func(t *testing.T) {
+		t.Parallel()
+
+		longest := "a" + strings.Repeat("b", 126) + "/9!#$&^_.+-" + strings.Repeat("z", 117)
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, inventoryFile("Longest", longest, "attachment", "longest.bin", "synthetic"), selectedBody("One", "Synthetic", "one.pdf"))
+		schema, err := json.Marshal(listedTool(t, session, "list_attachments").InputSchema.(map[string]any)["properties"].(map[string]any)["attachmentType"])
+		var property map[string]any
+		if err != nil || len(longest) != maxAttachmentTypeBytes || json.Unmarshal(schema, &property) != nil ||
+			!reflect.DeepEqual(property, map[string]any{"type": "string", "minLength": 3.0, "maxLength": 255.0, "x-maxBytes": 255.0, "pattern": attachmentTypeForm.String()}) {
+			t.Fatalf("schema = %s, %v", schema, err)
+		}
+
+		selections := []string{`"messageId":"` + ids[0] + `"`, `"messageIds":["` + ids[0] + `","` + ids[1] + `"]`}
+		before := len(f.server.Commands())
+		for _, selection := range selections {
+			options := []string{
+				`"attachmentType":null`, `"attachmentType":1`, `"attachmentType":true`, `"attachmentType":["application/pdf"]`,
+				`"AttachmentType":"application/pdf"`, `"attachmenttype":"application/pdf"`, `"attachmentType":"application/pdf","AttachmentType":"application/pdf"`,
+				`"attachmentType":"application/pdf","draftFingerprints":true`, `"attachmentType":"application/pdf","draftFingerprints":false`,
+			}
+			for _, value := range []string{
+				"", "/", "pdf", "application/", "/pdf", "application/pdf/a", strings.Repeat("a", 128) + "/b", "a/" + strings.Repeat("b", 128),
+				" application/pdf", "application/pdf ", "application /pdf", "application/ pdf", `application/pdf\n`, `application/\tpdf`,
+				"application/pdf;", "application/pdf; name=a", "application/pdf;name=a", "*/*", "*", "application/*", "application/p*f", "application/pd?",
+				".a/b", "a/-b", "application/(pdf)", "application/pdé", `image/\u212a`,
+			} {
+				options = append(options, `"attachmentType":"`+value+`"`)
+			}
+			for _, option := range options {
+				arguments := "{" + selection + "," + option + "}"
+				called := callTool(t, session, "list_attachments", json.RawMessage(arguments))
+				if !called.IsError {
+					t.Fatalf("%s was accepted", arguments)
+				}
+				requireToolError(t, called, errInvalidArgument)
+			}
+		}
+		requireToolError(t, callTool(t, session, "list_attachments", json.RawMessage(`{"attachmentType":"application/pdf"}`)), errInvalidArgument)
+		if len(f.server.Commands()) != before {
+			t.Fatal("a refused attachmentType reached Bridge")
+		}
+
+		ordinary := resultText(t, callTool(t, session, "list_attachments", json.RawMessage("{"+selections[1]+"}")))
+		whole := requireInventory(t, ordinary, ids...)
+		if strings.Contains(ordinary, `"filtered"`) || len(whole.Results[0].Listing.Attachments) != 1 || len(whole.Results[1].Listing.Attachments) != 1 {
+			t.Fatalf("listing without attachmentType = %s", ordinary)
+		}
+		for _, selection := range selections {
+			text := resultText(t, callTool(t, session, "list_attachments", json.RawMessage("{"+selection+`,"attachmentType":"`+strings.ToUpper(longest)+`"}`)))
+			if !strings.Contains(text, "longest.bin") || strings.Contains(text, "one.pdf") || !strings.Contains(text, `"filtered":true`) {
+				t.Fatalf("longest type = %s", text)
+			}
+		}
+	})
+
+	// A generic type is not a PDF, whatever the name, and neither is an entry
+	// without a contentType. Every structure Croton projects has a type, so a
+	// fake supplies that entry.
+	t.Run("TypeMissing", func(t *testing.T) {
+		t.Parallel()
+
+		session := connectTestClient(t, Options{Mail: &fakeMail{structure: bridge.MessageAttachmentStructure{ID: "opaque-message", Mailbox: "INBOX", UIDValidity: 8801, UID: 1, Attachments: []bridge.AttachmentStructureEntry{
+			{AttachmentMetadata: bridge.AttachmentMetadata{Filename: "untyped.pdf", Disposition: "attachment"}, PartID: "opaque-untyped"},
+			{AttachmentMetadata: bridge.AttachmentMetadata{Filename: "generic.pdf", ContentType: "application/octet-stream", Disposition: "attachment"}, PartID: "opaque-generic"},
+		}}}})
+		var whole, single listAttachmentsResult
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": "opaque-message"}, &whole)
+		if len(whole.Attachments) != 2 || whole.Attachments[0].ContentType != "" {
+			t.Fatalf("ordinary listing = %+v", whole)
+		}
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": "opaque-message", "attachmentType": "application/pdf"}, &single)
+		whole.Attachments, whole.Filtered = []attachmentResult{}, true
+		if !reflect.DeepEqual(single, whole) {
+			t.Fatalf("application/pdf = %+v, want %+v", single, whole)
+		}
+	})
+
+	// A login change or a revoked grant during the last read of a batch fails
+	// the call without its rows, even the match that read found.
+	t.Run("TypeRecheck", func(t *testing.T) {
+		t.Parallel()
+
+		// call lists two messages, the last holding the only match.
+		call := func(t *testing.T, session *mcp.ClientSession, ids map[string]string) *mcp.CallToolResult {
+			return callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"]}, "attachmentType": "application/octet-stream"})
+		}
+
+		t.Run("Login", func(t *testing.T) {
+			t.Parallel()
+
+			var fetches atomic.Int32
+			var f *threadSentFixture
+			options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+			options.BeforeUIDFetch = func() {
+				if fetches.Add(-1) == 0 {
+					if err := f.login("other@croton.test"); err != nil {
+						panic(err)
+					}
+					if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+						panic(err)
+					}
+				}
+			}
+			f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+			session := connectTestClient(t, Options{Mail: f.adapter})
+			ids := selectedIDs(t, session)
+			if text := resultText(t, call(t, session, ids)); !strings.Contains(text, "invoice.pdf") {
+				t.Fatalf("batch under one login = %s", text)
+			}
+
+			before := len(f.server.Commands())
+			fetches.Store(2)
+			requireToolError(t, call(t, session, ids), errStaleID)
+			if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Work]" {
+				t.Fatalf("examined %s, want both messages", got)
+			}
+		})
+
+		t.Run("Grant", func(t *testing.T) {
+			t.Parallel()
+
+			var revoked atomic.Bool
+			var fetches atomic.Int32
+			options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+			options.BeforeUIDFetch = func() { revoked.Store(fetches.Add(-1) == 0) }
+			server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = server.Close() })
+			_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, func(token string) (owneroauth.BearerAccess, bool) {
+				access, ok := authorizeGroupToken(token)
+				return access, ok && !revoked.Load()
+			})
+			session := seenClient(t, endpoint, "reader.test", "2026-07-28")
+			ids := selectedIDs(t, session)
+			if text := resultText(t, call(t, session, ids)); !strings.Contains(text, "invoice.pdf") {
+				t.Fatalf("batch under the grant = %s", text)
+			}
+
+			before := len(server.Commands())
+			fetches.Store(2)
+			requireToolError(t, call(t, session, ids), errAccessDenied)
+			if got := fmt.Sprint(examined(server, before)); got != "[INBOX Folders/Work]" {
+				t.Fatalf("examined %s, want both messages", got)
+			}
+		})
 	})
 
 	// Every malformed or mixed selection or attachmentName is refused before

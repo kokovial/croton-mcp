@@ -636,7 +636,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `linkHostsOnly` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms), `includeMatchExcerpt` (default false; true only with `findText`); at most one of `includeLinks` true, `linkHostsOnly` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false), `countsOnly` (default false) |
-| `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) and `selectableOnly` (default false) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` or `selectableOnly` |
+| `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes), `selectableOnly` (default false) and `attachmentType` (`type/subtype`, 1–127 ASCII characters each) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName`, `selectableOnly` or `attachmentType` |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSubject`, `excludeSender` (1–255 bytes each, not blank) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
@@ -3518,9 +3518,9 @@ can be selected for
 own message, [`forward_with_attachments`](#forward_with_attachments) or
 [`create_forward_draft`](#create_forward_draft), by that
 same `partId`. No bytes, headers or read state are returned. Without
-`attachmentName` or `selectableOnly` true, an empty list with an empty
-`truncation` means the structure declared no attachments; with any reason it is
-incomplete.
+`attachmentName`, `attachmentType` or `selectableOnly` true, an empty list with
+an empty `truncation` means the structure declared no attachments; with any
+reason it is incomplete.
 
 `attachmentName`, with `messageId` or `messageIds`, keeps only the entries
 whose `filename` contains it, compared as [`search_mail`](#search_mail)
@@ -3547,18 +3547,39 @@ shrunk once more first, which sets `output` on the cut listing. `false` is the
 same as leaving it out. A `partId` promises neither permission nor a successful
 save.
 
-An empty list under `selectableOnly` means no listed file, or with
-`attachmentName` no matching one, can be selected, not that the message has no
-files. Any `truncation` reason means a selectable file may be missing.
+An empty list under `selectableOnly` without `attachmentType` means no listed
+file, or with `attachmentName` no matching one, can be selected, not that the
+message has no files. Any `truncation` reason means a selectable file may be
+missing.
 
-Every listing under either filter, even an empty one, has `filtered: true`:
+`attachmentType`, with `messageId` or `messageIds`, keeps only the entries
+whose whole `contentType` is that type, ignoring ASCII case, so
+`application/pdf` finds a PDF named `report.bin` and leaves out a PNG named
+`chart.pdf`. It is one `type/subtype`, each 1 to 127 ASCII characters: a letter
+or digit, then letters, digits or any of ``!#$&^_.+-``, with no parameters,
+whitespace or wildcards. An entry without a `contentType` never matches.
+
+- The type is what the sender declared. It can be wrong or generic, such as
+  `application/octet-stream`, and says nothing about what the file holds or
+  whether it is safe. Croton does not read the file to check.
+- With other filters, an entry must match all of them.
+- It is applied last, to the response the same call without it would return,
+  after any output shrinking, under the same rules as `selectableOnly`: the
+  kept entries are unchanged and in order, every `truncation` reason and error
+  row stays, and a file that response lost is not brought back.
+- An empty list means no listed file declared that type, or with other filters
+  that none matched them all, not that the message has no files. Any
+  `truncation` reason means a match may be missing.
+
+Every listing under any of these filters, even an empty one, has `filtered: true`:
 entries may have been left out. An ordinary listing never has the key. A
 filtered list is not the complete file list to show for approval.
 
 An empty `attachmentName`, one over 255 bytes, a `selectableOnly` that is not a
-boolean, `null` for either, a key spelled in another case, or either beside
-`draftFingerprints`, even when either boolean is `false`, fails with
-`invalid_argument` before any IMAP command.
+boolean, an `attachmentType` of any other form, `null` for any of them, a key
+spelled in another case, or any of them beside `draftFingerprints`, even when
+either boolean is `false`, fails with `invalid_argument` before any IMAP
+command.
 
 ```json
 {"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "attachmentName": ".pdf"}
@@ -3566,6 +3587,10 @@ boolean, `null` for either, a key spelled in another case, or either beside
 
 ```json
 {"messageId": "MESSAGE-ID-1", "selectableOnly": true}
+```
+
+```json
+{"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "attachmentType": "application/pdf"}
 ```
 
 `messageIds` lists the files of 2 to 5 messages in one call, for
@@ -3600,10 +3625,10 @@ concurrently, each from its `UID BODYSTRUCTURE` alone.
 ```
 
 `results` holds one row per requested ID, in request order. `status` is `ok`
-with `listing`, the object `messageId` returns with the same `attachmentName`
-and `selectableOnly`, if any, except that all rows share one output limit, so a
-listing can be cut here that is whole alone; `error` with `code` for that
-message alone: `stale_id`, `not_found` when the message's mailbox no longer
+with `listing`, the object `messageId` returns with the same `attachmentName`,
+`selectableOnly` and `attachmentType`, if any, except that all rows share one
+output limit, so a listing can be cut here that is whole alone; `error` with
+`code` for that message alone: `stale_id`, `not_found` when the message's mailbox no longer
 holds its UID or, as in
 [`get_messages`](#get_messages), was renamed or removed, `bounds_exceeded` or
 `timed_out`; or `skipped` once the call's read deadline or budget has run out.

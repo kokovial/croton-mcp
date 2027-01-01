@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kokovial/croton-mcp/bridge"
@@ -16,6 +18,10 @@ const (
 	minInventoryMessages = 2
 	maxInventoryMessages = 5
 )
+
+// attachmentTypeForm matches a whole attachmentType: type/subtype, each 1 to
+// 127 bytes, without parameters, whitespace or wildcards.
+var attachmentTypeForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$`)
 
 // attachmentInventoryRow is one requested ID's row under the get_messages
 // statuses. Only an ok row carries a listing, whose part IDs select that
@@ -32,40 +38,63 @@ type attachmentInventoryResult struct {
 	Truncated bool                     `json:"truncated"`
 }
 
-// selectableResult is a listing or inventory under selectableOnly. It shrinks
-// as the whole result does, and once that fits it marshals only the retained
-// entries with a partId, so no entry the whole result loses comes back. If the
-// filtered keys alone then take it past the limit, the whole result is cut once
-// more.
-type selectableResult struct{ shrinkable }
+// entryFilter reports whether a listing keeps an entry.
+type entryFilter func(attachmentResult) bool
 
-func (result selectableResult) MarshalJSON() ([]byte, error) {
-	encoded, err := json.Marshal(result.shrinkable)
-	if err != nil || len(encoded) > maxToolResultBytes {
-		return encoded, err
-	}
-	switch whole := result.shrinkable.(type) {
-	case *listAttachmentsResult:
-		return json.Marshal(whole.selectable())
-	case *attachmentInventoryResult:
-		rows := slices.Clone(whole.Results)
-		for index := range rows {
-			if rows[index].Listing != nil {
-				rows[index].Listing = rows[index].Listing.selectable()
-			}
-		}
-		return json.Marshal(attachmentInventoryResult{Results: rows, Truncated: whole.Truncated})
-	default:
-		return nil, errors.New("mcpserver: result has no selectable entries")
+// selectableEntry keeps the entries with a partId, for selectableOnly.
+func selectableEntry(entry attachmentResult) bool { return entry.PartID != "" }
+
+// declaredType keeps the entries whose whole contentType is attachmentType in
+// any ASCII case. EqualFold also folds longer non-ASCII text onto ASCII, which
+// the length rules out.
+func declaredType(attachmentType string) entryFilter {
+	return func(entry attachmentResult) bool {
+		return len(entry.ContentType) == len(attachmentType) && strings.EqualFold(entry.ContentType, attachmentType)
 	}
 }
 
-// selectable copies the listing with only its entries that have a partId,
-// marked filtered even when that drops none.
-func (result *listAttachmentsResult) selectable() *listAttachmentsResult {
+// filteredResult is a listing or inventory under selectableOnly, attachmentType
+// or both, in that order. It shrinks as the whole result does, and each filter
+// applies only once the result without it fits, so no entry that result loses
+// comes back. If the filtered keys alone then take it past the limit, the whole
+// result is cut once more.
+type filteredResult struct {
+	shrinkable
+	filters []entryFilter
+}
+
+func (result filteredResult) MarshalJSON() ([]byte, error) {
+	listed := result.shrinkable
+	encoded, err := json.Marshal(listed)
+	for _, keep := range result.filters {
+		if err != nil || len(encoded) > maxToolResultBytes {
+			return encoded, err
+		}
+		switch whole := listed.(type) {
+		case *listAttachmentsResult:
+			listed = whole.filter(keep)
+		case *attachmentInventoryResult:
+			rows := slices.Clone(whole.Results)
+			for index := range rows {
+				if rows[index].Listing != nil {
+					rows[index].Listing = rows[index].Listing.filter(keep)
+				}
+			}
+			listed = &attachmentInventoryResult{Results: rows, Truncated: whole.Truncated}
+		default:
+			return nil, errors.New("mcpserver: result has no attachment entries")
+		}
+		encoded, err = json.Marshal(listed)
+	}
+	return encoded, err
+}
+
+// filter copies the listing with only the entries keep reports, marked filtered
+// even when that drops none.
+func (result *listAttachmentsResult) filter(keep entryFilter) *listAttachmentsResult {
 	listing := *result
 	listing.Filtered = true
-	listing.Attachments = slices.DeleteFunc(slices.Clone(result.Attachments), func(entry attachmentResult) bool { return entry.PartID == "" })
+	listing.Attachments = slices.DeleteFunc(slices.Clone(result.Attachments), func(entry attachmentResult) bool { return !keep(entry) })
 	return &listing
 }
 
@@ -74,8 +103,8 @@ func (result *listAttachmentsResult) selectable() *listAttachmentsResult {
 // the get_messages time caps, one login and failure rules: a message's stale,
 // missing, oversized or timed-out read fails its row alone, the call's read
 // deadline or budget running out skips every later row, and any other failure
-// fails the call. selectableOnly then keeps only entries with a partId.
-func runAttachmentInventory(ctx context.Context, deps Options, identifiers []string, attachmentName string, selectableOnly bool) (any, string) {
+// fails the call. Any filters then apply in order, as filteredResult does.
+func runAttachmentInventory(ctx context.Context, deps Options, identifiers []string, attachmentName string, filters []entryFilter) (any, string) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, cmp.Or(deps.messagesDeadline, defaultMessagesDeadline))
@@ -118,8 +147,8 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
 	}
-	if selectableOnly {
-		return selectableResult{result}, ""
+	if len(filters) > 0 {
+		return filteredResult{result, filters}, ""
 	}
 	return result, ""
 }
