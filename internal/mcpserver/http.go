@@ -515,10 +515,12 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					access, valid := authorize(dispatch.token)
 					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
-				if name == createDraftTool || name == createForwardDraftTool || name == editDraftTool {
+				if name == createDraftTool || name == createForwardDraftTool || name == editDraftTool || name == sendDraftTool {
 					// A saved draft's ID goes only to a bearer that may also
 					// read it, and an edit takes an upload only for one that
-					// may also create a draft, rechecked at each use.
+					// may also create a draft. A draft is sent as a reply only
+					// for one that may also read the original. Each is
+					// rechecked at each use.
 					ctx = context.WithValue(ctx, callerToolsKey{}, recheck)
 				}
 			} else if !allowed(name) {

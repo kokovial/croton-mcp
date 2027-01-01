@@ -102,6 +102,26 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 	return parent, err
 }
 
+// CheckDraftReplyParent refuses, before any Bridge command, an original that
+// ReadReplyParent may not read for the draft draftID selects: an ID this
+// adapter did not issue, or any message in the draft's own mailbox, the draft
+// included. ReadDraft and ReadDraftFiles confirm that mailbox is the resolved
+// \Drafts.
+func (adapter *Adapter) CheckDraftReplyParent(draftID, identifier string) error {
+	draft, err := adapter.decodeMessageID(draftID)
+	if err != nil {
+		return err
+	}
+	parent, err := adapter.decodeMessageID(identifier)
+	if err != nil {
+		return err
+	}
+	if mailboxIdentityMatches(draft.Mailbox, parent.Mailbox) {
+		return errorCode(CodeUnsupported)
+	}
+	return nil
+}
+
 // replyAllParser keeps only addresses, so a display name in any charset
 // passes undecoded.
 var replyAllParser = mail.AddressParser{WordDecoder: &mime.WordDecoder{

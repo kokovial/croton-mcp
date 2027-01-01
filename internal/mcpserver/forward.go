@@ -51,7 +51,8 @@ type forwardPreview struct {
 	Subject   string                  `json:"subject"`
 	Body      string                  `json:"body"`
 	Omissions bridge.ForwardOmissions `json:"omissions"`
-	// Parent is the replied-to Message-ID, which only sendReply sets.
+	// Parent is the replied-to Message-ID, which only sendReply and
+	// sendDraft set.
 	Parent string `json:"-"`
 	// Unlinked reports that sendReply left Parent empty because Bridge would
 	// take it for an internal reference.

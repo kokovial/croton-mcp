@@ -37,7 +37,7 @@ var fingerprintKeys = []string{"contentType", "decodedSize", "filename", "partId
 // To is one mailbox or an array of them, checked by draftRecipients, and an
 // absent or empty Cc approves a draft with no Cc. Absent attachments approve
 // a plain draft only, and absent from a draft from the login only. Absent
-// format is normal.
+// format is normal. Absent replyToMessageId sends unlinked.
 type sendDraftInput struct {
 	MessageID   string                   `json:"messageId"`
 	To          json.RawMessage          `json:"to"`
@@ -47,6 +47,7 @@ type sendDraftInput struct {
 	Attachments []draftFingerprintResult `json:"attachments"`
 	From        *string                  `json:"from"`
 	Format      *string                  `json:"format"`
+	ReplyTo     *string                  `json:"replyToMessageId"`
 }
 
 // registerSendDraft adds send_draft on either transport. The client owns
@@ -55,16 +56,17 @@ type sendDraftInput struct {
 func registerSendDraft(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        sendDraftTool,
-		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes, and cc an ordered array of up to nine distinct mailboxes, with at most ten distinct mailboxes in all; to, cc, subject and text must be exactly the draft's To addresses, its Cc addresses, each in order, subject and text, and cc is omitted or [] only for a draft with no Cc. Croton refuses any difference and never substitutes, drops, adds or moves a recipient between To and Cc; there is no Bcc. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup, or plain for the text only, as send_draft sent every draft before; any files follow the text, or its alternative, intact and in order. The whole message, HTML and files included, must be at most 24,000,000 bytes; a larger one is refused, never sent as plain to fit. The draft stays in Drafts. Call only for an exact draft, sender, files and format the user approved.",
+		Description: "Immediately send one selected plain-text draft from the Drafts mailbox through local Bridge, from the Bridge login or from the one address from names. Omit from only for a draft whose From is the Bridge login; otherwise from must be exactly the draft's From and an address the owner approved for this login. to is one mailbox or an ordered array of one to ten distinct mailboxes, and cc an ordered array of up to nine distinct mailboxes, with at most ten distinct mailboxes in all; to, cc, subject and text must be exactly the draft's To addresses, its Cc addresses, each in order, subject and text, and cc is omitted or [] only for a draft with no Cc. Croton refuses any difference and never substitutes, drops, adds or moves a recipient between To and Cc; there is no Bcc. For a draft with files, attachments must be exactly the draft's list_attachments draftFingerprints entries, in order; without attachments only a draft with no file is sent. format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup, or plain for the text only, as send_draft sent every draft before; any files follow the text, or its alternative, intact and in order. The whole message, HTML and files included, must be at most 24,000,000 bytes; a larger one is refused, never sent as plain to fit. The draft stays in Drafts. replyToMessageId, a message's opaque ID, never a raw Message-ID, links the send to that one original. Before a linked send, show the user the original and the exact draft together and ask for approval of that send; Croton does not check this. The ID is not saved with the draft, so give it again at each send. Over HTTP it needs mail.read. An unusable original, such as one stale, in Drafts or with Bridge's internal reference, is refused; for that reference the reply tools send unlinked and report threaded false. The headers do not prove any mail app groups the conversation. Call only for an exact draft, sender, files, format and original the user approved.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
-			"messageId":   stringSchema(maxMessageIDArgumentBytes),
-			"to":          toSchema(),
-			"cc":          recipientListSchema(0, bridge.MaxForwardRecipients-1),
-			"subject":     stringSchema(maxSendSubjectBytes),
-			"text":        stringSchema(maxSendTextBytes),
-			"attachments": draftFilesSchema(),
-			"from":        stringSchema(bridge.MaxForwardAddressBytes),
-			"format":      json.RawMessage(`{"type":"string","enum":["normal","plain"]}`),
+			"messageId":        stringSchema(maxMessageIDArgumentBytes),
+			"to":               toSchema(),
+			"cc":               recipientListSchema(0, bridge.MaxForwardRecipients-1),
+			"subject":          stringSchema(maxSendSubjectBytes),
+			"text":             stringSchema(maxSendTextBytes),
+			"attachments":      draftFilesSchema(),
+			"from":             stringSchema(bridge.MaxForwardAddressBytes),
+			"format":           json.RawMessage(`{"type":"string","enum":["normal","plain"]}`),
+			"replyToMessageId": stringSchema(maxMessageIDArgumentBytes),
 		}, []string{"messageId", "to", "subject", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -93,15 +95,18 @@ func draftFilesSchema() json.RawMessage {
 // Format normal adds the matched text as literal HTML, and any files follow
 // that alternative; plain sends the text alone before them. It authenticates
 // and charges the quota as the login, and never changes or deletes the
-// draft.
+// draft. replyToMessageId links the send to that original alone, read on the
+// draft's session once the draft matches; an original that cannot be linked
+// refuses the send.
 func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
 	var in sendDraftInput
 	var message forwardPreview
 	code := errInvalidArgument
 	decoded := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in)
 	format, known := normalPlainFormat(in.Format)
-	if decoded && exactFields(args, "messageId", "to", "cc", "subject", "text", "attachments", "from", "format") &&
-		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) && known {
+	if decoded && exactFields(args, "messageId", "to", "cc", "subject", "text", "attachments", "from", "format", "replyToMessageId") &&
+		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) && known &&
+		(in.ReplyTo == nil || validMessageIdentifier(*in.ReplyTo)) {
 		message, code = draftMessage(args, createDraftInput{To: in.To, Cc: in.Cc, Subject: in.Subject, Text: in.Text})
 	}
 	if code == "" {
@@ -109,6 +114,14 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 	}
 	if code == "" && mail == nil {
 		code = errUnavailable
+	}
+	mayRead := func() bool { return mayCall(ctx, "get_message") }
+	if code == "" && in.ReplyTo != nil {
+		if !mayRead() {
+			code = errAccessDenied
+		} else if err := mail.CheckDraftReplyParent(in.MessageID, *in.ReplyTo); err != nil {
+			code = mapAdapterError(err)
+		}
 	}
 
 	var closed <-chan struct{}
@@ -142,6 +155,20 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 				message.HTML = normalHTML(message.Body)
 			}
 			message.Login, closed = draft.Login, draft.ConnectionClosed
+		}
+	}
+	if code == "" && in.ReplyTo != nil {
+		// The bearer can lapse while this read waits for a session.
+		parent, err := mail.ReadReplyParent(bridge.WithReadAdmission(ctx, mayRead), *in.ReplyTo)
+		switch {
+		case err != nil:
+			code = mapAdapterError(err)
+		case parent.Login != message.Login || parent.ConnectionClosed != closed:
+			code = errUnavailable
+		case strings.Contains(parent.MessageID, bridgeInternalReference):
+			code = errUnsupported
+		default:
+			message.Parent = parent.MessageID
 		}
 	}
 	if code != "" {
