@@ -640,7 +640,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
-| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true), `senderContains` (1–255 bytes, not blank; not with `countsOnly` true) |
 | `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
@@ -3834,11 +3834,13 @@ polls or stores state between calls, and the cursor is the only checkpoint.
 It is a read, listed wherever the reads are: on stdio always, even with
 writes off, and over HTTP to a grant with `mail.read`.
 
-It takes `cursor`, a `nextCursor` from an earlier call, `limit` and the
-booleans `excludeRead` and `countsOnly`, all optional; the arguments object may
-be omitted. An empty, null or unknown value, a zero `limit`, a non-boolean
-`excludeRead` or `countsOnly`, both of them true, or an argument spelled in
-another case fails with `invalid_argument` before any IMAP command.
+It takes `cursor`, a `nextCursor` from an earlier call, `limit`, the booleans
+`excludeRead` and `countsOnly`, and the text `senderContains`, all optional;
+the arguments object may be omitted. An empty, null or unknown value, a zero
+`limit`, a non-boolean `excludeRead` or `countsOnly`, both of them true, a
+`senderContains` that is blank, over 255 UTF-8 bytes, malformed UTF-8 or beside
+`countsOnly` true, or an argument spelled in another case fails with
+`invalid_argument` before any IMAP command.
 
 Without `cursor` it opens INBOX with `EXAMINE` and records its UIDNEXT,
 returning no messages. With one, it reports the INBOX messages whose UID is
@@ -3898,6 +3900,28 @@ passed if you may want their details later. As with messages, a count is no
 proof of delivery, and a call without `cursor` counts nothing. `countsOnly` is
 refused with `excludeRead` true, because `unread` and `unknown` would be the
 same either way and `read` would be 0 even when read mail arrived.
+
+`senderContains` asks about one sender, for example someone whose reply is
+awaited, without returning other arrivals. It keeps only the messages whose
+displayed `from` contains its text once both are lowercased. The text is a
+literal substring, never compared with a subject and never sent to Bridge: the
+call sends the same commands. The ordinary page is built first, `limit`,
+`excludeRead` and output shrinking included, and then filtered, so `truncated`
+and `nextCursor` are those of the same call without `senderContains`. The
+result also has `senderCoverageIncomplete`, which no other call returns: true
+when a message of that ordinary page has no usable `from` or is marked
+`metadataTruncated`, so a match may be missing.
+
+- An empty page covers only the arrivals it examined. With `truncated` true or
+  `senderCoverageIncomplete` true, or with `excludeRead` leaving out read mail,
+  it does not mean this sender wrote nothing.
+- `nextCursor` passes unmatched arrivals too, and a later call with it does not
+  return them. Keep a separate cursor for each sender or other interest.
+- The displayed `from` is supplied by the sender and can be forged, so a match
+  does not verify who wrote.
+- A filtered result that does not fit the output limit fails with
+  `bounds_exceeded` instead of dropping a match; use a smaller `limit`, or omit
+  `senderContains`.
 
 The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
 unchecked UID and the Bridge login generation. One from another Croton run,
