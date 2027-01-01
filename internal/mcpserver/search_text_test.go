@@ -108,6 +108,7 @@ func TestSearchTextAndRecipients(t *testing.T) {
 			want      []uint32
 		}{
 			{[]string{"INBOX", "Archive"}, map[string]any{"subject": "receipt", "excludeSender": "noise"}, `UID 1:3 SUBJECT "RECEIPT" NOT (FROM "NOISE")`, []uint32{3, 1}},
+			{[]string{"INBOX"}, map[string]any{"sender": "noise", "excludeSender": "noise"}, `UID 1:3 FROM "NOISE" NOT (FROM "NOISE")`, nil},
 			{
 				[]string{"Mixed"},
 				map[string]any{"senderAny": []string{"shop.test", "noise"}, "excludeSubject": "newsletter", "excludeSender": "noise", "toOrCc": "noise", "seenOnly": true},
@@ -115,29 +116,45 @@ func TestSearchTextAndRecipients(t *testing.T) {
 				[]uint32{1},
 			},
 		} {
-			before := len(server.Commands())
+			// Each mailbox fits one window, so one call searches each mailbox it
+			// names once, while that mailbox is selected.
+			requireSearches := func(before int, mailboxes ...string) {
+				t.Helper()
+				selected := map[int]string{}
+				var searches, want []string
+				for _, command := range requireWire(t, server, before, false) {
+					if command.Name == "EXAMINE" {
+						selected[command.ConnectionID] = examinedMailbox(command)
+					}
+					for _, fields := range uidSearches([]testkit.Command{command}) {
+						searches = append(searches, selected[command.ConnectionID]+" "+strings.Join(fields[3:], " "))
+					}
+				}
+				for _, mailbox := range mailboxes {
+					want = append(want, mailbox+" "+test.search)
+				}
+				if !slices.Equal(searches, want) {
+					t.Fatalf("searched %q, want %q", searches, want)
+				}
+			}
 			for _, mailbox := range test.mailboxes {
 				arguments := maps.Clone(test.filters)
 				arguments["mailbox"] = mailbox
+				before := len(server.Commands())
 				if page := searchPage(t, session, arguments); !slices.Equal(resultUIDs(page), test.want) || page.Truncated {
 					t.Fatalf("search_mail %v = UIDs %v (truncated %v), want %v", arguments, resultUIDs(page), page.Truncated, test.want)
 				}
+				requireSearches(before, mailbox)
 			}
 			arguments := maps.Clone(test.filters)
 			arguments["mailboxes"] = test.mailboxes
+			before := len(server.Commands())
 			for _, row := range searchFolders(t, session, arguments).Folders {
 				if !slices.Equal(folderUIDs(row), test.want) || row.Truncated {
 					t.Fatalf("search_folders %v row = %+v, want UIDs %v", arguments, row, test.want)
 				}
 			}
-			// Each mailbox fits one window, searched once by each tool.
-			var searches []string
-			for _, fields := range uidSearches(requireWire(t, server, before, false)) {
-				searches = append(searches, strings.Join(fields[3:], " "))
-			}
-			if want := slices.Repeat([]string{test.search}, 2*len(test.mailboxes)); !slices.Equal(searches, want) {
-				t.Fatalf("searched %q, want %q", searches, want)
-			}
+			requireSearches(before, test.mailboxes...)
 		}
 
 		// The exclusion alone keeps a folder search to eight narrow windows.
