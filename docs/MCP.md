@@ -1200,9 +1200,8 @@ example to tell an invoice from a reminder. Each `found` row then also has:
 
 A `not_found`, `unknown`, `error` or `skipped` row has neither. The reads,
 flags, statuses, codes, final checks and overall `truncated` are those of the
-same call without it. Omitted or false, every result is unchanged. Results
-with `findText` or `findTexts` carry no message text unless
-`includeMatchExcerpt` is true. For example:
+same call without it. Omitted or false, every result is unchanged. For
+example:
 
 ```json
 {"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "findText": "due friday", "includeMatchExcerpt": true}
