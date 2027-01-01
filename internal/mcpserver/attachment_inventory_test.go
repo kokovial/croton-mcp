@@ -891,6 +891,100 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
+	// A generic type is not a PDF, whatever the name, and neither is an entry
+	// without a contentType. Every structure Croton projects has a type, so a
+	// fake supplies that entry.
+	t.Run("TypeMissing", func(t *testing.T) {
+		t.Parallel()
+
+		session := connectTestClient(t, Options{Mail: &fakeMail{structure: bridge.MessageAttachmentStructure{ID: "opaque-message", Mailbox: "INBOX", UIDValidity: 8801, UID: 1, Attachments: []bridge.AttachmentStructureEntry{
+			{AttachmentMetadata: bridge.AttachmentMetadata{Filename: "untyped.pdf", Disposition: "attachment"}, PartID: "opaque-untyped"},
+			{AttachmentMetadata: bridge.AttachmentMetadata{Filename: "generic.pdf", ContentType: "application/octet-stream", Disposition: "attachment"}, PartID: "opaque-generic"},
+		}}}})
+		var whole, single listAttachmentsResult
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": "opaque-message"}, &whole)
+		if len(whole.Attachments) != 2 || whole.Attachments[0].ContentType != "" {
+			t.Fatalf("ordinary listing = %+v", whole)
+		}
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": "opaque-message", "attachmentType": "application/pdf"}, &single)
+		whole.Attachments, whole.Filtered = []attachmentResult{}, true
+		if !reflect.DeepEqual(single, whole) {
+			t.Fatalf("application/pdf = %+v, want %+v", single, whole)
+		}
+	})
+
+	// A login change or a revoked grant during the last read of a batch fails
+	// the call without its rows, even the match that read found.
+	t.Run("TypeRecheck", func(t *testing.T) {
+		t.Parallel()
+
+		// call lists two messages, the last holding the only match.
+		call := func(t *testing.T, session *mcp.ClientSession, ids map[string]string) *mcp.CallToolResult {
+			return callTool(t, session, "list_attachments", map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"]}, "attachmentType": "application/octet-stream"})
+		}
+
+		t.Run("Login", func(t *testing.T) {
+			t.Parallel()
+
+			var fetches atomic.Int32
+			var f *threadSentFixture
+			options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+			options.BeforeUIDFetch = func() {
+				if fetches.Add(-1) == 0 {
+					if err := f.login("other@croton.test"); err != nil {
+						panic(err)
+					}
+					if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+						panic(err)
+					}
+				}
+			}
+			f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+			session := connectTestClient(t, Options{Mail: f.adapter})
+			ids := selectedIDs(t, session)
+			if text := resultText(t, call(t, session, ids)); !strings.Contains(text, "invoice.pdf") {
+				t.Fatalf("batch under one login = %s", text)
+			}
+
+			before := len(f.server.Commands())
+			fetches.Store(2)
+			requireToolError(t, call(t, session, ids), errStaleID)
+			if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX Folders/Work]" {
+				t.Fatalf("examined %s, want both messages", got)
+			}
+		})
+
+		t.Run("Grant", func(t *testing.T) {
+			t.Parallel()
+
+			var revoked atomic.Bool
+			var fetches atomic.Int32
+			options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+			options.BeforeUIDFetch = func() { revoked.Store(fetches.Add(-1) == 0) }
+			server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = server.Close() })
+			_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, func(token string) (owneroauth.BearerAccess, bool) {
+				access, ok := authorizeGroupToken(token)
+				return access, ok && !revoked.Load()
+			})
+			session := seenClient(t, endpoint, "reader.test", "2026-07-28")
+			ids := selectedIDs(t, session)
+			if text := resultText(t, call(t, session, ids)); !strings.Contains(text, "invoice.pdf") {
+				t.Fatalf("batch under the grant = %s", text)
+			}
+
+			before := len(server.Commands())
+			fetches.Store(2)
+			requireToolError(t, call(t, session, ids), errAccessDenied)
+			if got := fmt.Sprint(examined(server, before)); got != "[INBOX Folders/Work]" {
+				t.Fatalf("examined %s, want both messages", got)
+			}
+		})
+	})
+
 	// Every malformed or mixed selection or attachmentName is refused before
 	// any Bridge command. messageId alone still works beside a false
 	// draftFingerprints, and a name of 255 bytes is accepted.
