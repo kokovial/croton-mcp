@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -13,11 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wevial/croton-mcp/bridge"
+	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
@@ -641,6 +644,184 @@ func TestDigestLimit(t *testing.T) {
 			requireNoWrites(t, server, snapshot)
 		})
 	}
+}
+
+// noisyMailboxes is an INBOX of four recent unread arrivals, two from a shop
+// whose bodies name the noisy sender and then two from that sender.
+func noisyMailboxes() []testkit.MailboxSeed {
+	inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
+	for index, from := range []string{"orders@shop.test", "orders@shop.test", "noise@croton.test", "noise@croton.test"} {
+		inbox.Messages = append(inbox.Messages, testkit.MessageSeed{
+			UID:          uint32(index + 1),
+			Body:         "From: " + from + "\r\nSubject: Synthetic digest\r\n\r\nSynthetic note about noise@croton.test.\r\n",
+			InternalDate: time.Now().UTC(),
+		})
+	}
+	return []testkit.MailboxSeed{inbox}
+}
+
+func TestDigestExcludeSender(t *testing.T) {
+	t.Parallel()
+
+	// The exclusion applies before the limit, in the digest's one search, so
+	// the newest messages do not crowd out the other sender.
+	t.Run("Page", func(t *testing.T) {
+		t.Parallel()
+
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: noisyMailboxes()}})
+		session := connectTestClient(t, Options{Mail: adapter})
+		snapshot := server.Snapshot()
+
+		var digest wireDigest
+		callJSON(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": "noise"}, &digest)
+		if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{2, 1}) {
+			t.Fatalf("candidates = UIDs %v, want [2 1]", got)
+		}
+		if digest.TotalMessages != 4 || digest.UnseenCount != 4 || digest.Truncated {
+			t.Fatalf("counters = %d/%d, truncated %v; want 4/4, false", digest.TotalMessages, digest.UnseenCount, digest.Truncated)
+		}
+
+		commands := requireWire(t, server, 0, false)
+		var reads []string
+		for _, recorded := range commands {
+			switch command := testkit.ParseTranscriptCommand(recorded); command.Verb {
+			case "STATUS", "EXAMINE", "UID SEARCH":
+				reads = append(reads, command.Verb)
+			case "UID FETCH":
+				reads = append(reads, "UID FETCH "+command.Set)
+			}
+		}
+		if want := []string{"STATUS", "EXAMINE", "UID SEARCH", "UID FETCH 1:2"}; !slices.Equal(reads, want) {
+			t.Fatalf("reads = %q, want %q", reads, want)
+		}
+		search := strings.Join(uidSearches(commands)[0][3:], " ")
+		if want := regexp.MustCompile(`^UID 1:4 SINCE \S+ BEFORE \S+ UNSEEN NOT \(FROM "NOISE"\)$`); !want.MatchString(search) {
+			t.Fatalf("search = %q, want %s", search, want)
+		}
+		requireNoWrites(t, server, snapshot)
+	})
+
+	// Only the sample leaves the sender out: the counters still cover the
+	// whole mailbox, even when nothing is left to sample.
+	t.Run("Summary", func(t *testing.T) {
+		t.Parallel()
+
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: noisyMailboxes()}})
+		session := connectTestClient(t, Options{Mail: adapter})
+		snapshot := server.Snapshot()
+		for _, tc := range []struct {
+			exclude     string
+			sendersOnly bool
+			want        string
+		}{
+			{"noise", true, `{"mailbox":"INBOX","totalMessages":4,"unseenCount":4,"sampled":2,"ungrouped":0,"senders":[{"from":"orders@shop.test","count":2}],"truncated":false}`},
+			{".test", true, `{"mailbox":"INBOX","totalMessages":4,"unseenCount":4,"sampled":0,"ungrouped":0,"senders":[],"truncated":false}`},
+			{".test", false, `{"mailbox":"INBOX","candidates":[],"totalMessages":4,"unseenCount":4}`},
+		} {
+			arguments := map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": tc.exclude, "senderSummaryOnly": tc.sendersOnly}
+			if got := resultText(t, callTool(t, session, "select_digest_candidates", arguments)); got != tc.want {
+				t.Fatalf("%v = %s, want %s", arguments, got, tc.want)
+			}
+		}
+		requireWire(t, server, 0, false)
+		requireNoWrites(t, server, snapshot)
+	})
+
+	// The term has the search_mail schema and bounds, and any other shape or
+	// spelling fails before the STATUS. Without it, nothing is excluded and
+	// other arguments keep their loose spelling.
+	t.Run("Input", func(t *testing.T) {
+		t.Parallel()
+
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: noisyMailboxes()}})
+		session := connectTestClient(t, Options{Mail: adapter})
+		properties := listedTool(t, session, "select_digest_candidates").InputSchema.(map[string]any)["properties"].(map[string]any)
+		schema, err := json.Marshal(properties["excludeSender"])
+		if want := `{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255}`; err != nil || string(schema) != want {
+			t.Fatalf("excludeSender schema = %s (%v), want %s", schema, err, want)
+		}
+
+		longest := strings.Repeat("n", 255)
+		for _, arguments := range []string{`{"mailbox":"INBOX","excludeSender":"` + longest + `"}`, `{"mailbox":"INBOX","UnreadOnly":true}`} {
+			before := len(server.Commands())
+			var digest wireDigest
+			decodeResult(t, callTool(t, session, "select_digest_candidates", json.RawMessage(arguments)), &digest)
+			if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{4, 3, 2, 1}) {
+				t.Fatalf("%s = UIDs %v, want [4 3 2 1]", arguments, got)
+			}
+			search := strings.Join(uidSearches(server.Commands()[before:])[0], " ")
+			if excluded := strings.Contains(search, " NOT "); excluded != strings.Contains(arguments, "excludeSender") {
+				t.Fatalf("%s searched %q", arguments, search)
+			}
+		}
+
+		before := len(server.Commands())
+		for _, field := range []string{
+			`"excludeSender":null`, `"excludeSender":7`, `"excludeSender":""`, `"excludeSender":" \t"`,
+			`"excludeSender":"n` + longest + `"`, `"excludeSender":"` + strings.Repeat("é", 128) + `"`,
+			`"ExcludeSender":"noise"`, `"excludeSender":"noise","UnreadOnly":true`,
+		} {
+			requireToolError(t, callTool(t, session, "select_digest_candidates", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)), errInvalidArgument)
+		}
+		if commands := server.Commands()[before:]; len(commands) != 0 {
+			t.Fatalf("sent %+v for a refused excludeSender", commands)
+		}
+	})
+
+	// A login change or a revoked grant during the last read fails either form
+	// of the digest with only its code.
+	t.Run("Recheck", func(t *testing.T) {
+		t.Parallel()
+
+		calls := []recheckCall{
+			{"Digest", "select_digest_candidates", runSelectDigestCandidates, map[string]any{"mailbox": "INBOX", "excludeSender": "noise"}},
+			{"Senders", "select_digest_candidates", runSelectDigestCandidates, map[string]any{"mailbox": "INBOX", "excludeSender": "noise", "senderSummaryOnly": true}},
+		}
+		for _, call := range calls {
+			t.Run("Login/"+call.name, func(t *testing.T) {
+				t.Parallel()
+
+				var fetches atomic.Int32
+				var f *threadSentFixture
+				options := &testkit.StatefulOptions{Mailboxes: noisyMailboxes()}
+				options.BeforeUIDFetch = func() {
+					if fetches.Add(-1) == 0 {
+						if err := f.login("other@croton.test"); err != nil {
+							panic(err)
+						}
+						if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+							panic(err)
+						}
+					}
+				}
+				f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+				requireRecheck(t, f.server, connectTestClient(t, Options{Mail: f.adapter}), call, &fetches, errStaleID)
+			})
+		}
+
+		t.Run("Grant", func(t *testing.T) {
+			t.Parallel()
+
+			var revoked atomic.Bool
+			var fetches atomic.Int32
+			options := &testkit.StatefulOptions{Mailboxes: noisyMailboxes()}
+			options.BeforeUIDFetch = func() { revoked.Store(fetches.Add(-1) == 0) }
+			server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: options})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = server.Close() })
+			_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, func(token string) (owneroauth.BearerAccess, bool) {
+				access, ok := authorizeGroupToken(token)
+				return access, ok && !revoked.Load()
+			})
+			session := seenClient(t, endpoint, "reader.test", "2026-07-28")
+			for _, call := range calls {
+				requireRecheck(t, server, session, call, &fetches, errAccessDenied)
+				revoked.Store(false)
+			}
+		})
+	})
 }
 
 func TestReadToolsBoundsOverTheWire(t *testing.T) {

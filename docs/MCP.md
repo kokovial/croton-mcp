@@ -637,7 +637,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
 | `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` |
-| `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
+| `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSender` (1–255 bytes, not blank) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
 | `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true) |
@@ -3663,6 +3663,16 @@ Both reads run under one Bridge login, so counts and candidates from two
 logins are never combined. The grant and the login are checked again before
 the results are returned: a grant revoked over HTTP by then returns
 `access_denied` and another login returns `stale_id`, with no partial results.
+
+`excludeSender` drops messages whose `From` header contains its one term, with
+the same matching, bounds and refusals as in [`search_mail`](#search_mail). It
+is one `NOT FROM` in the same search, so dropped messages take no place under
+`limit` and mail from other senders can fill the sample, which
+`senderSummaryOnly` then ranks. The term is a substring of a header the sender
+supplies, not a verified address, and applies to this call only.
+`totalMessages` and `unseenCount` still cover the whole mailbox, the excluded
+sender included, so they are not the number of matches. An empty sample does
+not mean the mailbox has no recent mail.
 
 With `senderSummaryOnly` true, the same reads answer who sent the sampled
 mail, with no subject, message ID or other per-message field:
