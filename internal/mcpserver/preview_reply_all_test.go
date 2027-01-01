@@ -32,9 +32,8 @@ func TestPreviewReplyAll(t *testing.T) {
 		t.Helper()
 		copies, err := json.Marshal(cc)
 		requireForwardSetup(t, err)
-		text, err := json.Marshal(`{"from":"` + forwardLogin + `","to":"` + to + `","cc":` + string(copies) + `}`)
-		requireForwardSetup(t, err)
-		requireWholeResult(t, result, `{"content":[{"type":"text","text":`+string(text)+`}],"resultType":"complete"}`)
+		text := fmt.Sprintf(`{"from":%q,"to":%q,"cc":%s}`, forwardLogin, to, copies)
+		requireWholeResult(t, result, fmt.Sprintf(`{"content":[{"type":"text","text":%q}],"resultType":"complete"}`, text))
 	}
 
 	t.Run("Envelope", func(t *testing.T) {
@@ -78,9 +77,8 @@ func TestPreviewReplyAll(t *testing.T) {
 		args := map[string]any{"messageId": f.id}
 		var audit auditLog
 		auditor := audit.Auditor()
-		noSMTP := owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true}
 		endpoint := forwardEndpoint(t, f, p.config, auditor, full)
-		withoutSMTP := httpEndpoint(t, f.store.adapter, noSMTP, nil, "", nil, auditor, full, 10*time.Second)
+		withoutSMTP := httpEndpoint(t, f.store.adapter, owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true}, nil, "", nil, auditor, full, 10*time.Second)
 		// The bearer keeps its send scope, so only the listener's setting refuses it.
 		withoutWrites := httpEndpoint(t, f.store.adapter, owneroauth.Settings{}, &p.config, "", nil, auditor, full, 10*time.Second)
 
@@ -165,17 +163,13 @@ func TestPreviewReplyAll(t *testing.T) {
 
 		// The PEEK names no size, so only a header over a lowered limit shows
 		// that the configured one applies.
-		padded := func(extra string) string {
-			field := "X-Padding: " + extra + "\r\n"
-			padding := strings.Repeat("p", limit-len(f.mimeFields["HEADER"]+replyAllSimple+"X-Padding: \r\n"))
-			return strings.Replace(field, ": ", ": "+padding, 1) + replyAllSimple
-		}
+		padding := strings.Repeat("p", limit-len(f.mimeFields["HEADER"]+"X-Padding: \r\n"+replyAllSimple))
 		for _, tc := range []struct{ name, header, code string }{
 			{"valid", replyAllSimple, ""},
 			{"ambiguous", replyAllTwoReplies, errUnsupported},
 			{"repeated", "Reply-To: replies@sender.test\r\nReply-To: replies@sender.test\r\n" + replyAllSimple, errUnsupported},
-			{"at the limit", padded(""), ""},
-			{"over the limit", padded("p"), errBoundsExceeded},
+			{"at the limit", "X-Padding: " + padding + "\r\n" + replyAllSimple, ""},
+			{"over the limit", "X-Padding: p" + padding + "\r\n" + replyAllSimple, errBoundsExceeded},
 		} {
 			f.setHeader(tc.header)
 			f.resetCommands()
