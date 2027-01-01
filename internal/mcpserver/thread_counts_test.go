@@ -17,8 +17,7 @@ import (
 
 // threadCounts calls get_thread with includeReadState, then with countsOnly,
 // and returns the second answer. It must be exactly the first one's tally of
-// node states, truncated, statuses and omissions, for the same commands. The
-// client orders FETCH items at random, so each command's words are sorted.
+// node states, truncated, statuses and omissions, for the same commands.
 func threadCounts(t *testing.T, server *testkit.Server, session *mcp.ClientSession, arguments map[string]any) string {
 	t.Helper()
 	call := func(option string) (*mcp.CallToolResult, []string) {
@@ -26,13 +25,7 @@ func threadCounts(t *testing.T, server *testkit.Server, session *mcp.ClientSessi
 		options[option] = true
 		before := len(server.Commands())
 		result := callTool(t, session, "get_thread", options)
-		var sent []string
-		for _, command := range requireWire(t, server, before, false) {
-			words := strings.Fields(command.Raw)[1:]
-			slices.Sort(words)
-			sent = append(sent, strings.Join(words, " "))
-		}
-		return result, sent
+		return result, commandWords(requireWire(t, server, before, false))
 	}
 
 	result, want := call("includeReadState")
@@ -88,12 +81,6 @@ func TestThreadCounts(t *testing.T) {
 	t.Parallel()
 
 	seen := []string{`\Seen`}
-	inboxAnchor := func(t *testing.T, session *mcp.ClientSession) string {
-		t.Helper()
-		return threadSentIDs(t, func(name string, arguments map[string]any, target any) {
-			callJSON(t, session, name, arguments, target)
-		}, "INBOX")["INBOX"][7]
-	}
 
 	// Archive holds an unread copy of the read reply in Sent. All four linked
 	// messages have UID 7, and each folder's copy counts by its own flags.
@@ -113,7 +100,7 @@ func TestThreadCounts(t *testing.T) {
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 
 		const want = `{"read":1,"unread":3,"unknown":0,"truncated":false,"sentStatus":"searched","extraFolderStatuses":[{"mailbox":"Archive","status":"searched"},{"mailbox":"Folders/Tax","status":"searched"}]}`
-		if got := threadCounts(t, server, session, map[string]any{"messageId": inboxAnchor(t, session), "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax"}}); got != want {
+		if got := threadCounts(t, server, session, map[string]any{"messageId": recheckAnchor(t, session), "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax"}}); got != want {
 			t.Fatalf("counts = %s, want %s", got, want)
 		}
 		if after := server.Snapshot(); !reflect.DeepEqual(after, seeded) {
@@ -141,7 +128,7 @@ func TestThreadCounts(t *testing.T) {
 
 		// Folders/Tax's second omission is the stranger its search also matches.
 		const want = `{"read":1,"unread":1,"unknown":1,"truncated":true,"sentStatus":"searched","extraFolderStatuses":[{"mailbox":"Archive","status":"searched"},{"mailbox":"Folders/Tax","status":"searched"},{"mailbox":"Missing","status":"unavailable"}],"unavailableMembers":[{"reason":"stale_id"},{"reason":"stale_id"}]}`
-		if got := threadCounts(t, f.server, session, map[string]any{"messageId": inboxAnchor(t, session), "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax", "Missing"}}); got != want {
+		if got := threadCounts(t, f.server, session, map[string]any{"messageId": recheckAnchor(t, session), "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax", "Missing"}}); got != want {
 			t.Fatalf("counts = %s, want %s", got, want)
 		}
 	})
@@ -207,7 +194,7 @@ func TestThreadCounts(t *testing.T) {
 		mailboxes[2].Messages[0].Flags = seen
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: mailboxes}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		anchor := inboxAnchor(t, session)
+		anchor := recheckAnchor(t, session)
 		for _, test := range []struct {
 			arguments map[string]any
 			want      string
@@ -231,7 +218,7 @@ func TestThreadCounts(t *testing.T) {
 
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
-		anchor := inboxAnchor(t, session)
+		anchor := recheckAnchor(t, session)
 		quoted, err := json.Marshal(anchor)
 		if err != nil {
 			t.Fatal(err)
