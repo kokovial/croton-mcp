@@ -277,8 +277,9 @@ func TestAttachmentInventory(t *testing.T) {
 
 	// attachmentName keeps only matching files before shrinking, so PDFs the
 	// whole batch loses come back in request order with their own part IDs,
-	// from the same reads. Every filtered listing says so, and no ordinary one
-	// does.
+	// from the same reads. Each row is the listing messageId alone returns,
+	// also from its ordinary read. Every filtered listing says so, and no
+	// ordinary one does.
 	t.Run("Filter", func(t *testing.T) {
 		t.Parallel()
 
@@ -310,8 +311,19 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 
 		for index, row := range result.Results {
-			var whole listAttachmentsResult
+			var whole, single listAttachmentsResult
+			before = len(f.server.Commands())
 			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index]}, &whole)
+			ordinary := fetchTranscript(f.server, before)
+			before = len(f.server.Commands())
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index], "attachmentName": ".pdf"}, &single)
+			requireWire(t, f.server, before, false)
+			if got := fetchTranscript(f.server, before); !slices.Equal(got, ordinary) {
+				t.Fatalf("row %d messageId alone sent %q, want the ordinary read %q", index, got, ordinary)
+			}
+			if !reflect.DeepEqual(&single, row.Listing) {
+				t.Fatalf("row %d = %+v, messageId alone = %+v", index, row.Listing, single)
+			}
 			want := whole.Attachments[len(whole.Attachments)-matches[index]:]
 			if !row.Listing.Filtered || row.Listing.Truncated || !reflect.DeepEqual(row.Listing.Attachments, want) {
 				t.Fatalf("row %d = %+v, want %+v", index, row.Listing, want)
@@ -359,14 +371,18 @@ func TestAttachmentInventory(t *testing.T) {
 
 		_, session, ids := findFixture(t, bridge.BoundsPatch{MaxAttachmentCount: bridge.Int(1)},
 			selectedBody("Two", "Synthetic", "a.bin", "b.pdf"), selectedBody("Empty", "Synthetic"), selectedBody("Long", "Synthetic", strings.Repeat("n", 300)+".pdf"))
-		result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentName": ".pdf"})), ids...)
-		if inventoryStatuses(result) != "ok ok ok" || !result.Truncated {
-			t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
-		}
-		for index, want := range []attachmentListTruncation{{Attachments: true}, {}, {Attachments: true}} {
-			listing := result.Results[index].Listing
-			if listing.Attachments == nil || len(listing.Attachments) != 0 || !listing.Filtered || listing.Truncation != want || listing.Truncated != want.any() {
-				t.Fatalf("row %d = %+v, want truncation %+v", index, listing, want)
+		// Each is its batch's only cut listing, before a complete one.
+		for _, hidden := range []string{ids[0], ids[2]} {
+			selected := []string{hidden, ids[1]}
+			result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": selected, "attachmentName": ".pdf"})), selected...)
+			if inventoryStatuses(result) != "ok ok" || !result.Truncated {
+				t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+			}
+			for index, want := range []attachmentListTruncation{{Attachments: true}, {}} {
+				listing := result.Results[index].Listing
+				if listing.Attachments == nil || len(listing.Attachments) != 0 || !listing.Filtered || listing.Truncation != want || listing.Truncated != want.any() {
+					t.Fatalf("row %d = %+v, want truncation %+v", index, listing, want)
+				}
 			}
 		}
 	})
