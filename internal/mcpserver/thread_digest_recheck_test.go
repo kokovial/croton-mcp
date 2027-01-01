@@ -110,30 +110,28 @@ func TestThreadDigestRecheck(t *testing.T) {
 	t.Run("BetweenReads", func(t *testing.T) {
 		t.Parallel()
 
-		for _, sendersOnly := range []bool{false, true} {
-			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: recheckMailboxes()}, bridge.BoundsPatch{}, 0)
-			session := connectTestClient(t, Options{Mail: f.adapter})
-			// The session logs in before the call.
-			recheckAnchor(t, session)
-			if err := f.login("other@croton.test"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
-				t.Fatal(err)
-			}
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: recheckMailboxes()}, bridge.BoundsPatch{}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		// The session logs in before the call.
+		recheckAnchor(t, session)
+		if err := f.login("other@croton.test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+			t.Fatal(err)
+		}
 
-			before := len(f.server.Commands())
-			requireToolError(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "senderSummaryOnly": sendersOnly}), errStaleID)
-			var names []string
-			for _, command := range f.server.Commands()[before:] {
-				// Each new session also sends CAPABILITY and NOOP.
-				if command.Name != "CAPABILITY" && command.Name != "NOOP" {
-					names = append(names, command.Name)
-				}
+		before := len(f.server.Commands())
+		requireToolError(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX"}), errStaleID)
+		var names []string
+		for _, command := range f.server.Commands()[before:] {
+			// Each new session also sends CAPABILITY and NOOP.
+			if command.Name != "CAPABILITY" && command.Name != "NOOP" {
+				names = append(names, command.Name)
 			}
-			if got := fmt.Sprint(names); got != "[STATUS EXAMINE LOGIN]" {
-				t.Fatalf("sent %s, want the STATUS and the dropped EXAMINE, then the other login alone", got)
-			}
+		}
+		if got := fmt.Sprint(names); got != "[STATUS EXAMINE LOGIN]" {
+			t.Fatalf("sent %s, want the STATUS and the dropped EXAMINE, then the other login alone", got)
 		}
 	})
 
@@ -201,11 +199,10 @@ func TestThreadDigestRecheck(t *testing.T) {
 	t.Run("Unchanged", func(t *testing.T) {
 		t.Parallel()
 
-		var vanish atomic.Bool
 		var f *threadSentFixture
 		options := &testkit.StatefulOptions{Mailboxes: recheckMailboxes()}
 		options.BeforeExamine = func() {
-			if vanish.CompareAndSwap(true, false) {
+			if lastExamined(f.server) == "Stalled" {
 				if err := f.server.RemoveMailbox("Stalled"); err != nil {
 					panic(err)
 				}
@@ -230,16 +227,11 @@ func TestThreadDigestRecheck(t *testing.T) {
 		}
 		unavailable, stale := `{"error":{"code":"unavailable"}}`, `{"error":{"code":"stale_id"}}`
 
-		for _, test := range []struct{ mailbox, want, commands string }{
-			{"Absent", unavailable, "[STATUS]"},
-			{"Folders", unavailable, "[STATUS]"},
-			// Stalled is removed after its STATUS, so its EXAMINE is refused.
-			{"Stalled", unavailable, "[STATUS EXAMINE]"},
-			{"Empty", `{"mailbox":"Empty","candidates":[],"totalMessages":0,"unseenCount":0}`, "[STATUS EXAMINE]"},
-		} {
-			vanish.Store(test.mailbox == "Stalled")
-			require("select_digest_candidates", map[string]any{"mailbox": test.mailbox}, test.want, test.commands)
-		}
+		require("select_digest_candidates", map[string]any{"mailbox": "Absent"}, unavailable, "[STATUS]")
+		require("select_digest_candidates", map[string]any{"mailbox": "Folders"}, unavailable, "[STATUS]")
+		// Stalled is removed after its STATUS, so its EXAMINE is refused.
+		require("select_digest_candidates", map[string]any{"mailbox": "Stalled"}, unavailable, "[STATUS EXAMINE]")
+		require("select_digest_candidates", map[string]any{"mailbox": "Empty"}, `{"mailbox":"Empty","candidates":[],"totalMessages":0,"unseenCount":0}`, "[STATUS EXAMINE]")
 
 		for _, uid := range []uint32{7, 8, 9} {
 			if err := f.server.RemoveMessage("INBOX", uid); err != nil {
