@@ -2,7 +2,9 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -33,12 +35,26 @@ func arrivalsInbox() *testkit.StatefulOptions {
 }
 
 func arrivalBody(subject string) string {
-	return "From: sender@example.test\r\nSubject: " + subject + "\r\n\r\nSynthetic arrival\r\n"
+	return "From: sender@example.test\r\n" + senderlessBody(subject)
+}
+
+func senderlessBody(subject string) string {
+	return "Subject: " + subject + "\r\n\r\nSynthetic arrival\r\n"
 }
 
 func deliver(t *testing.T, server *testkit.Server, subject string) uint32 {
 	t.Helper()
-	uid, err := server.InsertMessage("INBOX", testkit.MessageSeed{Body: arrivalBody(subject)})
+	return deliverBody(t, server, arrivalBody(subject))
+}
+
+func deliverFrom(t *testing.T, server *testkit.Server, from, subject string) uint32 {
+	t.Helper()
+	return deliverBody(t, server, "From: "+from+"\r\n"+senderlessBody(subject))
+}
+
+func deliverBody(t *testing.T, server *testkit.Server, body string) uint32 {
+	t.Helper()
+	uid, err := server.InsertMessage("INBOX", testkit.MessageSeed{Body: body})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,11 +79,11 @@ func arrivalUIDs(page arrivalsPage) []uint32 {
 }
 
 // checkArrivals calls check_inbox_arrivals and requires a result within the
-// tool output cap.
+// tool output cap and without the senderContains key.
 func checkArrivals(t *testing.T, session *mcp.ClientSession, args map[string]any) arrivalsPage {
 	t.Helper()
 	result := callTool(t, session, checkInboxArrivalsTool, args)
-	if text := resultText(t, result); len(text) > maxToolResultBytes || !strings.Contains(text, `"messages":[`) || !strings.Contains(text, `"truncated":`) {
+	if text := resultText(t, result); len(text) > maxToolResultBytes || !strings.Contains(text, `"messages":[`) || !strings.Contains(text, `"truncated":`) || strings.Contains(text, "senderCoverageIncomplete") {
 		t.Fatalf("arrivals result of %d bytes: %.200s", len(text), text)
 	}
 	var page arrivalsPage
@@ -76,6 +92,27 @@ func checkArrivals(t *testing.T, session *mcp.ClientSession, args map[string]any
 		t.Fatal("arrivals result without nextCursor")
 	}
 	return page
+}
+
+// checkSender is checkArrivals with a senderContains term. It requires the
+// result to have exactly the filtered keys, with a boolean
+// senderCoverageIncomplete, and returns its text and that boolean too.
+func checkSender(t *testing.T, session *mcp.ClientSession, args map[string]any, term string) (arrivalsPage, string, bool) {
+	t.Helper()
+	args["senderContains"] = term
+	result := callTool(t, session, checkInboxArrivalsTool, args)
+	var fields map[string]json.RawMessage
+	decodeResult(t, result, &fields)
+	if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, []string{"messages", "nextCursor", "senderCoverageIncomplete", "truncated"}) || fields["messages"][0] != '[' {
+		t.Fatalf("filtered result keys = %v, messages %.20s", keys, fields["messages"])
+	}
+	incomplete := string(fields["senderCoverageIncomplete"])
+	if incomplete != "true" && incomplete != "false" {
+		t.Fatalf("senderCoverageIncomplete = %s, want a boolean", incomplete)
+	}
+	var page arrivalsPage
+	decodeResult(t, result, &page)
+	return page, resultText(t, result), incomplete == "true"
 }
 
 // requireArrivalCounts calls check_inbox_arrivals with countsOnly, requires
@@ -342,6 +379,170 @@ func TestInboxArrivals(t *testing.T) {
 		}
 	})
 
+	// senderContains filters the displayed From of the page an ordinary call
+	// returns, never its subjects, and sends Bridge nothing else.
+	t.Run("Sender", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+		session := connectTestClient(t, Options{Mail: adapter})
+		start, _, incomplete := checkSender(t, session, map[string]any{}, "awaited")
+		if len(start.Messages) != 0 || start.Truncated || incomplete {
+			t.Fatalf("baseline = %+v, incomplete %v", start, incomplete)
+		}
+		deliverFrom(t, server, "Other One <one@other.test>", "Re: Élodie Awaited wrote")
+		deliverFrom(t, server, "Other Two <two@other.test>", "élodie awaited <elodie@awaited.test>")
+		match := deliverFrom(t, server, "=?utf-8?Q?=C3=89lodie_Awaited?= <elodie@awaited.test>", "Synthetic reply")
+
+		// Each transcript drops the command tags, which never repeat, and the
+		// client's random order of FETCH items.
+		transcript := func(from int) []string {
+			var commands []string
+			for _, command := range server.Commands()[from:] {
+				_, raw, _ := strings.Cut(command.Raw, " ")
+				commands = append(commands, strings.Replace(raw, "RFC822.SIZE FLAGS", "FLAGS RFC822.SIZE", 1))
+			}
+			return commands
+		}
+		cursor := start.NextCursor
+		for _, want := range [][]uint32{nil, {match}} {
+			args := map[string]any{"cursor": cursor, "limit": 2}
+			before := len(server.Commands())
+			ordinary := checkArrivals(t, session, args)
+			commands := transcript(before)
+
+			before = len(server.Commands())
+			page, text, incomplete := checkSender(t, session, args, "éLODIE awaited <")
+			if !slices.Equal(arrivalUIDs(page), want) || page.Truncated != (want == nil) || incomplete || strings.Contains(text, "other.test") {
+				t.Fatalf("filtered page = %s, want %v", text, want)
+			}
+			if page.Truncated != ordinary.Truncated || page.NextCursor != ordinary.NextCursor {
+				t.Fatalf("filtered page = %+v, ordinary page %+v", page, ordinary)
+			}
+			if got := transcript(before); len(got) == 0 || !slices.Equal(got, commands) {
+				t.Fatalf("filtered commands = %q, want %q", got, commands)
+			}
+			cursor = page.NextCursor
+		}
+		requireHeaderReads(t, server)
+	})
+
+	// The output cap shortens the ordinary excludeRead page before the filter
+	// sees it, so both walk the same cursors. Each sender has read and unread
+	// arrivals.
+	t.Run("SenderShrink", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536), MaxOutputBytes: bridge.Int(400000)})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
+
+		var want, got []uint32
+		for index := range 12 {
+			from := []string{"Awaited <awaited@example.test>", "Unrelated <unrelated@example.test>"}[index%2]
+			uid := deliverFrom(t, server, from, fmt.Sprintf("Synthetic by %s %d %s", from, index, strings.Repeat("s", 30000)))
+			if index%6 < 2 {
+				if err := server.SetMessageFlag("INBOX", uid, `\Seen`, true); err != nil {
+					t.Fatal(err)
+				}
+			} else if index%2 == 0 {
+				want = append(want, uid)
+			}
+		}
+		shrunk := false
+		for calls, more := 0, true; more; calls++ {
+			if calls == 12 {
+				t.Fatalf("filtered arrivals stopped at %v, want %v", got, want)
+			}
+			args := map[string]any{"cursor": cursor, "limit": 12, "excludeRead": true}
+			ordinary := checkArrivals(t, session, args)
+			page, text, incomplete := checkSender(t, session, args, "awaited@")
+			if page.Truncated != ordinary.Truncated || page.NextCursor != ordinary.NextCursor || incomplete || strings.Contains(strings.ToLower(text), "unrelated") {
+				t.Fatalf("filtered page of %v left the ordinary page of %v, incomplete %v", arrivalUIDs(page), arrivalUIDs(ordinary), incomplete)
+			}
+			got = append(got, arrivalUIDs(page)...)
+			cursor, more = page.NextCursor, page.Truncated
+			shrunk = shrunk || more
+		}
+		if !slices.Equal(got, want) || !shrunk {
+			t.Fatalf("filtered arrivals = %v (shrunk %v), want %v each once", got, shrunk, want)
+		}
+
+		// An ordinary page that exactly fills the cap has no room for the
+		// filtered key, and is refused rather than shrunk past a match.
+		full := &inboxArrivalsResult{Messages: []messageResult{{UID: 2, From: "awaited@example.test"}, {UID: 3, From: "awaited@example.test", Subject: "s"}}, NextCursor: "end", resume: []string{"after 2", "end"}}
+		encoded, _, err := encodeBounded(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full.Messages[1].Subject += strings.Repeat("s", maxToolResultBytes-len(encoded))
+		filtered, code := filterArrivals(full, "awaited")
+		if code != "" || len(full.Messages) != 2 {
+			t.Fatalf("full page = %d messages, %q", len(full.Messages), code)
+		}
+		if _, _, err := encodeBounded(filtered); !errors.Is(err, errOutputExceeded) {
+			t.Fatalf("overflowing filtered page = %v, want it refused", err)
+		}
+	})
+
+	// A missing or clipped From is reported as incomplete coverage, never as
+	// a match, and only when the ordinary page holds it.
+	t.Run("SenderCoverage", func(t *testing.T) {
+		clipped := "From: " + strings.Repeat("x", 600) + " <awaited@example.test>\r\n" + senderlessBody("Synthetic clipped")
+		for _, tc := range []struct {
+			name, body       string
+			read, incomplete bool
+		}{
+			{name: "complete miss", body: arrivalBody("awaited")},
+			{name: "missing", body: senderlessBody("awaited"), incomplete: true},
+			{name: "clipped", body: clipped, incomplete: true},
+			{name: "missing but excluded", body: senderlessBody("awaited"), read: true},
+		} {
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+			session := connectTestClient(t, Options{Mail: adapter})
+			cursor := checkArrivals(t, session, map[string]any{}).NextCursor
+			deliver(t, server, "Synthetic known sender")
+			uid := deliverBody(t, server, tc.body)
+			if err := server.SetMessageFlag("INBOX", uid, `\Seen`, tc.read); err != nil {
+				t.Fatal(err)
+			}
+			args := map[string]any{"cursor": cursor, "excludeRead": true}
+			if page, text, incomplete := checkSender(t, session, args, "awaited"); len(page.Messages) != 0 || page.Truncated || incomplete != tc.incomplete {
+				t.Fatalf("%s: filtered page = %s, want incomplete %v", tc.name, text, tc.incomplete)
+			}
+		}
+	})
+
+	// Refused terms carry a valid cursor, so only senderContains can refuse
+	// them, and the longest term reaches Bridge, even beside countsOnly false.
+	t.Run("SenderInput", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
+		uid := deliverFrom(t, server, strings.Repeat("é", 127)+"m <awaited@example.test>", "Synthetic arrival")
+
+		_, other := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+		stale := checkArrivals(t, connectTestClient(t, Options{Mail: other}), map[string]any{}).NextCursor
+
+		commands := len(server.Commands())
+		for _, args := range []map[string]any{
+			{"cursor": cursor, "senderContains": nil},
+			{"cursor": cursor, "SenderContains": "awaited"},
+			{"cursor": cursor, "senderContains": " \t"},
+			{"cursor": cursor, "senderContains": strings.Repeat("é", 128)},
+			{"cursor": cursor, "senderContains": "awaited", "countsOnly": true},
+		} {
+			requireToolError(t, callTool(t, session, checkInboxArrivalsTool, args), errInvalidArgument)
+		}
+		if _, code := runCheckInboxArrivals(t.Context(), Options{Mail: adapter}, json.RawMessage("{\"senderContains\":\"\xff\"}")); code != errInvalidArgument {
+			t.Fatalf("malformed term = %q, want %q", code, errInvalidArgument)
+		}
+		requireToolError(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{"cursor": stale, "senderContains": "awaited"}), errStaleID)
+		if got := server.Commands()[commands:]; len(got) != 0 {
+			t.Fatalf("refused terms reached Bridge: %v", got)
+		}
+
+		if page, text, _ := checkSender(t, session, map[string]any{"cursor": cursor, "countsOnly": false}, strings.Repeat("é", 127)+"m"); !slices.Equal(arrivalUIDs(page), []uint32{uid}) {
+			t.Fatalf("255-byte term = %s, want UID %d", text, uid)
+		}
+	})
+
 	// A subject the adapter halved to its own output bound is marked
 	// metadataTruncated even when the message has no sender.
 	t.Run("Bound", func(t *testing.T) {
@@ -349,9 +550,7 @@ func TestInboxArrivals(t *testing.T) {
 		session := connectTestClient(t, Options{Mail: adapter})
 		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
 		subject := strings.Repeat("s", 5000)
-		if _, err := server.InsertMessage("INBOX", testkit.MessageSeed{Body: "Subject: " + subject + "\r\n\r\nSynthetic arrival\r\n"}); err != nil {
-			t.Fatal(err)
-		}
+		deliverBody(t, server, senderlessBody(subject))
 		page := checkArrivals(t, session, map[string]any{"cursor": cursor})
 		if len(page.Messages) != 1 || page.Truncated {
 			t.Fatalf("bounded page = %+v", page)
