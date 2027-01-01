@@ -108,8 +108,7 @@ func TestThreadCounts(t *testing.T) {
 		}
 	})
 
-	// The reply in Sent comes without flags, Folders/Tax's link is omitted and
-	// one folder is missing: only the reply is unknown.
+	// Only the reply in Sent is unknown, not an omission or a missing folder.
 	t.Run("Partial", func(t *testing.T) {
 		t.Parallel()
 
@@ -203,8 +202,7 @@ func TestThreadCounts(t *testing.T) {
 	})
 
 	// Any countsOnly but an exact boolean, or one beside a miscased argument, is
-	// refused before Bridge, false answers with the bytes an omitted one does,
-	// and true counts with either includeReadState.
+	// refused before Bridge, and false answers with the bytes an omitted one does.
 	t.Run("Input", func(t *testing.T) {
 		t.Parallel()
 

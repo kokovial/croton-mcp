@@ -770,8 +770,7 @@ type getThreadResult struct {
 
 // threadCountsResult is the countsOnly result. It shrinks as the
 // includeReadState result it holds does, and once that fits it marshals only
-// the number of retained nodes in each read state, with what that result says
-// about its own coverage.
+// counts of the retained nodes.
 type threadCountsResult struct{ *getThreadResult }
 
 func (result threadCountsResult) MarshalJSON() ([]byte, error) {
