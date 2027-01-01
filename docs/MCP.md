@@ -1895,15 +1895,13 @@ The header is that of `reply_mail`: From, the envelope, the subject,
 [`reply_mail`](#reply_mail). The body is the
 `send_mail_with_attachments` `multipart/mixed` MIME of the same `format`:
 with `format` omitted or `normal`, the default, the text and its literal HTML
-alternative under their own boundary first, with `simple`, the same but with the HTML
-rendered as for [`reply_mail`](#reply_mail) `simple`, `- ` lines as bulleted
-lists, whole `**` lines outside a list as bold and every other line as
-literal text, and with `plain`, the text alone, as the tool
-sent every reply before. The files follow, unchanged and in order, each
-under a generated file name, or a part named in `partMetadata` under its
-approved name and type, every file's headers then encoded as
-`send_mail_with_attachments` encodes them, under its inclusive
-24,000,000-byte encoded limit and `bounds_exceeded` refusal with exact
+alternative under their own boundary first, with `simple`, the same but with
+the HTML rendered as for [`reply_mail`](#reply_mail) `simple`, and with
+`plain`, the text alone, as the tool sent every reply before. The files
+follow, unchanged and in order, each under a generated file name, or a part
+named in `partMetadata` under its approved name and type, every file's
+headers then encoded as `send_mail_with_attachments` encodes them, under its
+inclusive 24,000,000-byte encoded limit and `bounds_exceeded` refusal with exact
 `encodedBytes`, measured with those headers and any HTML before the quota or
 SMTP. Before the call, the client shows the user the exact text and the
 format. Croton sends what the call holds without a confirmation of its own,
@@ -2126,13 +2124,11 @@ happens before SMTP and spends no slot.
 
 The envelope and MIME are those of [`reply_mail`](#reply_mail) with the
 caller's `to`, `cc` and `format`: with `format` omitted or `normal`, the
-default, the text and its literal HTML alternative, with `simple`, the text and an HTML
-alternative with `- ` lines as bulleted lists, whole `**` lines outside a
-list as bold and every other line as literal text, and with `plain`, the
-text alone, as the tool sent every reply before. Before the call, the client
-shows the user the exact text and the format. Croton sends what the call
-holds without a confirmation of its own. Subject, `In-Reply-To`, `References`, the
-login, the session and their failures are those of `reply_mail`, including
+default, the text and its literal HTML alternative, with `simple`, the text
+and its rendered HTML alternative, and with `plain`, the text alone, as the
+tool sent every reply before. Before the call, the client shows the user the
+exact text and the format. Croton sends what the call holds without a
+confirmation of its own. Subject, `In-Reply-To`, `References`, the login, the session and their failures are those of `reply_mail`, including
 sending unlinked, with `"threaded":false` in the result, when the selected
 `Message-ID` contains `protonmail.internalid`. With
 `partIds`, the header is the same, but the body is instead the

@@ -3,10 +3,11 @@
 package mcpserver
 
 import (
-	"io"
 	"mime"
-	"mime/multipart"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/mail"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -85,13 +86,51 @@ func (reply normalReply) requireReplyHeader(t *testing.T, got smtpDelivery, want
 	return msg
 }
 
-// requireNormalText requires plain and html to be exactly the approved text
-// and its escaped literal HTML, whose only markup is line breaks.
-func requireNormalText(t *testing.T, label, plain, html string) {
+// requireReplyText requires plain to be text with CRLF line ends and html to
+// be exactly wantHTML.
+func requireReplyText(t *testing.T, label, plain, html, text, wantHTML string) {
 	t.Helper()
-	if want := strings.ReplaceAll(strings.ReplaceAll(normalReplyText, "\r\n", "\n"), "\n", "\r\n"); plain != want || html != normalReplyHTML {
-		t.Fatalf("%s sent %q and %q, want %q and %q", label, plain, html, want, normalReplyHTML)
+	if want := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n"); plain != want || html != wantHTML {
+		t.Fatalf("%s sent %q and %q, want %q and %q", label, plain, html, want, wantHTML)
 	}
+}
+
+// replySessions connects a framed stdio client and, through the owner's
+// proxy, an HTTPS one, each granted mail.send.
+func replySessions(t *testing.T, f *forwardFixture, p *smtpPeer) (stdio, remote *mcp.ClientSession) {
+	t.Helper()
+	send := bridge.WriteGroups{bridge.WriteGroupSend}
+	store := NewForwardPreviews(f.store.adapter)
+	store.Submission = p.config
+	target, err := url.Parse(forwardEndpoint(t, f, p.config, nil, authorizeGroupToken).URL)
+	requireForwardSetup(t, err)
+	proxy := httptest.NewTLSServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }})
+	t.Cleanup(proxy.Close)
+	return framedClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send}),
+		seenClient(t, proxy, "send.test", "2026-07-28")
+}
+
+// replySelection is the approved names of a selection, its reads after the
+// parent's and the files it sends.
+type replySelection struct {
+	metadata []map[string]any
+	reads    []string
+	files    []savedFile
+}
+
+// setReplyFiles serves a PDF then a PNG as the parent's files and returns
+// their part IDs, PNG first. Both are named, or only the PDF, so the PNG
+// keeps its positional default and its MIME header is not read.
+func (f *forwardFixture) setReplyFiles(t *testing.T) (ids []string, named, positional replySelection) {
+	t.Helper()
+	report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
+	encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart))
+	pdf, png := partName(ids[0], "report.pdf", "application/pdf"), partName(ids[1], "chart.png", "image/png")
+	pdfRead, pngPeek := filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0]))), sectionPeek("3", len(encoded[1]))
+	pdfFile := savedFile{"application/pdf", "report.pdf", report}
+	return []string{ids[1], ids[0]},
+		replySelection{[]map[string]any{pdf, png}, slices.Concat(filesRead(mimeRead("3"), pngPeek), pdfRead), []savedFile{{"image/png", "chart.png", chart}, pdfFile}},
+		replySelection{[]map[string]any{pdf}, slices.Concat(filesRead(pngPeek), pdfRead), []savedFile{{"application/octet-stream", "attachment-1.bin", chart}, pdfFile}}
 }
 
 // TestNormalReplies sends an omitted or normal format from every immediate
@@ -101,21 +140,13 @@ func requireNormalText(t *testing.T, label, plain, html string) {
 // names or positional defaults. Any format but normal, plain or simple, and
 // any selection error, is refused before Bridge.
 func TestNormalReplies(t *testing.T) {
-	sessions := func(t *testing.T, f *forwardFixture, p *smtpPeer) (*mcp.ClientSession, *mcp.ClientSession) {
-		send := bridge.WriteGroups{bridge.WriteGroupSend}
-		store := NewForwardPreviews(f.store.adapter)
-		store.Submission = p.config
-		return connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send}),
-			seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
-	}
-
 	// Without files, the reply is one multipart/alternative, and only the
 	// parent's root header is read, so nothing of its body can be quoted.
 	t.Run("Text", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		f.setHeader(replyAllHeader)
 		p := newSMTPPeer(t, "", "")
-		stdio, remote := sessions(t, f, p)
+		stdio, remote := replySessions(t, f, p)
 		f.takeLog()
 
 		sent := int32(0)
@@ -135,7 +166,7 @@ func TestNormalReplies(t *testing.T) {
 					}
 					reply.requireReplyHeader(t, got, "Re: Status", replyParent)
 					plain, html := alternative(t, got.message)
-					requireNormalText(t, reply.tool, plain, html)
+					requireReplyText(t, reply.tool, plain, html, normalReplyText, normalReplyHTML)
 				}
 			}
 		}
@@ -146,46 +177,32 @@ func TestNormalReplies(t *testing.T) {
 	// that order, each read by PEEK after the parent, a named one checked
 	// first.
 	t.Run("Files", func(t *testing.T) {
-		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
 		f := plainForwardFixture(t)
-		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart))
+		ids, named, positional := f.setReplyFiles(t)
 		f.setHeader(replyAllHeader)
 		p := newSMTPPeer(t, "", "")
-		stdio, remote := sessions(t, f, p)
+		stdio, remote := replySessions(t, f, p)
 		f.takeLog()
-
-		pdf, png := partName(ids[0], "report.pdf", "application/pdf"), partName(ids[1], "chart.png", "image/png")
-		pdfRead := filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))
-		pdfFile := savedFile{"application/pdf", "report.pdf", report}
-		// Both files are named, or only the PDF, so the PNG keeps the
-		// positional default and its MIME header is not read.
-		type selection struct {
-			metadata []map[string]any
-			pngRead  []string
-			png      savedFile
-		}
-		named := selection{[]map[string]any{pdf, png}, filesRead(mimeRead("3"), sectionPeek("3", len(encoded[1]))), savedFile{"image/png", "chart.png", chart}}
-		positional := selection{[]map[string]any{pdf}, filesRead(sectionPeek("3", len(encoded[1]))), savedFile{"application/octet-stream", "attachment-1.bin", chart}}
 
 		sent := int32(0)
 		for _, reply := range normalReplies[2:] {
 			for _, tc := range []struct {
 				session *mcp.ClientSession
 				format  any
-				files   selection
+				files   replySelection
 			}{
 				{stdio, nil, named},
 				{stdio, "normal", positional},
 				{remote, nil, positional},
 				{remote, "normal", named},
 			} {
-				args := reply.args(f.id, ids[1], ids[0])
+				args := reply.args(f.id, ids...)
 				args["partMetadata"] = tc.files.metadata
 				if tc.format != nil {
 					args["format"] = tc.format
 				}
 				requireRemoteOutcome(t, callTool(t, tc.session, reply.tool, args), "accepted")
-				f.requireReads(t, reply.tool, slices.Concat(parentRead, tc.files.pngRead, pdfRead))
+				f.requireReads(t, reply.tool, slices.Concat(parentRead, tc.files.reads))
 				f.locked(func() {
 					if f.seen {
 						t.Fatal("reading the parent or files set \\Seen")
@@ -196,24 +213,10 @@ func TestNormalReplies(t *testing.T) {
 				if p.connections.Load() != sent || p.mail.Load() != sent || p.data.Load() != sent {
 					t.Fatalf("%s format %v did not send one SMTP transaction", reply.tool, tc.format)
 				}
-				header := reply.requireReplyHeader(t, got, "Re: Status", replyParent).Header
-
-				kind, mixed, err := mime.ParseMediaType(header.Get("Content-Type"))
-				if err != nil || kind != "multipart/mixed" || len(mixed) != 1 || mixed["boundary"] == "" {
-					t.Fatalf("Content-Type = %q, want multipart/mixed with only a boundary", header.Get("Content-Type"))
-				}
-				_, body, _ := strings.Cut(got.message, "\r\n\r\n")
-				first, err := multipart.NewReader(strings.NewReader(body), mixed["boundary"]).NextRawPart()
-				requireForwardSetup(t, err)
-				content, err := io.ReadAll(first)
-				requireForwardSetup(t, err)
-				kind, params, err := mime.ParseMediaType(first.Header.Get("Content-Type"))
-				if err != nil || kind != "multipart/alternative" || len(first.Header) != 1 || len(params) != 1 || params["boundary"] == "" || params["boundary"] == mixed["boundary"] {
-					t.Fatalf("%s format %v first part header = %v, want one alternative under its own boundary", reply.tool, tc.format, first.Header)
-				}
-				plain, html := alternative(t, "Content-Type: "+first.Header.Get("Content-Type")+"\r\n\r\n"+string(content))
-				requireNormalText(t, reply.tool, plain, html)
-				requireNamedDelivery(t, got, tc.files.png, pdfFile)
+				msg := reply.requireReplyHeader(t, got, "Re: Status", replyParent)
+				plain, html := leadingAlternative(t, msg)
+				requireReplyText(t, reply.tool, plain, html, normalReplyText, normalReplyHTML)
+				requireNamedDelivery(t, got, tc.files.files...)
 			}
 		}
 	})
@@ -228,7 +231,7 @@ func TestNormalReplies(t *testing.T) {
 		ids := f.partIDs(t)
 		f.setHeader(replyAllHeader)
 		p := newSMTPPeer(t, "", "")
-		_, session := sessions(t, f, p)
+		_, session := replySessions(t, f, p)
 		f.takeLog()
 
 		for _, reply := range normalReplies {

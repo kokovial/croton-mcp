@@ -109,6 +109,18 @@ func immediateFormat(format *string) (string, bool) {
 	return approved, known || approved == "simple"
 }
 
+// renderHTML is the HTML alternative of body in an immediateFormat, empty for
+// plain.
+func renderHTML(format, body string) string {
+	switch format {
+	case "normal":
+		return normalHTML(body)
+	case "simple":
+		return simpleHTML(body)
+	}
+	return ""
+}
+
 // normalHTML renders body, with CRLF line ends, as escaped literal lines
 // separated by breaks, with no other markup.
 func normalHTML(body string) string {
@@ -174,12 +186,7 @@ func composeFields(args json.RawMessage, in sendMailInput, format string) (forwa
 	}
 	message, code := authoredMessage(args, in.Subject, in.Text)
 	message.To, message.AlsoTo, message.Cc, message.Bcc = to[0], to[1:], in.Cc, in.Bcc
-	switch format {
-	case "normal":
-		message.HTML = normalHTML(message.Body)
-	case "simple":
-		message.HTML = simpleHTML(message.Body)
-	}
+	message.HTML = renderHTML(format, message.Body)
 	return message, code
 }
 

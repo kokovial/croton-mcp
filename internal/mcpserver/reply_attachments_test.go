@@ -379,16 +379,12 @@ func TestReplyWithAttachments(t *testing.T) {
 	// to its approved recipients, threaded under the parent, with unchanged
 	// bytes under the approved names and types or the positional default.
 	t.Run("Names", func(t *testing.T) {
-		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
 		f := plainForwardFixture(t)
-		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart))
+		ids, named, positional := f.setReplyFiles(t)
 		f.setHeader(replyAllHeader)
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 
-		pdf, png := partName(ids[0], "report.pdf", "application/pdf"), partName(ids[1], "chart.png", "image/png")
-		pdfRead := filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))
-		pdfFile := savedFile{"application/pdf", "report.pdf", report}
 		sent := int32(0)
 		for _, tool := range []struct {
 			name       string
@@ -398,18 +394,11 @@ func TestReplyWithAttachments(t *testing.T) {
 			{replyAttachmentsTool, replyAttachArgs, []string{forwardTo}},
 			{replyAllMailTool, replyAllPartsArgs, slices.Concat([]string{replyAllTo}, replyAllCc)},
 		} {
-			for _, tc := range []struct {
-				metadata []map[string]any
-				pngRead  []string
-				png      savedFile
-			}{
-				{[]map[string]any{pdf, png}, filesRead(mimeRead("3"), sectionPeek("3", len(encoded[1]))), savedFile{"image/png", "chart.png", chart}},
-				{[]map[string]any{pdf}, filesRead(sectionPeek("3", len(encoded[1]))), savedFile{"application/octet-stream", "attachment-1.bin", chart}},
-			} {
-				args := tool.args(f.id, ids[1], ids[0])
+			for _, tc := range []replySelection{named, positional} {
+				args := tool.args(f.id, ids...)
 				args["partMetadata"] = tc.metadata
 				requireRemoteOutcome(t, callTool(t, session, tool.name, args), "accepted")
-				f.requireReads(t, tool.name, slices.Concat(parentRead, tc.pngRead, pdfRead))
+				f.requireReads(t, tool.name, slices.Concat(parentRead, tc.reads))
 				sent++
 				got := <-p.deliveries
 				if p.connections.Load() != sent || p.data.Load() != sent || got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(tool.recipients...) {
@@ -423,7 +412,7 @@ func TestReplyWithAttachments(t *testing.T) {
 					len(msg.Header["References"]) != 1 || msg.Header.Get("References") != replyParent {
 					t.Fatalf("%s: subject or thread links differ from the parent", tool.name)
 				}
-				requireNamedDelivery(t, got, tc.png, pdfFile)
+				requireNamedDelivery(t, got, tc.files...)
 			}
 		}
 	})

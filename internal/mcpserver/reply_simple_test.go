@@ -3,16 +3,12 @@
 package mcpserver
 
 import (
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -59,31 +55,17 @@ func requireSimpleText(t *testing.T, label, plain, html, text, want string) {
 // parent's subject and thread links and with nothing of its body. It refuses
 // a reply that only its HTML pushes over the encoded limit.
 func TestSimpleReplies(t *testing.T) {
-	report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
 	// fixture serves simpleParentBody as the inline HTML section 1 of the
 	// parent, which a read of it would return, before the PDF and the PNG.
-	fixture := func(t *testing.T, messageID string) (*forwardFixture, []string, []string) {
+	fixture := func(t *testing.T, messageID string) (*forwardFixture, []string, replySelection, replySelection) {
 		f := plainForwardFixture(t)
-		encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart))
+		ids, named, positional := f.setReplyFiles(t)
 		f.locked(func() {
 			f.structure = strings.Replace(f.structure, plainStructure(forwardText), textStructure("html", "8bit", utf8Params, len(simpleParentBody)), 1)
 			f.body, f.mimeFields["1.MIME"] = simpleParentBody, "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
 		})
 		f.setHeader(strings.NewReplacer("Subject: Status", "Subject: "+simpleParentSubject, replyParent, messageID).Replace(replyAllHeader))
-		return f, encoded, ids
-	}
-	// sessions connects a framed stdio client and, through the owner's proxy,
-	// an HTTPS one.
-	sessions := func(t *testing.T, f *forwardFixture, p *smtpPeer) (*mcp.ClientSession, *mcp.ClientSession) {
-		send := bridge.WriteGroups{bridge.WriteGroupSend}
-		store := NewForwardPreviews(f.store.adapter)
-		store.Submission = p.config
-		target, err := url.Parse(forwardEndpoint(t, f, p.config, nil, authorizeGroupToken).URL)
-		requireForwardSetup(t, err)
-		proxy := httptest.NewTLSServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }})
-		t.Cleanup(proxy.Close)
-		return framedClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send}),
-			seenClient(t, proxy, "send.test", "2026-07-28")
+		return f, ids, named, positional
 	}
 
 	// An ordinary parent is linked, and one whose Message-ID Bridge would take
@@ -93,39 +75,30 @@ func TestSimpleReplies(t *testing.T) {
 		{"Internal", internalParent, "", `{"outcome":"accepted","threaded":false}`},
 	} {
 		t.Run(parent.name, func(t *testing.T) {
-			f, encoded, ids := fixture(t, parent.id)
+			f, ids, named, positional := fixture(t, parent.id)
 			p := newSMTPPeer(t, "", "")
-			stdio, remote := sessions(t, f, p)
+			stdio, remote := replySessions(t, f, p)
 			f.takeLog()
-
-			// The PNG is selected before the PDF. Both are named, or only the
-			// PDF, so the PNG keeps its positional default and its MIME
-			// header is not read.
-			pdf, png := partName(ids[0], "report.pdf", "application/pdf"), partName(ids[1], "chart.png", "image/png")
-			pdfRead := filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))
-			pdfFile := savedFile{"application/pdf", "report.pdf", report}
 
 			sent := int32(0)
 			for index, reply := range normalReplies {
 				for _, tc := range []struct {
-					session  *mcp.ClientSession
-					metadata []map[string]any
-					pngRead  []string
-					png      savedFile
+					session *mcp.ClientSession
+					files   replySelection
 				}{
-					{stdio, []map[string]any{pdf, png}, filesRead(mimeRead("3"), sectionPeek("3", len(encoded[1]))), savedFile{"image/png", "chart.png", chart}},
-					{remote, []map[string]any{pdf}, filesRead(sectionPeek("3", len(encoded[1]))), savedFile{"application/octet-stream", "attachment-1.bin", chart}},
+					{stdio, named},
+					{remote, positional},
 				} {
 					properties := listedTool(t, tc.session, reply.tool).InputSchema.(map[string]any)["properties"].(map[string]any)
 					if formats := properties["format"].(map[string]any)["enum"]; !reflect.DeepEqual(formats, []any{"normal", "plain", "simple"}) {
 						t.Fatalf("%s offers formats %v", reply.tool, formats)
 					}
-					args, reads := reply.args(f.id, ids[1], ids[0]), parentRead
+					args, reads := reply.args(f.id, ids...), parentRead
 					args["text"], args["format"] = simpleReplyText, "simple"
 					files := index >= 2
 					if files {
-						args["partMetadata"] = tc.metadata
-						reads = slices.Concat(parentRead, tc.pngRead, pdfRead)
+						args["partMetadata"] = tc.files.metadata
+						reads = slices.Concat(parentRead, tc.files.reads)
 					}
 					if text := resultText(t, callTool(t, tc.session, reply.tool, args)); text != parent.result {
 						t.Fatalf("%s result = %s, want %s", reply.tool, text, parent.result)
@@ -146,7 +119,7 @@ func TestSimpleReplies(t *testing.T) {
 					var plain, html string
 					if files {
 						plain, html = leadingAlternative(t, msg)
-						requireNamedDelivery(t, got, tc.png, pdfFile)
+						requireNamedDelivery(t, got, tc.files.files...)
 					} else {
 						plain, html = alternative(t, got.message)
 					}
@@ -159,9 +132,9 @@ func TestSimpleReplies(t *testing.T) {
 	// Parent content that the caller's own text repeats, quoted or not, is
 	// rendered as any other caller text.
 	t.Run("Repeated", func(t *testing.T) {
-		f, _, ids := fixture(t, replyParent)
+		f, ids, _, _ := fixture(t, replyParent)
 		p := newSMTPPeer(t, "", "")
-		stdio, remote := sessions(t, f, p)
+		stdio, remote := replySessions(t, f, p)
 		repeated := simpleParentSubject + "\r\n" + simpleParentBody
 		text := repeated + "\r\n> " + strings.ReplaceAll(repeated, "\r\n", "\r\n> ")
 		const want = "<ul>\r\n<li>&lt;b&gt;Parent subject&lt;/b&gt; https://parent.test/subject</li>\r\n</ul>\r\n" +
@@ -193,9 +166,9 @@ func TestSimpleReplies(t *testing.T) {
 	// A reply to all whose roles differ from the parent's is refused after
 	// the parent's header, before any file or SMTP.
 	t.Run("Roles", func(t *testing.T) {
-		f, _, ids := fixture(t, replyParent)
+		f, ids, _, _ := fixture(t, replyParent)
 		p := newSMTPPeer(t, "", "")
-		stdio, remote := sessions(t, f, p)
+		stdio, remote := replySessions(t, f, p)
 		f.takeLog()
 		reordered := slices.Clone(replyAllCc)
 		reordered[0], reordered[1] = reordered[1], reordered[0]
