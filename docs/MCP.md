@@ -3564,9 +3564,7 @@ whitespace or wildcards. An entry without a `contentType` never matches.
   whether it is safe. Croton does not read the file to check.
 - With other filters, an entry must match all of them.
 - It is applied last, to the response the same call without it would return,
-  after any output shrinking, under the same rules as `selectableOnly`: the
-  kept entries are unchanged and in order, every `truncation` reason and error
-  row stays, and a file that response lost is not brought back.
+  after any output shrinking, under the same rules as `selectableOnly`.
 - An empty list means no listed file declared that type, or with other filters
   that none matched them all, not that the message has no files. Any
   `truncation` reason means a match may be missing.

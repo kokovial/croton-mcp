@@ -1317,10 +1317,7 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	if listing == nil {
 		return nil, errUnavailable
 	}
-	if len(filters) > 0 {
-		return filteredResult{listing, filters}, ""
-	}
-	return listing, ""
+	return filteredResult{listing, filters}, ""
 }
 
 // listAttachments projects one selected structure read, keeping only the

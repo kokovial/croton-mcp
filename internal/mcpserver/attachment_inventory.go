@@ -53,8 +53,8 @@ func declaredType(attachmentType string) entryFilter {
 	}
 }
 
-// filteredResult is a listing or inventory under selectableOnly, attachmentType
-// or both, in that order. It shrinks as the whole result does, and each filter
+// filteredResult is a listing or inventory under selectableOnly, attachmentType,
+// both in that order, or neither. It shrinks as the whole result does, and each filter
 // applies only once the result without it fits, so no entry that result loses
 // comes back. If the filtered keys alone then take it past the limit, the whole
 // result is cut once more.
@@ -147,10 +147,7 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
 	}
-	if len(filters) > 0 {
-		return filteredResult{result, filters}, ""
-	}
-	return result, ""
+	return filteredResult{result, filters}, ""
 }
 
 // recheckSelection returns the code that fails a call whose reads ran under
