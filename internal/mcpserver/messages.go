@@ -76,19 +76,36 @@ type getMessagesResult struct {
 	Truncated bool                    `json:"truncated"`
 }
 
+// linkHostsRow is one requested ID's linkHostsOnly row. Only an ok row has
+// LinkStatus and Hosts, its links' distinct hosts in first appearance order,
+// empty rather than absent when none is listed.
+type linkHostsRow struct {
+	ID         string   `json:"id"`
+	Status     string   `json:"status"`
+	Code       string   `json:"code,omitempty"`
+	LinkStatus string   `json:"linkStatus,omitempty"`
+	Hosts      []string `json:"hosts,omitzero"`
+}
+
+type linkHostsResult struct {
+	Results   []linkHostsRow `json:"results"`
+	Truncated bool           `json:"truncated"`
+}
+
 // getMessagesToolDefinition is get_messages on both transports, a read over
 // a Bridge adapter only.
 func getMessagesToolDefinition() toolDefinition {
 	maximum := itoa(maxMessageIDArgumentBytes)
 	return toolDefinition{
 		name:        getMessagesTool,
-		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With includeLinks true, each message also has links and linkStatus as get_message returns them, to compare each caption with the literal host its link names; hosts are read offline, never visited or resolved, and captions are untrusted sender text. includeLinks true cannot be combined with findText or findTexts. With headersOnly true, compare who messages were sent to, or what they reply to, without loading their content: each message is what get_message returns with headersOnly true, with headers, size and truncation but no text, attachment or link fields. headersOnly true cannot be combined with includeLinks true, findText or findTexts. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. findTexts checks 1 to 5 such terms in the same single read of each message and cannot be combined with findText: each ok row then carries textMatches, one found, not_found or unknown per term, each decided on its own, in the order given with repeats kept; terms are never echoed. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
+		description: "Fetch 1 to 10 messages by distinct opaque id in one call, one after another, each as get_message returns it: bounded headers, normalized text and attachment metadata, never attachment bytes. results keeps the requested order with one row per id: status ok with message, error with code stale_id, not_found, bounds_exceeded or timed_out for that message alone, or skipped once the call's read deadline ran out. truncated is set when a row was skipped or a message was cut. With includeLinks true, each message also has links and linkStatus as get_message returns them, to compare each caption with the literal host its link names; hosts are read offline, never visited or resolved, and captions are untrusted sender text. includeLinks true cannot be combined with findText or findTexts. With linkHostsOnly true, compare which sites messages link to without returning their headers, text, captions or attachment metadata: each ok row carries linkStatus and hosts instead of message, hosts being the distinct hosts of the links includeLinks would return, in first appearance order. hosts are where links in the one inspected HTML section point, read offline, never visited or resolved. A listed host is not a sign of safety, and the visible link text is not shown or compared; use includeLinks to compare the two. linkStatus partial or unavailable means other links may exist, even when hosts is empty, and complete covers only that section. linkHostsOnly true cannot be combined with includeLinks true, headersOnly true, findText or findTexts. With headersOnly true, compare who messages were sent to, or what they reply to, without loading their content: each message is what get_message returns with headersOnly true, with headers, size and truncation but no text, attachment or link fields. headersOnly true cannot be combined with includeLinks true, findText or findTexts. With findText, 1 to 1024 bytes and not blank, each ok row carries textMatch instead of message, so no message content is returned: found when the message's normalized text contains findText as a literal substring, ignoring case and treating each run of whitespace as one space; not_found when it does not; or unknown when it does not but the message has no text or its text or MIME structure was cut. not_found covers only the text get_messages would show, not headers, attachments or other text sections. Use it to check messages narrowed by sender or date for words that a search with text can miss. findTexts checks 1 to 5 such terms in the same single read of each message and cannot be combined with findText: each ok row then carries textMatches, one found, not_found or unknown per term, each decided on its own, in the order given with repeats kept; terms are never echoed. A login change, a lost grant, cancellation or a Bridge failure fails the whole call.",
 		schema: objectSchema(map[string]json.RawMessage{
-			"messageIds":   json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
-			"includeLinks": booleanSchema(),
-			"headersOnly":  booleanSchema(),
-			"findText":     searchTermSchema(maxSearchTermBytes),
-			"findTexts":    searchTermListSchema(1, maxFindTexts, maxSearchTermBytes),
+			"messageIds":    json.RawMessage(`{"type":"array","minItems":1,"maxItems":` + itoa(maxSelectedMessages) + `,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":` + maximum + `,"x-maxBytes":` + maximum + `}}`),
+			"includeLinks":  booleanSchema(),
+			"linkHostsOnly": booleanSchema(),
+			"headersOnly":   booleanSchema(),
+			"findText":      searchTermSchema(maxSearchTermBytes),
+			"findTexts":     searchTermListSchema(1, maxFindTexts, maxSearchTermBytes),
 		}, []string{"messageIds"}),
 		run: runGetMessages,
 	}
@@ -103,13 +120,14 @@ func getMessagesToolDefinition() toolDefinition {
 // returns and any other failure fail the call.
 func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		MessageIDs   []string `json:"messageIds"`
-		IncludeLinks bool     `json:"includeLinks"`
-		HeadersOnly  bool     `json:"headersOnly"`
-		FindText     *string  `json:"findText"`
-		FindTexts    []string `json:"findTexts"`
+		MessageIDs    []string `json:"messageIds"`
+		IncludeLinks  bool     `json:"includeLinks"`
+		LinkHostsOnly bool     `json:"linkHostsOnly"`
+		HeadersOnly   bool     `json:"headersOnly"`
+		FindText      *string  `json:"findText"`
+		FindTexts     []string `json:"findTexts"`
 	}
-	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "includeLinks", "headersOnly", "findText", "findTexts") || !validMessageSelection(input.MessageIDs) {
+	if !decodeArguments(arguments, &input) || !exactFields(arguments, "messageIds", "includeLinks", "linkHostsOnly", "headersOnly", "findText", "findTexts") || !validMessageSelection(input.MessageIDs) {
 		return nil, errInvalidArgument
 	}
 	// findTexts replaces findText rather than adding to it, even an empty one.
@@ -117,9 +135,10 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 		return nil, errInvalidArgument
 	}
 	// A text check returns no message to carry links, and a header read has no
-	// text to check or to take links from.
+	// text to check or to take links from. linkHostsOnly replaces includeLinks.
 	find := input.FindText != nil || input.FindTexts != nil
-	if find && (input.IncludeLinks || input.HeadersOnly) || input.IncludeLinks && input.HeadersOnly {
+	links := input.IncludeLinks || input.LinkHostsOnly
+	if find && (links || input.HeadersOnly) || links && input.HeadersOnly || input.IncludeLinks && input.LinkHostsOnly {
 		return nil, errInvalidArgument
 	}
 	terms := input.FindTexts
@@ -157,7 +176,7 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 		if capped := bridge.WithReadCap(ctx, timeout); input.HeadersOnly {
 			headers, err = getMessageHeaders(capped, deps, identifier)
 		} else {
-			message, err = getMessage(capped, deps, identifier, input.IncludeLinks)
+			message, err = getMessage(capped, deps, identifier, links)
 		}
 		row := selectedMessageResult{ID: identifier, Status: selectedMessageError}
 		var failure *bridge.Error
@@ -193,7 +212,38 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
 	}
-	return result, ""
+	if !input.LinkHostsOnly {
+		return result, ""
+	}
+	// Bounding shrinks result in place as it would the includeLinks answer, so
+	// no host that answer would drop is listed.
+	switch _, _, err := encodeBounded(result); {
+	case errors.Is(err, errOutputExceeded):
+		return nil, errBoundsExceeded
+	case err != nil:
+		return nil, errInternal
+	}
+	return listLinkHosts(result), ""
+}
+
+// listLinkHosts keeps each row's place, status and code and replaces an ok
+// row's message with its linkStatus and distinct link hosts.
+func listLinkHosts(result *getMessagesResult) linkHostsResult {
+	listed := linkHostsResult{Results: make([]linkHostsRow, 0, len(result.Results)), Truncated: result.Truncated}
+	for _, row := range result.Results {
+		hosts := linkHostsRow{ID: row.ID, Status: row.Status, Code: row.Code}
+		if row.Message != nil {
+			hosts.LinkStatus = row.Message.LinkStatus
+			hosts.Hosts = make([]string, 0, len(row.Message.Links))
+			for _, link := range row.Message.Links {
+				if !slices.Contains(hosts.Hosts, link.Host) {
+					hosts.Hosts = append(hosts.Hosts, link.Host)
+				}
+			}
+		}
+		listed.Results = append(listed.Results, hosts)
+	}
+	return listed
 }
 
 // matchTexts reports, for each of terms in order, already folded, whether

@@ -633,7 +633,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox) or `nameContains` (1–512 bytes, not blank); at most one of the three |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
-| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `headersOnly` true, `findText` and `findTexts` |
+| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `linkHostsOnly` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `linkHostsOnly` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
 | `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` |
@@ -1024,9 +1024,9 @@ overlong ID, or any other argument, including `messageIds` spelled in another
 case, fails with `invalid_argument` before any IMAP command. So does a
 `findText` that is null, not a string, empty, only whitespace or over 1024
 UTF-8 bytes, a `findTexts` that is not a list of 1 to 5 terms each valid as
-`findText`, both options together, a null or non-boolean `includeLinks` or
-`headersOnly`, either of those true with `findText` or `findTexts`, or both
-of them true.
+`findText`, both options together, a null or non-boolean `includeLinks`,
+`linkHostsOnly` or `headersOnly`, any of those true with `findText` or
+`findTexts`, or more than one of them true.
 
 It reads the messages one after another, never concurrently. Without
 `headersOnly` true, it reads each exactly as
@@ -1081,6 +1081,40 @@ A `message` whose link text and destination differ then holds:
 ```json
 {"links": [{"caption": "bank.example", "host": "other.example"}], "linkStatus": "complete"}
 ```
+
+With `linkHostsOnly` true, the call compares which sites several messages
+link to without returning their headers, text, captions or attachment
+metadata. Each `ok` row is exactly `{"id", "status", "linkStatus", "hosts"}`:
+`hosts` lists the distinct hosts of the `links` that `includeLinks` true
+returns for the same selection, spelled the same, in first appearance order
+within that message, and `[]` when there are none. `error` and `skipped`
+rows, `linkStatus` and the overall `truncated` are also those of that call,
+after any output shrinking described below, so a host that shrinking drops
+there is not listed here either. The reads and flags are the same: Croton
+still reads each message's content from Bridge. Omitted or false, the result
+is unchanged. For example:
+
+```json
+{"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "linkHostsOnly": true}
+```
+
+```json
+{
+  "results": [
+    {"id": "MESSAGE-ID-1", "status": "ok", "linkStatus": "complete", "hosts": ["other.example", "bank.example"]},
+    {"id": "MESSAGE-ID-2", "status": "ok", "linkStatus": "unavailable", "hosts": []}
+  ],
+  "truncated": false
+}
+```
+
+- `hosts` are where links in the one inspected HTML section point, read
+  offline and never visited or resolved.
+- A listed host is not a sign of safety: it is untrusted data the sender
+  chose. The visible link text is not shown or compared, so use
+  `includeLinks` to compare each caption with its host.
+- `partial` or `unavailable` means other links may exist, even when `hosts` is
+  `[]`. `complete` covers only that section, not the rest of the message.
 
 With `headersOnly` true, the call compares who several messages were sent to,
 or what they reply to, without loading their content. Each `message` is what
