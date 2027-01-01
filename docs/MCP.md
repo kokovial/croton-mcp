@@ -3560,14 +3560,14 @@ two scopes reports the same routes and limits.
 ### `preview_cleanup`
 
 `preview_cleanup` shows what one flag write would change before the user
-approves it, or only counts read and starred messages. It is a read, listed wherever the reads are: on stdio always,
+approves it, or only counts or lists read and starred messages. It is a read, listed wherever the reads are: on stdio always,
 even with writes off, and over HTTP to a grant with `mail.read`, whatever the
 grant's other groups and whether or not writes are on. A grant without
 `mail.read` neither lists it nor runs it, and gets `access_denied`.
 
 It takes exactly `mailbox`, `uidvalidity` and `uids`, as the
 [triage writes](#arguments) do, and `action`, one of `mark_read`,
-`mark_unread`, `star_mail`, `unstar_mail` or `summary`. A missing, null, zero,
+`mark_unread`, `star_mail`, `unstar_mail`, `summary` or `inspect`. A missing, null, zero,
 duplicate or unknown value, more than 50 UIDs, or any other action, a move
 included, fails with `invalid_argument` before any IMAP command.
 
@@ -3617,6 +3617,18 @@ gets `busy` for want of a plan, and leaves the caller's pending plan usable;
 [`apply_cleanup`](#apply_cleanup) refuses `summary` with `invalid_argument`.
 The counts are a snapshot: to change anything, preview one of the four flag
 writes and ask the user to approve it.
+
+With `action` `inspect`, the same single flag read returns
+`{"results": [...]}`, one row per UID in input order, to show which messages
+are unread or starred before choosing a cleanup. A UID the mailbox generation
+holds gets exactly `{"uid", "readState", "starred"}`: `readState` is `read` or
+`unread`, and `starred` is a boolean that is present even when `false`. A
+missing one gets exactly `{"uid", "outcome": "not_found"}`. Like a summary, an
+inspection returns no `planHandle`, never gets `busy` for want of a plan and
+leaves the caller's pending plan usable, and `apply_cleanup` refuses `inspect`
+with `invalid_argument`. It is a snapshot, not approval: to change anything,
+preview one of the four flag writes with the chosen UIDs and ask the user to
+approve it.
 
 ### `check_inbox_arrivals`
 
