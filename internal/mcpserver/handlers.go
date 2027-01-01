@@ -1229,9 +1229,8 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	}
 	selectableOnly := input.SelectableOnly != nil && *input.SelectableOnly
 	if input.MessageIDs != nil {
-		// messageIds takes only attachmentName and selectableOnly: even an
-		// empty messageId or a false draftFingerprints cannot be combined with
-		// it.
+		// messageIds takes only the two filters: even an empty messageId or a
+		// false draftFingerprints cannot be combined with it.
 		if !exactFields(arguments, "messageIds", "attachmentName", "selectableOnly") || len(input.MessageIDs) < minInventoryMessages || len(input.MessageIDs) > maxInventoryMessages || !validMessageSelection(input.MessageIDs) {
 			return nil, errInvalidArgument
 		}
