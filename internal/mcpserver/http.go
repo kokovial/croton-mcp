@@ -357,6 +357,20 @@ func validForwardReceiptCall(args []byte) bool {
 	return code == ""
 }
 
+// validLinkedCall is validReceiptCall for a send_draft with a
+// replyToMessageId.
+func validLinkedCall(args []byte) bool {
+	var in sendDraftInput
+	if json.Unmarshal(args, &in, json.RejectUnknownMembers(true)) != nil || in.ReplyTo == nil {
+		return false
+	}
+	if _, code := draftRecipients(in.To); code != "" {
+		return false
+	}
+	_, _, _, code := checkSendDraft(args)
+	return code == ""
+}
+
 // validEditReceiptCall is validReceiptCall for edit_draft.
 func validEditReceiptCall(args []byte) bool {
 	return validEditCall(args, func(in editDraftInput) bool { return in.ReturnID })
@@ -491,13 +505,15 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					return errorResult(errAccessDenied), nil
 				}
 				// A valid create_draft, create_forward_draft or edit_draft that asks
-				// for the saved draft's ID also needs read access, and an
+				// for the saved draft's ID also needs read access, as does a
+				// valid send_draft that names an original, and an
 				// edit_draft that takes an upload also needs create_draft,
 				// decided before the write slot. Without uploads, uploadId is an
 				// unknown field and left for the handler to refuse.
 				args := toolArguments(req.(*mcp.CallToolRequest))
 				if !allowed("get_message") && (name == createDraftTool && validReceiptCall(args, uploads) ||
 					name == createForwardDraftTool && validForwardReceiptCall(args) ||
+					name == sendDraftTool && validLinkedCall(args) ||
 					name == editDraftTool && validEditReceiptCall(args) && (uploads || !validStagedEditCall(args))) ||
 					name == editDraftTool && uploads && !allowed(createDraftTool) && validStagedEditCall(args) {
 					audit.ToolCall(ctx, name, "error", errAccessDenied, false)
@@ -515,10 +531,12 @@ func scopedTools(dispatchWrite func(scope, token string, send func()) bool, offe
 					access, valid := authorize(dispatch.token)
 					return allowedTo(access, valid)(name) && dispatchWrite(grantedScope(access, name), dispatch.token, send)
 				})
-				if name == createDraftTool || name == createForwardDraftTool || name == editDraftTool {
+				if name == createDraftTool || name == createForwardDraftTool || name == editDraftTool || name == sendDraftTool {
 					// A saved draft's ID goes only to a bearer that may also
 					// read it, and an edit takes an upload only for one that
-					// may also create a draft, rechecked at each use.
+					// may also create a draft. A draft is sent as a reply only
+					// for one that may also read the original. Each is
+					// rechecked at each use.
 					ctx = context.WithValue(ctx, callerToolsKey{}, recheck)
 				}
 			} else if !allowed(name) {

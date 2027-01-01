@@ -291,7 +291,7 @@ it:
 | Destructive | `mail.organize.trash` | `trash_mail`, `mark_spam` |
 | Destructive | `mail.organize.delete_folders` | `delete_mailbox` |
 | Destructive | `mail.organize.replace_drafts` | `edit_draft`, `discard_draft` |
-| Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft`, and with `mail.read` also `preview_forward` and `preview_reply_all` |
+| Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft`, and with `mail.read` also `preview_forward`, `preview_reply_all` and the [`replyToMessageId`](#send-a-draft-as-a-reply) of `send_draft` |
 | Destructive | `mail.send.unsubscribe` | `unsubscribe`, and with `mail.read` also `preview_unsubscribe` |
 
 The groups are headings, not scopes. Each scope grants its tools and nothing
@@ -2225,6 +2225,7 @@ does not grant it.
 | `attachments` | one to ten objects, exactly the draft's [`list_attachments`](#list_attachments) `draftFingerprints: true` entries in their order, each with `partId`, `filename`, `contentType`, `decodedSize` and `sha256` |
 | `from` | the draft's From when it is not the login: one bare mailbox address the owner approved for the login, under the `create_draft` `from` rules; omit it, or name the login, for a draft from the login |
 | `format` | `normal`, the default, or `plain` |
+| `replyToMessageId` | the opaque ID of the one message this draft answers, outside Drafts, from `search_mail`, never a raw `Message-ID`; omit it to send unlinked; see [Send a draft as a reply](#send-a-draft-as-a-reply) |
 
 Malformed arguments, including a missing, empty or null `to`, an empty
 array, a comma-separated string, a malformed or repeated address, a scalar
@@ -2232,8 +2233,9 @@ or null `cc`, an address repeated within `cc` or across `to` and `cc`, any
 other field such as `bcc` or `Subject`, an empty `attachments` list, an
 entry missing a key or spelling one differently, an entry whose `decodedSize` is negative or
 over 24,000,000 or whose `sha256` is not 64 characters, a `from` that is not
-one bare mailbox address, or a `format` other than `normal` or `plain`,
-including `simple`, `html` and null, return
+one bare mailbox address, a `format` other than `normal` or `plain`,
+including `simple`, `html` and null, or a `replyToMessageId` that is null,
+empty, not a string or over 1,366 bytes, return
 `invalid_argument`, and more than ten `to` addresses, ten `cc` addresses,
 more than ten addresses in all, an oversize `subject` or `text`, or more
 than ten entries, returns `bounds_exceeded`, all before any Bridge
@@ -2316,7 +2318,9 @@ the stored draft measured. A longer one returns `bounds_exceeded` with `encodedB
 exact length, as in `{"error":{"code":"bounds_exceeded","encodedBytes":24000001}}`,
 before the quota and SMTP; the audit line carries only the code. Croton
 never sends `plain` instead to make a `normal` message fit; set `plain`
-yourself to send the smaller message. If Bridge refuses
+yourself to send the smaller message. With `replyToMessageId`, the message
+also carries `In-Reply-To` and `References`, which count toward that limit.
+If Bridge refuses
 any recipient, in To or Cc, Croton ends the connection before `DATA` and returns
 `not_submitted`, and never retries with fewer, from the login or from any
 other sender. Nothing else in the draft is
@@ -2376,6 +2380,71 @@ reply is `unknown`, spends the slot and is never resent. Reading a large
 draft runs within `imap.commandTimeoutMs`, and submitting it within the time
 limits of [`send_mail`](#send_mail). For files, see also
 [Delivered file order](#delivered-file-order).
+
+#### Send a draft as a reply
+
+Saving reply headers in a draft does not reliably keep them, and a subject
+cannot identify the message a draft answers. `replyToMessageId` links the
+send to the original the user chose, even when the draft's subject has
+changed. Without it `send_draft` sends unlinked. The ID is not saved with
+the draft, so give it again at each send.
+
+Before a linked send, the client shows the user the original and the exact
+draft together and asks for approval of that send. Croton does not enforce
+this: it cannot tell what the client showed.
+
+Over HTTP the call also needs `mail.read`, checked before Croton takes the
+write slot or sends any Bridge command, again once a session is held for the
+original, before each Bridge command that looks it up or reads its header,
+and after the last; without it the call returns only `access_denied`, even
+while another write is in progress. A send without `replyToMessageId` needs
+no `mail.read`. Stdio needs nothing more.
+
+Croton first refuses, before any Bridge traffic, an ID it did not issue, with
+`stale_id`, and the draft itself or any other message in its mailbox, with
+`unsupported`. Once the draft, sender and files match as above, it reads the
+original's root header as [`reply_mail`](#reply_mail) does, with one
+`BODY.PEEK[HEADER]` that changes no flag. The sent message then carries
+`In-Reply-To` and `References`, each only the original's own `Message-ID`,
+not its older chain. Nothing else comes from the original: no recipient,
+subject, quote or text.
+
+An original that cannot be linked refuses the send, before SMTP and before a
+quota slot is spent, with only an error code:
+
+| Code | Original |
+| --- | --- |
+| `stale_id` | gone, even when that left its mailbox empty, or its ID is stale or from before the session reopened as another login |
+| `unsupported` | in Drafts, or with no `Message-ID`, more than one or a malformed one, or with one that contains `protonmail.internalid`, [Bridge's internal reference](#reply_mail), or with a `Subject` that cannot be decoded |
+| `bounds_exceeded` | with a header over the limits of `reply_mail` |
+| `unavailable` | read on another session than the draft, as after a reconnect or, with `bounds.readSessions` above 1, beside another read, or in a mailbox that cannot be opened, such as a deleted one, or with a header that could not be read |
+| `timed_out` | not read within `imap.commandTimeoutMs` |
+
+`send_draft` never sends such a draft unlinked instead. For Bridge's internal
+reference the reply tools do: they send unlinked and report
+`"threaded":false`.
+
+The original is used as selected. One opened through All Mail or a label is
+accepted there, even if it is also a draft, and one deleted after its header
+was read is still linked. The headers do not prove that any mail app groups
+the conversation.
+
+For example, after the user approves this draft as the answer to this
+original:
+
+```json
+{
+  "messageId": "DRAFT-MESSAGE-ID",
+  "to": "a@example.test",
+  "subject": "Revised plan",
+  "text": "Hello",
+  "replyToMessageId": "ORIGINAL-MESSAGE-ID"
+}
+```
+
+The uppercase values stand for the opaque IDs of the draft and the original.
+Outcomes, the slot and the no-resend rule are those of any other
+`send_draft`.
 
 #### Example: send a draft from an approved address
 

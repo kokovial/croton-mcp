@@ -36,9 +36,22 @@ const maxReplyMessageIDBytes = 998 - len("In-Reply-To: ")
 // selection must come from the account still authenticated. The complete
 // raw header must carry exactly one Message-ID field holding one valid
 // msg-id, so a later duplicate cannot hide behind a first-value projection.
-// Only Subject and Message-ID are decoded.
+// Only Subject and Message-ID are decoded. An admit that ctx carries under
+// WithReadAdmission must still pass before each of these commands, a retry or
+// replay included, or that command is not sent.
 func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) (ReplyParent, error) {
 	return adapter.readReplyParent(ctx, "read_reply_parent", identifier, false)
+}
+
+type admitCommandsKey struct{}
+
+// commandAdmitted reports CodeAccessDenied when ctx asks for the admit it
+// carries to pass before each command of a read and it no longer does.
+func commandAdmitted(ctx context.Context) error {
+	if ctx.Value(admitCommandsKey{}) != nil && !ReadAdmitted(ctx) {
+		return errorCode(CodeAccessDenied)
+	}
+	return nil
 }
 
 // ReadReplyAllParent is ReadReplyParent that also projects the expected
@@ -55,6 +68,11 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 	}
 
 	limit := adapter.config.Bounds.MaxHeaderBytes
+	// preview_reply_all, the only other read with an admit, rechecks it only
+	// after the header.
+	if !all {
+		ctx = context.WithValue(ctx, admitCommandsKey{}, true)
+	}
 	var parent ReplyParent
 	err = adapter.execute(ctx, operation, func(ctx context.Context, worker *bridgeWorker) error {
 		session := worker.session
@@ -100,6 +118,26 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 	})
 
 	return parent, err
+}
+
+// CheckDraftReplyParent refuses, before any Bridge command, an original that
+// ReadReplyParent may not read for the draft draftID selects: an ID this
+// adapter did not issue, or any message in the draft's own mailbox, the draft
+// included. ReadDraft and ReadDraftFiles confirm that mailbox is the resolved
+// \Drafts.
+func (adapter *Adapter) CheckDraftReplyParent(draftID, identifier string) error {
+	draft, err := adapter.decodeMessageID(draftID)
+	if err != nil {
+		return err
+	}
+	parent, err := adapter.decodeMessageID(identifier)
+	if err != nil {
+		return err
+	}
+	if mailboxIdentityMatches(draft.Mailbox, parent.Mailbox) {
+		return errorCode(CodeUnsupported)
+	}
+	return nil
 }
 
 // replyAllParser keeps only addresses, so a display name in any charset

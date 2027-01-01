@@ -1465,23 +1465,26 @@ func (session *imapSession) fetchHeaderPrefix(ctx context.Context, uid uint32, l
 // fetchSection reads one section literal of at most limit octets. With a
 // budget, the transport charges every section octet, each FETCH is sent only
 // while the budget admits the required octets, and a spent budget reports
-// CodeBoundsExceeded over other errors.
+// CodeBoundsExceeded over other errors. Each FETCH also needs
+// commandAdmitted.
 func (session *imapSession) fetchSection(ctx context.Context, uid uint32, section *imap.FetchItemBodySection, limit, required int, budget *sectionBudget) ([]byte, error) {
 	if uid == 0 || limit < 0 {
 		return nil, errorCode(CodeBoundsExceeded)
 	}
 
-	var admit func() error
 	if budget != nil {
 		budget.declare(limit)
 		session.budget.setSection(budget)
 		defer session.budget.setSection(nil)
-		admit = func() error {
-			if !budget.admits(required) {
-				return errPreflightBounds
-			}
-			return nil
+	}
+	admit := func() error {
+		if err := commandAdmitted(ctx); err != nil {
+			return err
 		}
+		if budget != nil && !budget.admits(required) {
+			return errPreflightBounds
+		}
+		return nil
 	}
 	options := &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{section}}
 	var body []byte

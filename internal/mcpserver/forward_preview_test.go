@@ -115,6 +115,13 @@ type forwardFixture struct {
 	sourceBodies    map[string]string
 	sourceMIME      map[string]string
 	selected        string
+	// sourceHeader, when set, answers that other message's root header PEEK
+	// in the same way, the next after a FLAGS-only update for the same UID
+	// when sourceFlagsFirst is set.
+	sourceHeader     string
+	sourceFlagsFirst bool
+	// dropSource closes the connection, once, at the next EXAMINE of INBOX.
+	dropSource bool
 
 	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
 	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
@@ -374,6 +381,9 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 			}
 		case authenticated:
 			response = f.reply(command)
+			if response == "DROP" {
+				return
+			}
 			if response == "BAD" {
 				fmt.Fprintf(conn, "%s BAD unexpected command\r\n", tag)
 				continue
@@ -476,6 +486,9 @@ func (f *forwardFixture) reply(command string) string {
 		return ""
 	case command == `LIST "" "*"`:
 		return f.listing
+	case command == "EXAMINE INBOX" && f.dropSource:
+		f.dropSource = false
+		return "DROP"
 	case command == `EXAMINE "Papierkorb"` && f.emptyTrash:
 		return fmt.Sprintf("* 0 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 1] next\r\n", f.generation)
 	case command == `SELECT "Entw&APw-rfe"` && f.emptyDrafts:
@@ -526,6 +539,14 @@ func (f *forwardFixture) reply(command string) string {
 
 	if section, ok := strings.CutPrefix(command, "UID FETCH 1 (UID BODY.PEEK["); ok {
 		if section, ok = strings.CutSuffix(section, "])"); ok {
+			if section == "HEADER" && f.sourceHeader != "" && strings.EqualFold(f.selected, "INBOX") {
+				update := ""
+				if f.sourceFlagsFirst {
+					f.sourceFlagsFirst = false
+					update = "* 1 FETCH (UID 1 FLAGS ())\r\n"
+				}
+				return fmt.Sprintf("%s* 1 FETCH (UID 1 BODY[HEADER] {%d}\r\n%s)\r\n", update, len(f.sourceHeader), f.sourceHeader)
+			}
 			fields, exists := f.mimeFields[section]
 			if source && strings.HasSuffix(section, ".MIME") {
 				fields, exists = f.sourceMIME[section]
