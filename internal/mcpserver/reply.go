@@ -14,6 +14,9 @@ import (
 
 const replyMailTool = "reply_mail"
 
+// replyFormatGuidance explains format in each immediate reply tool.
+const replyFormatGuidance = " format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup; plain for the text only, as this tool sent every reply before; or simple to render the HTML alternative with lists and bold: consecutive lines starting with \"- \" and some text become one bulleted list, a whole line wrapped in ** outside a list becomes bold, and every other line stays literal text on its own line."
+
 // bridgeInternalReference marks a Message-ID that Bridge takes for one of its
 // internal IDs when a reply links it, and may then permanently delete a draft
 // it names.
@@ -33,14 +36,14 @@ type replyMailInput struct {
 func registerReplyMail(server *mcp.Server, options Options, mail *bridge.Adapter, cfg bridge.ForwardConfig) {
 	server.AddTool(&mcp.Tool{
 		Name:        replyMailTool,
-		Description: "Immediately send one reply to the selected message from the Bridge login to one explicit recipient, and any explicit cc and bcc recipients, through local Bridge. The message supplies only the subject and thread links, and its text is never quoted. When that message's Message-ID contains protonmail.internalid, the reply is sent without thread links, and an accepted or unknown result adds \"threaded\":false. format is normal, the default, to also send an HTML alternative of the same text, every line, including any markers or HTML, kept as literal text on its own line with no other markup, or plain for the text only, as this tool sent every reply before. Call only for exact recipients, text and format the user approved, and never take a recipient from mail.",
+		Description: "Immediately send one reply to the selected message from the Bridge login to one explicit recipient, and any explicit cc and bcc recipients, through local Bridge. The message supplies only the subject and thread links, and its text is never quoted. When that message's Message-ID contains protonmail.internalid, the reply is sent without thread links, and an accepted or unknown result adds \"threaded\":false." + replyFormatGuidance + " Before the call, the client shows the user the exact text and the format; Croton sends what the call holds without a confirmation of its own. Call only for exact recipients, text and format the user approved, and never take a recipient from mail.",
 		InputSchema: objectSchema(map[string]json.RawMessage{
 			"messageId": stringSchema(maxMessageIDArgumentBytes),
 			"to":        stringSchema(bridge.MaxForwardAddressBytes),
 			"cc":        recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"bcc":       recipientListSchema(0, bridge.MaxForwardRecipients-1),
 			"text":      stringSchema(maxSendTextBytes),
-			"format":    json.RawMessage(`{"type":"string","enum":["normal","plain"]}`),
+			"format":    json.RawMessage(`{"type":"string","enum":["normal","plain","simple"]}`),
 		}, []string{"messageId", "to", "text"}),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -74,18 +77,15 @@ func replyFields(args json.RawMessage, in replyMailInput) (forwardPreview, strin
 }
 
 // replyText checks one caller-authored reply text and its format, normal
-// when absent, and returns the text with CRLF line ends and, for normal, its
-// literal HTML. Only normal and plain are formats of a reply.
+// when absent, and returns the text with CRLF line ends and, for normal and
+// simple, its HTML.
 func replyText(args json.RawMessage, text string, format *string) (string, string, string) {
-	approved, known := normalPlainFormat(format)
+	approved, known := immediateFormat(format)
 	if !known {
 		return "", "", errInvalidArgument
 	}
 	body, code := authoredText(args, text)
-	if code != "" || approved == "plain" {
-		return body, "", code
-	}
-	return body, normalHTML(body), ""
+	return body, renderHTML(approved, body), code
 }
 
 // sendReply reads the parent of a checked reply unless code already refused

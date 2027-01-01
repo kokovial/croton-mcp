@@ -22,11 +22,12 @@ func replyAttachArgs(id string, partIDs ...string) map[string]any {
 	return map[string]any{"messageId": id, "to": forwardTo, "text": "See attached", "partIds": partIDs, "format": "plain"}
 }
 
-// requireNormalOversize replies by tool, with args for the parent and one
-// part, with a PDF under its approved name that fits as plain but not as
-// normal. Normal is refused with its measured size after the parent and part
-// reads and before the quota or SMTP; plain is then sent.
-func requireNormalOversize(t *testing.T, tool string, args func(id string, partIDs ...string) map[string]any) {
+// requireHTMLOversize replies by tool, with args for the parent and one part,
+// with a PDF under its approved name that fits as plain but not as format,
+// normal or simple. That format is refused with its measured size after the
+// parent and part reads and before the quota or SMTP; plain is then sent and
+// spends the last slot.
+func requireHTMLOversize(t *testing.T, tool, format string, args func(id string, partIDs ...string) map[string]any) {
 	t.Helper()
 	pdf, name := "application/pdf", "report.pdf"
 	f := plainForwardFixture(t)
@@ -34,12 +35,12 @@ func requireNormalOversize(t *testing.T, tool string, args func(id string, partI
 	f.setHeader(replyAllHeader)
 	p := newSMTPPeer(t, "", "")
 	// Two probes and the plain reply fill the quota, so that reply is
-	// accepted only if the refusal spent no slot.
+	// accepted only if the refusal spent no slot, and nothing is after it.
 	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 3))
 	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 	withFormat := func(partID, format string) map[string]any {
 		named := args(f.id, partID)
-		named["text"], named["format"] = "Hello & welcome\n<b>Second</b> line", format
+		named["text"], named["format"] = "**Hello**\n- Milk & eggs\n<b>Second</b> line", format
 		named["partMetadata"] = []map[string]any{partName(partID, name, pdf)}
 		return named
 	}
@@ -47,35 +48,38 @@ func requireNormalOversize(t *testing.T, tool string, args func(id string, partI
 	small := exportPayload(57)
 	_, ids := f.setFiles(t, namedFile(pdf, name, small))
 	base := map[string]int{}
-	for _, format := range []string{"plain", "normal"} {
+	for _, format := range []string{"plain", format} {
 		requireRemoteOutcome(t, callTool(t, session, tool, withFormat(ids[0], format)), "accepted")
-		f.takeLog()
 		base[format] = len((<-p.deliveries).message) - base64WireLen(len(small))
 	}
+	f.takeLog()
 	size := (bridge.MaxDraftMIMEBytes - base["plain"]) / 78 * 57
 	for base["plain"]+base64WireLen(size+1) <= bridge.MaxDraftMIMEBytes {
 		size++
 	}
-	plain, normal := base["plain"]+base64WireLen(size), base["normal"]+base64WireLen(size)
-	if plain > bridge.MaxDraftMIMEBytes || normal <= bridge.MaxDraftMIMEBytes {
+	plain, formatted := base["plain"]+base64WireLen(size), base[format]+base64WireLen(size)
+	if plain > bridge.MaxDraftMIMEBytes || formatted <= bridge.MaxDraftMIMEBytes {
 		t.Fatal("setup: the file does not fit only as plain")
 	}
 
 	content := exportPayload(size)
 	encoded, ids := f.setFiles(t, namedFile(pdf, name, content))
-	requireOversize(t, callTool(t, session, tool, withFormat(ids[0], "normal")), normal)
-	f.requireReads(t, "an oversize normal reply", slices.Concat(parentRead, filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))))
+	requireOversize(t, callTool(t, session, tool, withFormat(ids[0], format)), formatted)
+	f.requireReads(t, "an oversize reply", slices.Concat(parentRead, filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))))
 	if p.connections.Load() != 2 {
-		t.Fatal("an oversize normal reply reached SMTP")
+		t.Fatal("an oversize reply reached SMTP")
 	}
 
 	requireRemoteOutcome(t, callTool(t, session, tool, withFormat(ids[0], "plain")), "accepted")
-	f.takeLog()
 	got := <-p.deliveries
 	if len(got.message) != plain {
 		t.Fatalf("plain reply of %d bytes, want %d", len(got.message), plain)
 	}
 	requireNamedDelivery(t, got, savedFile{pdf, name, content})
+	requireToolError(t, callTool(t, session, tool, withFormat(ids[0], "plain")), "quota_reached")
+	if p.connections.Load() != 3 {
+		t.Fatal("an exhausted quota opened SMTP")
+	}
 }
 
 // parentRead is the Bridge transcript of one reply parent: EXAMINE, the UID
@@ -365,7 +369,7 @@ func TestReplyWithAttachments(t *testing.T) {
 	// under its approved name but not as normal is refused with its measured
 	// size after the parent and part reads and before the quota or SMTP.
 	t.Run("Encoded", func(t *testing.T) {
-		requireNormalOversize(t, replyAttachmentsTool, replyAttachArgs)
+		requireHTMLOversize(t, replyAttachmentsTool, "normal", replyAttachArgs)
 	})
 
 	// A PDF and a PNG of the parent, selected PNG first with both named or
@@ -374,16 +378,12 @@ func TestReplyWithAttachments(t *testing.T) {
 	// to its approved recipients, threaded under the parent, with unchanged
 	// bytes under the approved names and types or the positional default.
 	t.Run("Names", func(t *testing.T) {
-		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
 		f := plainForwardFixture(t)
-		encoded, ids := f.setFiles(t, namedFile("application/pdf", "report.pdf", report), namedFile("image/png", "chart.png", chart))
+		ids, named, positional := f.setReplyFiles(t)
 		f.setHeader(replyAllHeader)
 		p := newSMTPPeer(t, "", "")
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 
-		pdf, png := partName(ids[0], "report.pdf", "application/pdf"), partName(ids[1], "chart.png", "image/png")
-		pdfRead := filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0])))
-		pdfFile := savedFile{"application/pdf", "report.pdf", report}
 		sent := int32(0)
 		for _, tool := range []struct {
 			name       string
@@ -393,18 +393,11 @@ func TestReplyWithAttachments(t *testing.T) {
 			{replyAttachmentsTool, replyAttachArgs, []string{forwardTo}},
 			{replyAllMailTool, replyAllPartsArgs, slices.Concat([]string{replyAllTo}, replyAllCc)},
 		} {
-			for _, tc := range []struct {
-				metadata []map[string]any
-				pngRead  []string
-				png      savedFile
-			}{
-				{[]map[string]any{pdf, png}, filesRead(mimeRead("3"), sectionPeek("3", len(encoded[1]))), savedFile{"image/png", "chart.png", chart}},
-				{[]map[string]any{pdf}, filesRead(sectionPeek("3", len(encoded[1]))), savedFile{"application/octet-stream", "attachment-1.bin", chart}},
-			} {
-				args := tool.args(f.id, ids[1], ids[0])
+			for _, tc := range []replySelection{named, positional} {
+				args := tool.args(f.id, ids...)
 				args["partMetadata"] = tc.metadata
 				requireRemoteOutcome(t, callTool(t, session, tool.name, args), "accepted")
-				f.requireReads(t, tool.name, slices.Concat(parentRead, tc.pngRead, pdfRead))
+				f.requireReads(t, tool.name, slices.Concat(parentRead, tc.reads))
 				sent++
 				got := <-p.deliveries
 				if p.connections.Load() != sent || p.data.Load() != sent || got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(tool.recipients...) {
@@ -418,7 +411,7 @@ func TestReplyWithAttachments(t *testing.T) {
 					len(msg.Header["References"]) != 1 || msg.Header.Get("References") != replyParent {
 					t.Fatalf("%s: subject or thread links differ from the parent", tool.name)
 				}
-				requireNamedDelivery(t, got, tc.png, pdfFile)
+				requireNamedDelivery(t, got, tc.files...)
 			}
 		}
 	})

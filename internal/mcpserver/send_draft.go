@@ -160,8 +160,7 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 }
 
 // normalPlainFormat returns the approved format, normal when absent, and
-// whether it is normal or plain, the only formats a stored draft or a reply
-// takes.
+// whether it is normal or plain, the only formats a stored draft takes.
 func normalPlainFormat(format *string) (string, bool) {
 	if format == nil {
 		return "normal", true
