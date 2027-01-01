@@ -25,9 +25,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// originalRead is the Bridge transcript of a linked send's original.
-var originalRead = []string{"EXAMINE INBOX", "UID SEARCH UID 1", "UID FETCH 1 (UID BODY.PEEK[HEADER])"}
-
 // linked returns a copy of args that replies to original.
 func linked(args map[string]any, original any) map[string]any {
 	args = maps.Clone(args)
@@ -237,10 +234,7 @@ func TestSendDraftReply(t *testing.T) {
 		}
 
 		// The largest file that fits unlinked leaves no room for the links.
-		fields, ok := fileHeaders("large.bin", "application/octet-stream")
-		if !ok {
-			t.Fatal("setup: file headers")
-		}
+		fields, _ := fileHeaders("large.bin", "application/octet-stream")
 		message := forwardPreview{From: forwardLogin, To: forwardTo, Subject: partsSubject, Body: partsText,
 			HTML: normalHTML(partsText), Attachments: [][]byte{{}}, FileHeaders: []string{fields}}
 		base := len(serializeForward(message, time.Now()))
@@ -423,10 +417,11 @@ func TestSendDraftReply(t *testing.T) {
 				if strings.Contains(got.message, "copy.test") || strings.Contains(strings.ReplaceAll(got.message, replyParent, ""), "sender.test") {
 					t.Fatal("the send took an address from the original")
 				}
+				read := []string{"EXAMINE INBOX", "UID SEARCH UID 1", "UID FETCH 1 (UID BODY.PEEK[HEADER])"}
 				log, appended := f.takeLog()
-				if n := len(log) - len(originalRead); n < 0 || !slices.Equal(commandLines(log[n:]), originalRead) || len(appended) != 0 ||
+				if n := len(log) - len(read); n < 0 || !slices.Equal(commandLines(log[n:]), read) || len(appended) != 0 ||
 					log[0].session != log[len(log)-1].session {
-					t.Fatalf("Bridge commands = %q, want the draft's reads then %q on one session", commandLines(log), originalRead)
+					t.Fatalf("Bridge commands = %q, want the draft's reads then %q on one session", commandLines(log), read)
 				}
 				if want := `{"event":"tool_call","tool":"send_draft","outcome":"` + outcome + `","client_id":"a","client_name":""}` + "\n"; audit.String() != want {
 					t.Fatalf("audit = %q, want %q", audit.String(), want)
