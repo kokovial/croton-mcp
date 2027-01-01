@@ -105,23 +105,19 @@ func checkFiltered(t *testing.T, session *mcp.ClientSession, args map[string]any
 	var fields map[string]json.RawMessage
 	decodeResult(t, result, &fields)
 	want := []string{"messages", "nextCursor"}
-	for _, coverage := range []struct {
-		filter, key string
-		incomplete  *bool
-	}{
-		{"senderContains", "senderCoverageIncomplete", &senderIncomplete},
-		{"subjectContains", "subjectCoverageIncomplete", &subjectIncomplete},
-	} {
-		if args[coverage.filter] == nil {
-			continue
+	incomplete := func(filter, key string) bool {
+		if args[filter] == nil {
+			return false
 		}
-		want = append(want, coverage.key)
-		value := string(fields[coverage.key])
+		want = append(want, key)
+		value := string(fields[key])
 		if value != "true" && value != "false" {
-			t.Fatalf("%s = %q, want a boolean", coverage.key, value)
+			t.Fatalf("%s = %q, want a boolean", key, value)
 		}
-		*coverage.incomplete = value == "true"
+		return value == "true"
 	}
+	senderIncomplete = incomplete("senderContains", "senderCoverageIncomplete")
+	subjectIncomplete = incomplete("subjectContains", "subjectCoverageIncomplete")
 	want = append(want, "truncated")
 	if keys := slices.Sorted(maps.Keys(fields)); !slices.Equal(keys, want) || fields["messages"][0] != '[' {
 		t.Fatalf("filtered result keys = %v, want %v, messages %.20s", keys, want, fields["messages"])
