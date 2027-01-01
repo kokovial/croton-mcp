@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -560,11 +559,8 @@ func TestAttachmentInventory(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				arguments := maps.Clone(test.arguments)
-				if selectableOnly {
-					arguments["selectableOnly"] = true
-				}
-				return resultText(t, callTool(t, session, "list_attachments", arguments))
+				test.arguments["selectableOnly"] = selectableOnly
+				return resultText(t, callTool(t, session, "list_attachments", test.arguments))
 			}
 
 			base := len(list("inline", 0, false))
@@ -581,17 +577,12 @@ func TestAttachmentInventory(t *testing.T) {
 
 			// decode returns a messageId listing as an inventory's only row.
 			decode := func(text string) attachmentInventoryResult {
-				var listing listAttachmentsResult
+				if test.messages == 1 {
+					text = `{"results":[{"listing":` + text + `}]}`
+				}
 				var result attachmentInventoryResult
-				target := any(&result)
-				if test.messages == 1 {
-					target = &listing
-				}
-				if err := json.Unmarshal([]byte(text), target); err != nil {
+				if err := json.Unmarshal([]byte(text), &result); err != nil {
 					t.Fatal(err)
-				}
-				if test.messages == 1 {
-					result = attachmentInventoryResult{Results: []attachmentInventoryRow{{Listing: &listing}}, Truncated: listing.Truncated}
 				}
 				return result
 			}
@@ -608,7 +599,7 @@ func TestAttachmentInventory(t *testing.T) {
 				}
 				if size > fits {
 					cut := want.Results[0].Listing
-					cut.Attachments, cut.Truncation.Output, cut.Truncated, want.Truncated = cut.Attachments[:count/2], true, true, true
+					cut.Attachments, cut.Truncation.Output, cut.Truncated, want.Truncated = cut.Attachments[:count/2], true, true, test.messages > 1
 				}
 				if len(selectable) > maxToolResultBytes || !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s of %d bytes, all selectable, returned %d: %.300s", test.name, size, len(selectable), selectable)
