@@ -164,8 +164,10 @@ read-only `preview_forward` (see [`preview_forward`](#preview_forward)), `send_m
 `forward_with_attachments` (see
 [`forward_with_attachments`](#forward_with_attachments)), `reply_all_mail`
 (see [`reply_all_mail`](#reply_all_mail)), `send_draft` (see
-[`send_draft`](#send_draft)) and `unsubscribe` (see
-[`unsubscribe`](#unsubscribe)). A tool that joins a group the client already
+[`send_draft`](#send_draft)), `unsubscribe` (see
+[`unsubscribe`](#unsubscribe)) and, together with `mail.read`, the read-only
+`preview_unsubscribe` (see [`preview_unsubscribe`](#preview_unsubscribe)).
+A tool that joins a group the client already
 holds needs no new pairing: naming an export directory, for example, lists
 `save_attachment` for an existing `mail.organize` grant. A group the client
 never requested needs a new pairing. `mail.read` is independent of the write
@@ -289,7 +291,7 @@ it:
 | Destructive | `mail.organize.delete_folders` | `delete_mailbox` |
 | Destructive | `mail.organize.replace_drafts` | `edit_draft`, `discard_draft` |
 | Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft`, and with `mail.read` also `preview_forward` |
-| Destructive | `mail.send.unsubscribe` | `unsubscribe` |
+| Destructive | `mail.send.unsubscribe` | `unsubscribe`, and with `mail.read` also `preview_unsubscribe` |
 
 The groups are headings, not scopes. Each scope grants its tools and nothing
 else: no reads, so request `mail.read` as well for a client that must find the
@@ -528,13 +530,56 @@ returns. A result over the 100 000-byte limit returns `bounds_exceeded`;
 Croton never cuts the body to fit. A forward can therefore be small enough to
 send and still too large to preview.
 
+### `preview_unsubscribe`
+
+In builds after `v0.1.0-beta.12`, `preview_unsubscribe` shows where
+[`unsubscribe`](#unsubscribe) would send its request. It takes only the
+`messageId`, reads the same root header under the same rules, chooses the
+target the same way and returns only two fields:
+
+| Field | Value |
+| --- | --- |
+| `method` | `one_click` for an HTTPS `POST`, or `mailto` for an email |
+| `destination` | for `one_click`, the host, with its port only when the link names one; for `mailto`, the domain of the address; both in lowercase ASCII |
+
+It never returns the full link or address, in a result, an error or the audit
+log: no path, query, fragment, login, local part, subject or body. It contacts
+no list, opens no SMTP connection, changes no flag, spends no quota slot and
+keeps nothing, so its result has no handle to pass to another tool.
+
+A preview approves nothing. The user must still separately confirm the actual
+unsubscribe. Croton does not check that they did, or that a preview was made:
+`unsubscribe` reads the header again and acts on what it finds. A preview makes
+no DNS lookup, so the real call can still refuse the address, with
+`refused_address`. The sender chose the destination, so treat it as untrusted:
+it does not prove that the list is safe or that the request can be delivered.
+
+Only HTTP offers the tool, and only to a client that holds `mail.read` and may
+call `unsubscribe`, through `mail.send` or `mail.send.unsubscribe`. For any
+other client, with writes off or without `forward.smtpPort`, it is not listed
+and a call returns `access_denied` before Bridge is contacted. A client that
+already holds both permissions gains it without pairing again. It is annotated
+read-only and closed-world. It waits and is timed as a read, so a write in
+progress does not make it return `busy`. Both permissions are checked again
+after the wait and before the result is returned, and a client that has lost
+either gets `access_denied`.
+
+A bad argument, a stale `messageId`, web links without one-click
+(`no_one_click`) and a header or `mailto:` command that `unsubscribe` refuses
+before any request return the code `unsubscribe` returns, with one exception:
+the preview returns `unsupported` for a one-click link whose host is neither an
+IP address without a zone nor a name of at most 254 letters, digits, `-`, `_`
+and `.`, or whose port is above 65535, so the sender cannot put other text in
+`destination`.
+
 ## Read tools
 
 Twelve tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail. Over HTTP, a
 client that may also send forwards has one more read,
-[`preview_forward`](#preview_forward).
+[`preview_forward`](#preview_forward), and one that may also leave mailing
+lists has [`preview_unsubscribe`](#preview_unsubscribe).
 
 | Tool | Arguments |
 | --- | --- |
@@ -4423,7 +4468,8 @@ from `invalid_argument`, `not_found`, `stale_id`, `bounds_exceeded`,
 admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
-`unsubscribe` also returns `no_one_click` and `refused_address`.
+`unsubscribe` also returns `no_one_click` and `refused_address`, and
+`preview_unsubscribe` also returns `no_one_click`.
 `prepare_forward`, remote `send_forward`, `preview_forward`,
 `forward_with_attachments` and `create_forward_draft` also return
 [`html_only`](#html_only) for a message refused only because its body is HTML.
@@ -4461,8 +4507,9 @@ preview, and any failure there, including `invalid_argument`,
 code. The tool response still carries the code.
 
 An HTTP write call refused at admission logs `error` with its code,
-`access_denied` or `busy`, and a refused `preview_forward` logs `error` with
-`access_denied`. A stdio call to a tool that write policy leaves
+`access_denied` or `busy`, and a refused `preview_forward` or
+`preview_unsubscribe` logs `error` with `access_denied`.
+A stdio call to a tool that write policy leaves
 unregistered gets an unknown tool error from the SDK before Croton's handler
 runs, so it writes no audit line.
 
