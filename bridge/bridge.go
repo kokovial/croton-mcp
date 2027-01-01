@@ -222,10 +222,8 @@ func ReadAdmitted(ctx context.Context) bool {
 	return admit == nil || admit()
 }
 
-type (
-	loginKey     struct{}
-	selectionKey struct{}
-)
+type loginKey struct{}
+type selectionKey struct{}
 
 // selection is the login generation the first session of a call's reads
 // held, on adapter.
