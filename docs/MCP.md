@@ -636,7 +636,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
-| `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` |
+| `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) and `selectableOnly` (default false) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` or `selectableOnly` |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSender` (1–255 bytes, not blank) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
@@ -3357,8 +3357,9 @@ can be selected for
 own message, [`forward_with_attachments`](#forward_with_attachments) or
 [`create_forward_draft`](#create_forward_draft), by that
 same `partId`. No bytes, headers or read state are returned. Without
-`attachmentName`, an empty list with an empty `truncation` means the structure
-declared no attachments; with any reason it is incomplete.
+`attachmentName` or `selectableOnly` true, an empty list with an empty
+`truncation` means the structure declared no attachments; with any reason it is
+incomplete.
 
 `attachmentName`, with `messageId` or `messageIds`, keeps only the entries
 whose `filename` contains it, compared as [`search_mail`](#search_mail)
@@ -3366,21 +3367,43 @@ compares it: a literal substring after Go `strings.ToLower` on both, with no
 wildcard, pattern or path meaning. Unnamed files never match. Matching entries
 keep their listing order and the `partId` the unfiltered listing gives them,
 and the same structure is read. The filter runs before output shrinking, so a
-match is not lost to entries that do not match. Every filtered listing, even an
-empty one, has `filtered: true`; an ordinary listing never has the key.
+match is not lost to entries that do not match.
 
-An empty filtered list means no listed file name matched, not that the message
-has no files. Any `truncation` reason means a match may be missing: a file
-beyond a limit is not listed, and a file name cut at its 255-byte bound, which
-sets `attachments`, can lose the end that would match, such as `.pdf`. A
+An empty list under `attachmentName` alone means no listed file name matched,
+not that the message has no files. Any `truncation` reason means a match may be
+missing: a file beyond a limit is not listed, and a file name cut at its
+255-byte bound, which sets `attachments`, can lose the end that would match,
+such as `.pdf`.
+
+`selectableOnly: true`, with `messageId` or `messageIds` and with or without
+`attachmentName`, keeps exactly the entries that have a `partId`, so an inline
+image in a signature is left out however it is named. It filters the response
+the same call without it would return, after any output shrinking: the kept
+entries hold their order and `partId`, every `truncation` reason and error row
+stays, and a file that response lost is not brought back. If the added
+`filtered` keys would take the result past the output limit, that response is
+shrunk once more first. `false` is the same as leaving it out. A `partId`
+promises neither permission nor a successful save.
+
+An empty list under `selectableOnly` means no listed file, or with
+`attachmentName` no matching one, can be selected, not that the message has no
+files. Any `truncation` reason means a selectable file may be missing.
+
+Every listing under either filter, even an empty one, has `filtered: true`:
+entries may have been left out. An ordinary listing never has the key. A
 filtered list is not the complete file list to show for approval.
 
-An empty `attachmentName`, one over 255 bytes, `null`, a key spelled in another
-case, or `attachmentName` beside `draftFingerprints`, even `false`, fails with
+An empty `attachmentName`, one over 255 bytes, a `selectableOnly` that is not a
+boolean, `null` for either, a key spelled in another case, or either beside
+`draftFingerprints`, even when either boolean is `false`, fails with
 `invalid_argument` before any IMAP command.
 
 ```json
 {"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "attachmentName": ".pdf"}
+```
+
+```json
+{"messageId": "MESSAGE-ID-1", "selectableOnly": true}
 ```
 
 `messageIds` lists the files of 2 to 5 messages in one call, for
@@ -3415,9 +3438,9 @@ concurrently, each from its `UID BODYSTRUCTURE` alone.
 ```
 
 `results` holds one row per requested ID, in request order. `status` is `ok`
-with `listing`, the object `messageId` returns with the same `attachmentName`,
-if any; `error` with `code` for that message alone: `stale_id`, `not_found`
-when the message's mailbox no longer holds its UID or, as in
+with `listing`, the object `messageId` returns with the same `attachmentName`
+and `selectableOnly`, if any; `error` with `code` for that message alone:
+`stale_id`, `not_found` when the message's mailbox no longer holds its UID or, as in
 [`get_messages`](#get_messages), was renamed or removed, `bounds_exceeded` or
 `timed_out`; or `skipped` once the call's read deadline or budget has run out.
 `messageId` alone still returns `unavailable` for a missing mailbox. The call

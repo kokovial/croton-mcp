@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/wevial/croton-mcp/bridge"
@@ -30,13 +32,48 @@ type attachmentInventoryResult struct {
 	Truncated bool                     `json:"truncated"`
 }
 
+// selectableResult is a listing or inventory under selectableOnly. It shrinks
+// as the whole result does, and once that fits it marshals only the retained
+// entries with a partId, so no entry the whole result loses comes back.
+type selectableResult struct{ shrinkable }
+
+func (result selectableResult) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(result.shrinkable)
+	if err != nil || len(encoded) > maxToolResultBytes {
+		return encoded, err
+	}
+	switch whole := result.shrinkable.(type) {
+	case *listAttachmentsResult:
+		return json.Marshal(whole.selectable())
+	case *attachmentInventoryResult:
+		rows := slices.Clone(whole.Results)
+		for index := range rows {
+			if rows[index].Listing != nil {
+				rows[index].Listing = rows[index].Listing.selectable()
+			}
+		}
+		return json.Marshal(attachmentInventoryResult{Results: rows, Truncated: whole.Truncated})
+	default:
+		return nil, errors.New("mcpserver: result has no selectable entries")
+	}
+}
+
+// selectable copies the listing with only its entries that have a partId,
+// marked filtered even when that drops none.
+func (result *listAttachmentsResult) selectable() *listAttachmentsResult {
+	listing := *result
+	listing.Filtered = true
+	listing.Attachments = slices.DeleteFunc(slices.Clone(result.Attachments), func(entry attachmentResult) bool { return entry.PartID == "" })
+	return &listing
+}
+
 // runAttachmentInventory lists each selected message's attachments, only those
 // a nonempty attachmentName matches, one structure read after another, under
 // the get_messages time caps, one login and failure rules: a message's stale,
 // missing, oversized or timed-out read fails its row alone, the call's read
 // deadline or budget running out skips every later row, and any other failure
-// fails the call.
-func runAttachmentInventory(ctx context.Context, deps Options, identifiers []string, attachmentName string) (any, string) {
+// fails the call. selectableOnly then keeps only entries with a partId.
+func runAttachmentInventory(ctx context.Context, deps Options, identifiers []string, attachmentName string, selectableOnly bool) (any, string) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, cmp.Or(deps.messagesDeadline, defaultMessagesDeadline))
@@ -78,6 +115,9 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
+	}
+	if selectableOnly {
+		return selectableResult{result}, ""
 	}
 	return result, ""
 }
