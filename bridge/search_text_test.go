@@ -88,6 +88,12 @@ func TestSearchTextAndRecipients(t *testing.T) {
 			[]string{`OR (FROM "erin") (FROM "alice@")`, `OR (SUBJECT "thetic 101") (OR (SUBJECT "synthetic 10") (SUBJECT "absent"))`, `NOT (SUBJECT "synthetic 104")`, "UNSEEN"},
 			[]uint32{106, 105, 103, 101},
 		},
+		{
+			"excluded sender beside sender alternatives and an excluded subject",
+			bridge.SearchQuery{SenderAny: []string{"erin", "alice@"}, ExcludeSubject: "synthetic 104", ExcludeSender: "alice@"},
+			[]string{`OR (FROM "erin") (FROM "alice@")`, `NOT (SUBJECT "synthetic 104")`, `NOT (FROM "alice@")`},
+			[]uint32{103},
+		},
 	} {
 		before := len(server.Commands())
 		tc.query.Mailbox = "INBOX"
@@ -114,5 +120,10 @@ func TestSearchTextAndRecipients(t *testing.T) {
 				t.Fatalf("%s: UID SEARCH %q lacks %s", tc.name, search, criterion)
 			}
 		}
+	}
+
+	// The adapter refuses an exclusion over 255 bytes itself.
+	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", ExcludeSender: strings.Repeat("s", 256)}); bridge.CodeOf(err) != bridge.CodeBoundsExceeded {
+		t.Fatalf("SearchMailPage with a 256-byte ExcludeSender = %v", err)
 	}
 }

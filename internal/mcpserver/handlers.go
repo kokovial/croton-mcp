@@ -225,6 +225,7 @@ type searchFilterArguments struct {
 	Subject          *string  `json:"subject"`
 	SubjectAny       []string `json:"subjectAny"`
 	ExcludeSubject   *string  `json:"excludeSubject"`
+	ExcludeSender    *string  `json:"excludeSender"`
 	Text             *string  `json:"text"`
 	To               *string  `json:"to"`
 	Cc               *string  `json:"cc"`
@@ -260,7 +261,8 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	toOrCc, toOrCcOK := searchTerm(input.ToOrCc, maxSearchTermBytes)
 	attachmentName, nameOK := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
 	excludeSubject, excludeOK := searchTerm(input.ExcludeSubject, maxSearchAlternativeBytes)
-	if !textOK || !toOK || !ccOK || !toOrCcOK || !nameOK || !excludeOK {
+	excludeSender, excludeSenderOK := searchTerm(input.ExcludeSender, maxSearchAlternativeBytes)
+	if !textOK || !toOK || !ccOK || !toOrCcOK || !nameOK || !excludeOK || !excludeSenderOK {
 		return bridge.SearchQuery{}, false
 	}
 	if !validAlternatives(input.SenderAny, input.Sender) || !validAlternatives(input.SubjectAny, input.Subject) {
@@ -273,6 +275,10 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	// toOrCc replaces to and cc, and a blank one would match nearly every
 	// recipient list.
 	if input.ToOrCc != nil && (input.To != nil || input.Cc != nil || strings.TrimSpace(toOrCc) == "") {
+		return bridge.SearchQuery{}, false
+	}
+	// A blank exclusion would drop most senders with a display name.
+	if input.ExcludeSender != nil && strings.TrimSpace(excludeSender) == "" {
 		return bridge.SearchQuery{}, false
 	}
 	seen := input.SeenOnly != nil && *input.SeenOnly
@@ -307,6 +313,7 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 		Subject:        subject,
 		SubjectAny:     input.SubjectAny,
 		ExcludeSubject: excludeSubject,
+		ExcludeSender:  excludeSender,
 		Text:           text,
 		To:             to,
 		Cc:             cc,
@@ -335,9 +342,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	// subjectAny, toOrCc and seenOnly, even false, take only their exact
-	// spelling, as in search_folders.
-	if (input.SubjectAny != nil || input.ToOrCc != nil || input.SeenOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
+	// subjectAny, excludeSender, toOrCc and seenOnly, even false, take only
+	// their exact spelling, as in search_folders.
+	if (input.SubjectAny != nil || input.ExcludeSender != nil || input.ToOrCc != nil || input.SeenOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
 		return nil, errInvalidArgument
 	}
 	query, ok := input.query()
