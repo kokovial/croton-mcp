@@ -126,4 +126,18 @@ func TestSearchTextAndRecipients(t *testing.T) {
 	if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", ExcludeSender: strings.Repeat("s", 256)}); bridge.CodeOf(err) != bridge.CodeBoundsExceeded {
 		t.Fatalf("SearchMailPage with a 256-byte ExcludeSender = %v", err)
 	}
+
+	// The adapter holds Participant to 1024 bytes itself, before any command.
+	t.Run("ParticipantInput", func(t *testing.T) {
+		if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", Participant: strings.Repeat("s", 1024)}); err != nil {
+			t.Fatalf("SearchMailPage with a 1024-byte Participant = %v", err)
+		}
+		before := len(server.Commands())
+		if _, err := adapter.SearchMailPage(context.Background(), bridge.SearchQuery{Mailbox: "INBOX", Participant: strings.Repeat("s", 1025)}); bridge.CodeOf(err) != bridge.CodeBoundsExceeded {
+			t.Fatalf("SearchMailPage with a 1025-byte Participant = %v", err)
+		}
+		if commands := server.Commands()[before:]; len(commands) != 0 {
+			t.Fatalf("a 1025-byte Participant reached the wire: %+v", commands)
+		}
+	})
 }

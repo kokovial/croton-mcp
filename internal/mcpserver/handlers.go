@@ -245,6 +245,7 @@ type searchFilterArguments struct {
 	To               *string  `json:"to"`
 	Cc               *string  `json:"cc"`
 	ToOrCc           *string  `json:"toOrCc"`
+	Participant      *string  `json:"participant"`
 	UnreadOnly       bool     `json:"unreadOnly"`
 	SeenOnly         *bool    `json:"seenOnly"`
 	Starred          *bool    `json:"starred"`
@@ -274,10 +275,11 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	to, toOK := searchTerm(input.To, maxSearchTermBytes)
 	cc, ccOK := searchTerm(input.Cc, maxSearchTermBytes)
 	toOrCc, toOrCcOK := searchTerm(input.ToOrCc, maxSearchTermBytes)
+	participant, participantOK := searchTerm(input.Participant, maxSearchTermBytes)
 	attachmentName, nameOK := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
 	excludeSubject, excludeOK := searchTerm(input.ExcludeSubject, maxSearchAlternativeBytes)
 	excludeSender, excludeSenderOK := searchTerm(input.ExcludeSender, maxSearchAlternativeBytes)
-	if !textOK || !toOK || !ccOK || !toOrCcOK || !nameOK || !excludeOK || !excludeSenderOK {
+	if !textOK || !toOK || !ccOK || !toOrCcOK || !participantOK || !nameOK || !excludeOK || !excludeSenderOK {
 		return bridge.SearchQuery{}, false
 	}
 	if !validAlternatives(input.SenderAny, input.Sender) || !validAlternatives(input.SubjectAny, input.Subject) {
@@ -290,6 +292,11 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	// toOrCc replaces to and cc, and a blank one would match nearly every
 	// recipient list.
 	if input.ToOrCc != nil && (input.To != nil || input.Cc != nil || strings.TrimSpace(toOrCc) == "") {
+		return bridge.SearchQuery{}, false
+	}
+	// participant replaces every sender and recipient term, and a blank one
+	// would match nearly every message.
+	if input.Participant != nil && (input.Sender != nil || input.SenderAny != nil || input.To != nil || input.Cc != nil || input.ToOrCc != nil || strings.TrimSpace(participant) == "") {
 		return bridge.SearchQuery{}, false
 	}
 	// A blank exclusion would drop most senders with a display name.
@@ -333,6 +340,7 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 		To:             to,
 		Cc:             cc,
 		ToOrCc:         toOrCc,
+		Participant:    participant,
 		Unread:         input.UnreadOnly,
 		Seen:           seen,
 		Starred:        input.Starred,
@@ -357,9 +365,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	// subjectAny, excludeSender, toOrCc and seenOnly, even false, take only
-	// their exact spelling, as in search_folders.
-	if (input.SubjectAny != nil || input.ExcludeSender != nil || input.ToOrCc != nil || input.SeenOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
+	// subjectAny, excludeSender, toOrCc, participant and seenOnly, even false,
+	// take only their exact spelling, as in search_folders.
+	if (input.SubjectAny != nil || input.ExcludeSender != nil || input.ToOrCc != nil || input.Participant != nil || input.SeenOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
 		return nil, errInvalidArgument
 	}
 	query, ok := input.query()
