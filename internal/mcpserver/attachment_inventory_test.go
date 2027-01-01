@@ -29,6 +29,15 @@ func inventoryFile(subject, contentType, disposition, file, content string) stri
 		base64.StdEncoding.EncodeToString([]byte(content)) + "\r\n--inventory--\r\n"
 }
 
+// partsBody is a message of one base64 part per content type and disposition.
+func partsBody(parts [][2]string) string {
+	body := "From: Sender <sender@example.test>\r\nSubject: Parts\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\nContent-Type: multipart/mixed; boundary=parts\r\n\r\n"
+	for _, part := range parts {
+		body += "--parts\r\nContent-Type: " + part[0] + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + part[1] + "\r\n\r\nU3ludGhldGlj\r\n"
+	}
+	return body + "--parts--\r\n"
+}
+
 // listInventory calls list_attachments with ids and requires a bounded result
 // that always carries truncated, whose rows keep the requested IDs in order
 // and hold exactly the keys of their status.
@@ -345,12 +354,10 @@ func TestAttachmentInventory(t *testing.T) {
 	t.Run("FilterNames", func(t *testing.T) {
 		t.Parallel()
 
-		part := func(contentType, disposition string) string {
-			return "--names\r\nContent-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + disposition + "\r\n\r\nU3ludGhldGlj\r\n"
-		}
-		_, session, ids := findFixture(t, bridge.BoundsPatch{}, "From: Sender <sender@example.test>\r\nSubject: Names\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n"+
-			"Content-Type: multipart/mixed; boundary=names\r\n\r\n"+part("image/png", `inline; filename="Chart.png"`)+part("application/pdf", "attachment")+
-			part("application/pdf", `attachment; filename="b.pdf"`)+part("application/pdf", `attachment; filename="a.Pdf"`)+"--names--\r\n")
+		_, session, ids := findFixture(t, bridge.BoundsPatch{}, partsBody([][2]string{
+			{"image/png", `inline; filename="Chart.png"`}, {"application/pdf", "attachment"},
+			{"application/pdf", `attachment; filename="b.pdf"`}, {"application/pdf", `attachment; filename="a.Pdf"`},
+		}))
 		var whole listAttachmentsResult
 		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0]}, &whole)
 		if len(whole.Attachments) != 4 || whole.Attachments[1].Filename != "" || whole.Attachments[1].PartID == "" {
@@ -407,11 +414,9 @@ func TestAttachmentInventory(t *testing.T) {
 	t.Run("Selectable", func(t *testing.T) {
 		t.Parallel()
 
-		part := func(contentType, disposition, file string) string {
-			return "--files\r\nContent-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + disposition + "; filename=\"" + file + "\"\r\n\r\nU3ludGhldGlj\r\n"
-		}
-		f, session, ids := findFixture(t, bridge.BoundsPatch{}, "From: Sender <sender@example.test>\r\nSubject: Files\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n"+
-			"Content-Type: multipart/mixed; boundary=files\r\n\r\n"+part("image/png", "inline", "logo.png")+part("image/png", "attachment", "chart.png")+part("application/pdf", "attachment", "report.pdf")+"--files--\r\n",
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, partsBody([][2]string{
+			{"image/png", `inline; filename="logo.png"`}, {"image/png", `attachment; filename="chart.png"`}, {"application/pdf", `attachment; filename="report.pdf"`},
+		}),
 			strings.Replace(inventoryFile("Encoded", "image/png", "attachment", "encoded.png", "synthetic image"), "base64", "quoted-printable", 1))
 		snapshot := f.server.Snapshot()
 
@@ -465,15 +470,8 @@ func TestAttachmentInventory(t *testing.T) {
 		// Inline images first, so a cut list loses its selectable files first.
 		// Each & takes six bytes in the result and one in the structure.
 		files := func(inline int) string {
-			body := "From: Sender <sender@example.test>\r\nSubject: Many\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\nContent-Type: multipart/mixed; boundary=many\r\n\r\n"
-			for index := range 100 {
-				disposition := "attachment"
-				if index < inline {
-					disposition = "inline"
-				}
-				body += fmt.Sprintf("--many\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: %s; filename=\"%03d-%s.png\"\r\n\r\nU3ludGhldGlj\r\n", disposition, index, strings.Repeat("&", 200))
-			}
-			return body + "--many--\r\n"
+			name := `; filename="` + strings.Repeat("&", 200) + `.png"`
+			return partsBody(append(slices.Repeat([][2]string{{"image/png", "inline" + name}}, inline), slices.Repeat([][2]string{{"image/png", "attachment" + name}}, 100-inline)...))
 		}
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
 			{Name: "INBOX", UIDValidity: 8601, Messages: []testkit.MessageSeed{{UID: 1, Body: files(60)}, {UID: 2, Body: selectedBody("Huge", "Synthetic")}, {UID: 3, Body: files(5)}}},
