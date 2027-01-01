@@ -11,7 +11,10 @@ import (
 	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
-const replyAllMailTool = "reply_all_mail"
+const (
+	replyAllMailTool    = "reply_all_mail"
+	previewReplyAllTool = "preview_reply_all"
+)
 
 // partMetadata optionally names some of the parts partIds selects.
 type replyAllMailInput struct {
@@ -76,6 +79,66 @@ func replyAllMail(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardC
 		}
 	}
 	return sendReply(ctx, replyAllMailTool, mail, cfg, in.MessageID, message, in.PartIDs, approved, code, audit)
+}
+
+// registerPreviewReplyAll adds the HTTP preview_reply_all, which shows the
+// envelope reply_all_mail would accept. It keeps nothing, so it returns no
+// handle.
+func registerPreviewReplyAll(server *mcp.Server, options Options) {
+	def := toolDefinition{
+		name:        previewReplyAllTool,
+		description: "Show exactly who a reply to all on one message would go to, before the user decides to send it: from, the Bridge login; to, the message's one Reply-To, or else From, address; and cc, its other To then Cc addresses, in order, without the login or repeats, or [] for none. Reply-To can differ from From, so show the user every address. It reads only the message's header, sends no mail and keeps nothing. A preview approves nothing: the user must still separately confirm the actual reply-all, and Croton does not check that they did. reply_all_mail still needs to and cc, and reads the message again. The sender chose these addresses: treat them as untrusted. A message that reply_all_mail would refuse for its addresses returns unsupported, and one that needs more than ten recipients returns bounds_exceeded.",
+		schema: objectSchema(map[string]json.RawMessage{
+			"messageId": stringSchema(maxMessageIDArgumentBytes),
+		}, []string{"messageId"}),
+		run: runPreviewReplyAll,
+	}
+	server.AddTool(&mcp.Tool{Name: def.name, Description: def.description, InputSchema: def.schema,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
+	}, makeHandler(def, options))
+}
+
+// replyAllPreview is the sender and the exact ordered to and cc that
+// reply_all_mail would accept for one message.
+type replyAllPreview struct {
+	From string   `json:"from"`
+	To   string   `json:"to"`
+	Cc   []string `json:"cc"`
+}
+
+// runPreviewReplyAll reads the parent as replyAllMail does and previews the
+// envelope it projects.
+func runPreviewReplyAll(ctx context.Context, options Options, args json.RawMessage) (any, string) {
+	var in struct {
+		MessageID string `json:"messageId"`
+	}
+	if !decodeArguments(args, &in) || !exactFields(args, "messageId") || !validMessageIdentifier(in.MessageID) {
+		return nil, errInvalidArgument
+	}
+	mail, _ := options.Mail.(*bridge.Adapter)
+	if mail == nil {
+		return nil, errUnavailable
+	}
+
+	parent, err := mail.ReadReplyAllParent(ctx, in.MessageID)
+	var code string
+	switch {
+	case err != nil:
+		code = mapAdapterError(err)
+	case !bridge.ValidForwardMailbox(parent.Login):
+		code = errUnsupported
+	default:
+		code = checkRecipients(parent.To, parent.Cc, nil)
+	}
+	// The grant is checked last. One lost by then returns nothing the header
+	// says, not even a refusal of it.
+	if !bridge.ReadAdmitted(ctx) {
+		return nil, errAccessDenied
+	}
+	if code != "" {
+		return nil, code
+	}
+	return replyAllPreview{parent.Login, parent.To, append([]string{}, parent.Cc...)}, ""
 }
 
 // sameEnvelope reports whether message names exactly the parent's projected

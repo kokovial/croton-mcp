@@ -562,7 +562,7 @@ func TestGroupedMailPolicy(t *testing.T) {
 		// apply_cleanup needs mail.read as well as mail.organize.
 		cleanup := []string{applyCleanupTool}
 		// These previews need mail.read as well as a send grant.
-		preview := []string{previewForwardTool, previewUnsubscribeTool}
+		preview := []string{previewForwardTool, previewReplyAllTool, previewUnsubscribeTool}
 		for _, tc := range []struct {
 			name     string
 			endpoint *httptest.Server

@@ -434,6 +434,6 @@ func TestPreviewForward(t *testing.T) {
 		forward.Submission = newSMTPPeer(t, "", "").config
 		session := connectTestClient(t, Options{Mail: f.store.adapter, Triage: f.store.adapter, Forward: forward, Writes: true, ExportDir: t.TempDir()})
 		requireCatalog(t, session, slices.Concat(stdioReads, mailWriteTools)...)
-		requireUnknownWriters(t, session, previewForwardTool, previewUnsubscribeTool)
+		requireUnknownWriters(t, session, previewForwardTool, previewReplyAllTool, previewUnsubscribeTool)
 	})
 }
