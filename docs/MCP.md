@@ -1896,14 +1896,25 @@ The header is that of `reply_mail`: From, the envelope, the subject,
 `send_mail_with_attachments` `multipart/mixed` MIME of the same `format`:
 with `format` omitted or `normal`, the default, the text and its literal HTML
 alternative under their own boundary first, with `simple`, the same but with
-the HTML rendered as for [`reply_mail`](#reply_mail) `simple`, and with
-`plain`, the text alone, as the tool sent every reply before. The files
-follow, unchanged and in order, each under a generated file name, or a part
+the HTML rendered as described below, and with `plain`, the text alone, as
+the tool sent every reply before. The files follow, unchanged and in order,
+each under a generated file name, or a part
 named in `partMetadata` under its approved name and type, every file's
 headers then encoded as `send_mail_with_attachments` encodes them, under its
 inclusive 24,000,000-byte encoded limit and `bounds_exceeded` refusal with exact
 `encodedBytes`, measured with those headers and any HTML before the quota or
-SMTP. Before the call, the client shows the user the exact text and the
+SMTP.
+
+With `simple`, Croton renders the HTML alternative from the text as for
+`send_mail` `simple`: consecutive lines that start with `- ` followed by some
+text become one bulleted list, a whole line of the form `**Note**` outside a
+list becomes one bold line, and every other line, including a blank line,
+stays literal text on its own line. HTML tags, Markdown links, URLs and lines
+quoted with `>` in the text show as written, and the HTML has only lists,
+list items, bold and line breaks, with no attributes, links, images, styles
+or scripts.
+
+Before the call, the client shows the user the exact text and the
 format. Croton sends what the call holds without a confirmation of its own,
 and never sends another format instead to make a reply fit. As
 for `send_mail_with_attachments`, there is no preview or form for names:
@@ -2125,12 +2136,10 @@ happens before SMTP and spends no slot.
 The envelope and MIME are those of [`reply_mail`](#reply_mail) with the
 caller's `to`, `cc` and `format`: with `format` omitted or `normal`, the
 default, the text and its literal HTML alternative, with `simple`, the text
-and its rendered HTML alternative, and with `plain`, the text alone, as the
-tool sent every reply before. Before the call, the client shows the user the
-exact text and the format. Croton sends what the call holds without a
-confirmation of its own. Subject, `In-Reply-To`, `References`, the login, the
-session and their failures are those of `reply_mail`, including sending
-unlinked, with `"threaded":false` in the result, when the selected
+and an HTML alternative rendered as described below, and with `plain`, the
+text alone, as the tool sent every reply before. Subject, `In-Reply-To`,
+`References`, the login, the session and their failures are those of
+`reply_mail`, including sending unlinked, with `"threaded":false` in the result, when the selected
 `Message-ID` contains `protonmail.internalid`. With
 `partIds`, the header is the same, but the body is instead the
 [`reply_mail_with_attachments`](#reply_mail_with_attachments)
@@ -2140,8 +2149,20 @@ under a generated file name, `attachment-1.bin` to `attachment-10.bin`, or
 a part named in `partMetadata` under its approved name and type, under its
 inclusive 24,000,000-byte encoded limit and `bounds_exceeded` refusal with
 exact `encodedBytes`, measured with those file headers and any HTML, before
-the quota or SMTP. Croton never sends another format instead to make a
-reply fit. Annotations,
+the quota or SMTP.
+
+With `simple`, Croton renders the HTML alternative from the text as for
+`send_mail` `simple`: consecutive lines that start with `- ` followed by some
+text become one bulleted list, a whole line of the form `**Note**` outside a
+list becomes one bold line, and every other line, including a blank line,
+stays literal text on its own line. HTML tags, Markdown links, URLs and lines
+quoted with `>` in the text show as written, and the HTML has only lists,
+list items, bold and line breaks, with no attributes, links, images, styles
+or scripts.
+
+Before the call, the client shows the user the exact text and the format.
+Croton sends what the call holds without a confirmation of its own, and never
+sends another format instead to make a reply fit. Annotations,
 approval, the HTTP bearer checks, the shared quota, outcomes and the
 no-resend rule are those of [`send_mail`](#send_mail). Each call spends one
 slot. The client's approval of `reply_all_mail`, including an existing

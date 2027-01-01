@@ -112,11 +112,11 @@ func TestSimpleReplies(t *testing.T) {
 	}
 
 	// Parent content that the caller's own text repeats, quoted or not, is
-	// rendered as any other caller text.
+	// rendered as any other caller text by every reply over both transports.
 	t.Run("Repeated", func(t *testing.T) {
-		f, _, _, _ := fixture(t, replyParent)
+		f, ids, _, _ := fixture(t, replyParent)
 		p := newSMTPPeer(t, "", "")
-		_, remote := replySessions(t, f, p)
+		stdio, remote := replySessions(t, f, p)
 		repeated := simpleParentSubject + "\r\n" + simpleParentBody
 		text := repeated + "\r\n> " + strings.ReplaceAll(repeated, "\r\n", "\r\n> ")
 		const want = "<ul>\r\n<li>&lt;b&gt;Parent subject&lt;/b&gt; https://parent.test/subject</li>\r\n</ul>\r\n" +
@@ -127,28 +127,49 @@ func TestSimpleReplies(t *testing.T) {
 			"&gt; &lt;h1&gt;Parent heading&lt;/h1&gt;<br>\r\n&gt; &lt;ul&gt;&lt;li&gt;Parent item&lt;/li&gt;&lt;/ul&gt;<br>\r\n" +
 			"&gt; - Parent dash<br>\r\n&gt; **Parent bold**<br>\r\n" +
 			"&gt; &lt;a href=&#34;https://parent.test/body&#34;&gt;Parent link&lt;/a&gt;<br>\r\n&gt; &lt;script&gt;alert(&#39;parent&#39;)&lt;/script&gt;"
-		reply := normalReplies[0]
-		args := reply.args(f.id)
-		args["text"], args["format"] = text, "simple"
-		requireRemoteOutcome(t, callTool(t, remote, reply.tool, args), "accepted")
-		plain, html := alternative(t, (<-p.deliveries).message)
-		requireReplyText(t, reply.tool, plain, html, text, want)
+		for index, reply := range normalReplies {
+			for _, session := range []*mcp.ClientSession{stdio, remote} {
+				args := reply.args(f.id, ids[0])
+				args["text"], args["format"] = text, "simple"
+				requireRemoteOutcome(t, callTool(t, session, reply.tool, args), "accepted")
+				got := <-p.deliveries
+				msg := reply.requireReplyHeader(t, got, "Re: "+simpleParentSubject, replyParent)
+				var plain, html string
+				if index >= 2 {
+					plain, html = leadingAlternative(t, msg)
+				} else {
+					plain, html = alternative(t, got.message)
+				}
+				requireReplyText(t, reply.tool, plain, html, text, want)
+			}
+		}
 	})
 
-	// A reply to all that swaps the parent's To and first Cc is refused after
-	// the parent's header, before any file or SMTP.
+	// A reply to all that swaps the parent's To and first Cc, or keeps To and
+	// reorders Cc, is refused over both transports after the parent's header,
+	// before any file or SMTP.
 	t.Run("Roles", func(t *testing.T) {
 		f, ids, _, _ := fixture(t, replyParent)
 		p := newSMTPPeer(t, "", "")
-		_, remote := replySessions(t, f, p)
+		stdio, remote := replySessions(t, f, p)
 		f.takeLog()
 		for _, reply := range []normalReply{normalReplies[1], normalReplies[3]} {
-			args := reply.args(f.id, ids[0])
-			args["to"], args["cc"], args["format"] = replyAllCc[0], slices.Concat([]string{replyAllTo}, replyAllCc[1:]), "simple"
-			requireToolError(t, callTool(t, remote, reply.tool, args), errInvalidArgument)
-			f.requireReads(t, "swapped roles", parentRead)
+			for _, session := range []*mcp.ClientSession{stdio, remote} {
+				for _, roles := range []struct {
+					to string
+					cc []string
+				}{
+					{replyAllCc[0], slices.Concat([]string{replyAllTo}, replyAllCc[1:])},
+					{replyAllTo, slices.Concat(replyAllCc[1:], replyAllCc[:1])},
+				} {
+					args := reply.args(f.id, ids[0])
+					args["to"], args["cc"], args["format"] = roles.to, roles.cc, "simple"
+					requireToolError(t, callTool(t, session, reply.tool, args), errInvalidArgument)
+					f.requireReads(t, "mismatched roles", parentRead)
+				}
+			}
 		}
-		requireNoSMTP(t, p, "a reply to all with swapped roles")
+		requireNoSMTP(t, p, "a reply to all with mismatched roles")
 	})
 
 	t.Run("Encoded", func(t *testing.T) {
