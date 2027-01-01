@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
 )
 
 // replyAttachArgs selects partIDs for a plain reply.

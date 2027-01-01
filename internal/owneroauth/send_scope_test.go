@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 // A client that names mail.send or one of its two narrower scopes pairs only

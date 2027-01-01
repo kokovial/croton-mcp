@@ -25,7 +25,7 @@ func TestReleaseCrossBuilds(t *testing.T) {
 				t.Setenv("GOOS", goos)
 				t.Setenv("GOARCH", goarch)
 
-				buildCrotonBinary(t, "-trimpath", "-ldflags", "-X github.com/wevial/croton-mcp/internal/mcpserver.version=v9.9.9-test")
+				buildCrotonBinary(t, "-trimpath", "-ldflags", "-X github.com/kokovial/croton-mcp/internal/mcpserver.version=v9.9.9-test")
 			})
 		}
 	}
@@ -40,7 +40,7 @@ func TestServerInfoVersionIsStamped(t *testing.T) {
 		want  string
 	}{
 		{name: "unstamped", want: "dev"},
-		{name: "stamped", flags: []string{"-ldflags", "-X github.com/wevial/croton-mcp/internal/mcpserver.version=v9.9.9-test"}, want: "v9.9.9-test"},
+		{name: "stamped", flags: []string{"-ldflags", "-X github.com/kokovial/croton-mcp/internal/mcpserver.version=v9.9.9-test"}, want: "v9.9.9-test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			binary := buildCrotonBinary(t, tc.flags...)

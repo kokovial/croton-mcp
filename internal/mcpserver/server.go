@@ -6,12 +6,12 @@ import (
 	"io"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 )
 
 // version is stamped at release with
-// -ldflags "-X github.com/wevial/croton-mcp/internal/mcpserver.version=<tag>".
+// -ldflags "-X github.com/kokovial/croton-mcp/internal/mcpserver.version=<tag>".
 var version = "dev"
 
 var errServerUnavailable = errors.New("server unavailable")

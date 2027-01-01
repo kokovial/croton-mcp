@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 const (

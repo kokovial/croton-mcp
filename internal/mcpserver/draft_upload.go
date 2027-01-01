@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 )
 
 // An upload ID is 128 random bits as unpadded base64url.

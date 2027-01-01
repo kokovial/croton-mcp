@@ -26,7 +26,7 @@ the GitHub CLI (`gh`). Go is not needed; set `ASSET` to your OS (`linux` or
 ```sh
 RELEASE_TAG=vX.Y.Z
 ASSET="croton-mcp-$RELEASE_TAG-linux-amd64"
-gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS
+gh release download "$RELEASE_TAG" --repo kokovial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS
 grep " $ASSET\$" SHA256SUMS | sha256sum -c -   # macOS: shasum -a 256 -c -
 ```
 
@@ -57,7 +57,7 @@ the system or CPU is not supported.
 
 ## List a release in the MCP Registry
 
-The release's `server.json` names `io.github.wevial/croton-mcp`, its version
+The release's `server.json` names `io.github.kokovial/croton-mcp`, its version
 without the leading `v`, and one stdio `mcpb` package: the bundle's release URL
 and its `fileSha256`. It lists no remote. Nothing submits it automatically.
 With explicit maintainer approval for this release:
@@ -70,4 +70,4 @@ With explicit maintainer approval for this release:
    install it in an MCPB client with a trusted configuration and check that
    the server starts and lists its tools, without calling any tool.
 4. Only then submit that `server.json` unchanged with the registry's
-   `mcp-publisher`, signed in to GitHub for the `io.github.wevial` namespace.
+   `mcp-publisher`, signed in to GitHub for the `io.github.kokovial` namespace.

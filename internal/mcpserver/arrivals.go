@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 const (

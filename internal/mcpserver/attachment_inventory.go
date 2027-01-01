@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 // list_attachments messageIds bounds; messageId selects one message.

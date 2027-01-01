@@ -20,9 +20,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/config"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/config"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
 	"golang.org/x/sys/unix"
 )
 

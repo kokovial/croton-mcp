@@ -23,12 +23,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/config"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/mcpserver"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
-	"github.com/wevial/croton-mcp/internal/stdioframe"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/config"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/internal/mcpserver"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/stdioframe"
 )
 
 func main() {

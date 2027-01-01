@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 const serverStatusTool = "server_status"

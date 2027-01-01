@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 func TestStoryCleanupApply(t *testing.T) {

@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 )
 
 // listServer is a loopback one-click endpoint that records every request.

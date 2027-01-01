@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // publicReads is the default read queue over one Bridge session.

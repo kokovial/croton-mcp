@@ -4,7 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 func TestParseLoopbackEndpointAcceptsOnlyNormalizedLoopbackLiterals(t *testing.T) {

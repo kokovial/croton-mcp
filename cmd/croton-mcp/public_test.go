@@ -18,10 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/mcpserver"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/mcpserver"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 	"golang.org/x/oauth2"
 )
 

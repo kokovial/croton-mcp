@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 func TestBuildThreadLinksReferencesInDeterministicDateOrder(t *testing.T) {

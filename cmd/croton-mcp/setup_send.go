@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
 )
 
 const setupSendRecovery = "; setup-send left it untouched. Follow the recovery for this code under Check the send setup in docs/INSTALL.md"

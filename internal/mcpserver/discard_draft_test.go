@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 )
 
 // discardReads returns the commands that select the served draft, read its

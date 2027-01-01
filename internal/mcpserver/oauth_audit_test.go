@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 )
 
 // An HTTP tool call's audit line names the caller admitted at HTTP, with an

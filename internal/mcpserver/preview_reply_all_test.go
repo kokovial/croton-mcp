@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 // replyAllTwoReplies has two Reply-To mailboxes, so it names no one primary

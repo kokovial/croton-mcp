@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // TestSearchEmptyMailbox checks that a search_mail search of an existing

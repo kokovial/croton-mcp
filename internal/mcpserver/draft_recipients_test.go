@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 )
 
 // draftRecipientClient connects a stdio client under mail.organize to the

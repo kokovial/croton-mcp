@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 // auditLog collects one test's audit lines. Audit writes are queued, so its

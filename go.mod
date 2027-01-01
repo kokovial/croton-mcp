@@ -1,4 +1,4 @@
-module github.com/wevial/croton-mcp
+module github.com/kokovial/croton-mcp
 
 go 1.27.0
 

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // orderedSearchSession answers each UID window from a fixed membership in

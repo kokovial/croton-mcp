@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
 )
 
 // runDoctor checks the local send setup in the order stdio applies it,

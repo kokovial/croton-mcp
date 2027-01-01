@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // TestCleanupPreviewWire pins ObserveFlags to the flag state the server

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // sentFixture holds an INBOX and a Sent mailbox under a localized name, known

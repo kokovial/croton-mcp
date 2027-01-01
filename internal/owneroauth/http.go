@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/wevial/croton-mcp/internal/stdioframe"
-	"github.com/wevial/croton-mcp/internal/strictjson"
+	"github.com/kokovial/croton-mcp/internal/stdioframe"
+	"github.com/kokovial/croton-mcp/internal/strictjson"
 )
 
 const requestCookiePrefix = "croton-request-"

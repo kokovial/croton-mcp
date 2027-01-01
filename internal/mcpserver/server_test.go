@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 )
 
 func TestServerNegotiatesCurrentAndLegacyProtocols(t *testing.T) {

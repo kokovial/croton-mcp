@@ -23,8 +23,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/owneroauth"
-	"github.com/wevial/croton-mcp/internal/strictjson"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/strictjson"
 )
 
 const maxStatusBytes = 4 << 20

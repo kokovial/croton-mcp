@@ -10,7 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 func TestNewTLSConfigRejectsSymlinkAndFIFOTrustAnchorsWithoutBlocking(t *testing.T) {

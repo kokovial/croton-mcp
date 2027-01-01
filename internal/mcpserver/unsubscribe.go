@@ -20,8 +20,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
 	"golang.org/x/net/idna"
 )
 

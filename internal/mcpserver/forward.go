@@ -19,11 +19,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/internal/stdioframe"
+	"github.com/kokovial/croton-mcp/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/stdioframe"
-	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
 const (

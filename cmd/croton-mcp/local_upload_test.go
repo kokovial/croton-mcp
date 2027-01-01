@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
 func startLocalUpload(t *testing.T, config string, extra ...string) *httpProcess {

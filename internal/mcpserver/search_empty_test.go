@@ -3,7 +3,7 @@ package mcpserver
 import (
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // TestSearchMailEmptyMailbox checks that search_mail asks the adapter to skip

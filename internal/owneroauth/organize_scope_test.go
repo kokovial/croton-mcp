@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 // organizeSentences is what the terminal approval says of each scope that

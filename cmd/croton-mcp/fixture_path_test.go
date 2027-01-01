@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/config"
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/config"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // TestServerConfigFixtureIsReachableThroughSecureLoader pins the fixture the
