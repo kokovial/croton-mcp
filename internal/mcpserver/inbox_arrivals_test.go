@@ -698,12 +698,13 @@ func TestInboxArrivals(t *testing.T) {
 	})
 
 	// A subject the adapter halved to its own output bound is marked
-	// metadataTruncated even when the message has no sender.
+	// metadataTruncated even when the message has no sender. A term in the
+	// half cut off is no match, and only the subject warning tells so.
 	t.Run("Bound", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxOutputBytes: bridge.Int(1024)})
 		session := connectTestClient(t, Options{Mail: adapter})
 		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-		subject := strings.Repeat("s", 5000)
+		subject := strings.Repeat("s", 5000) + " receipt"
 		deliverBody(t, server, senderlessBody(subject))
 		page := checkArrivals(t, session, map[string]any{"cursor": cursor})
 		if len(page.Messages) != 1 || page.Truncated {
@@ -711,6 +712,9 @@ func TestInboxArrivals(t *testing.T) {
 		}
 		if kept := page.Messages[0]; !kept.MetadataTruncated || kept.Subject == "" || len(kept.Subject) >= len(subject) || !strings.HasPrefix(subject, kept.Subject) {
 			t.Fatalf("bounded subject of %d bytes, metadataTruncated %v", len(kept.Subject), kept.MetadataTruncated)
+		}
+		if page, text, _, incomplete := checkFiltered(t, session, map[string]any{"cursor": cursor, "subjectContains": "receipt"}); len(page.Messages) != 0 || page.Truncated || !incomplete {
+			t.Fatalf("filtered bounded page = %s, want it empty with incomplete subject coverage", text)
 		}
 	})
 
