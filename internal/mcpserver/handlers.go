@@ -1324,7 +1324,7 @@ func rankDigestSenders(candidates []messageResult) ([]digestSender, int) {
 
 // runSelectDigestCandidates composes two existing read-only adapter
 // operations — STATUS counters and one bounded structured search — and stays
-// metadata-first: it never fetches message bodies. Both run under one login.
+// metadata-first: it never fetches message bodies.
 func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		Mailbox           string `json:"mailbox"`
