@@ -3553,6 +3553,10 @@ the whole call when a sibling search, link search in any folder or Sent
 `LIST` would run under another Bridge login than the one that issued the
 target's ID; a target
 with a malformed encoded word or no positive tuple fails with `unavailable`.
+The grant and the login are checked again before the results are returned: a
+grant revoked over HTTP during the last read returns `access_denied`, and a
+Bridge connection that logged in as another login during the call returns
+`stale_id`, with no partial results.
 
 ### `select_digest_candidates`
 
@@ -3563,6 +3567,11 @@ body fetch. Returns `mailbox`, `candidates` (same shape and order as
 two counters are mailbox STATUS values, not the number of matches examined.
 `truncated` means the limit was reached or older mail was not examined, not
 that more matches exist.
+
+Both reads run under one Bridge login, so counts and candidates from two
+logins are never combined. The grant and the login are checked again before
+the results are returned: a grant revoked over HTTP by then returns
+`access_denied` and another login returns `stale_id`, with no partial results.
 
 With `senderSummaryOnly` true, the same reads answer who sent the sampled
 mail, with no subject, message ID or other per-message field:

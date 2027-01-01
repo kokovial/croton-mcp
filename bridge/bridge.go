@@ -222,9 +222,10 @@ func ReadAdmitted(ctx context.Context) bool {
 	return admit == nil || admit()
 }
 
+type loginKey struct{}
 type selectionKey struct{}
 
-// selection is the login generation the first session of a selection read
+// selection is the login generation the first session of a call's reads
 // held, on adapter.
 type selection struct {
 	held    bool
@@ -232,25 +233,32 @@ type selection struct {
 	adapter *Adapter
 }
 
+// WithLogin binds the reads of one call, run one at a time, to one Bridge
+// login: the first read to hold a session records its login, and a read that
+// then starts or is replayed on a session under another login fails with
+// CodeLoginChanged before any command. It changes nothing else about a read.
+func WithLogin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, loginKey{}, &selection{})
+}
+
 // WithSelection marks the reads of one call that reads a selection of
-// messages or mailboxes, one at a time. They run under one Bridge login: the
-// first read to hold a session records its login, and any later session, a
-// replay's included, under another login fails with CodeLoginChanged before
-// any command. A message read whose mailbox is refused is told apart from
+// messages or mailboxes, one at a time. They run under one Bridge login, as
+// under WithLogin. A message read whose mailbox is refused is told apart from
 // other failures with a LIST, and one whose mailbox is empty fails as gone
 // without a UID SEARCH; see checkMessage and checkUID. A SearchMailPage whose
 // EXAMINE is refused and that a fresh LIST does not show as selectable fails
 // as CodeMailboxNotFound.
 func WithSelection(ctx context.Context) context.Context {
-	return context.WithValue(ctx, selectionKey{}, &selection{})
+	login := &selection{}
+	return context.WithValue(context.WithValue(ctx, loginKey{}, login), selectionKey{}, login)
 }
 
-// SelectionCurrent reports whether the login the reads under WithSelection
-// ran under is still the adapter's current one, without a lease, so a call
-// can notice another worker logging in as another login after its last read.
-// It is true before any read holds a session.
+// SelectionCurrent reports whether the login the reads under WithLogin or
+// WithSelection ran under is still the adapter's current one, without a
+// lease, so a call can notice another worker logging in as another login
+// after its last read. It is true before any read holds a session.
 func SelectionCurrent(ctx context.Context) bool {
-	login, _ := ctx.Value(selectionKey{}).(*selection)
+	login, _ := ctx.Value(loginKey{}).(*selection)
 	if login == nil || !login.held {
 		return true
 	}
@@ -310,7 +318,7 @@ func (adapter *Adapter) executeRead(ctx context.Context, name string, replay boo
 	}
 	operationContext, cancel := adapter.operationContext(ctx)
 	defer cancel()
-	login, _ := ctx.Value(selectionKey{}).(*selection)
+	login, _ := ctx.Value(loginKey{}).(*selection)
 
 	for attempt := 0; ; attempt++ {
 		if _, err = adapter.connect(operationContext, worker); err != nil {
