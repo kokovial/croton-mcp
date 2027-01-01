@@ -1152,12 +1152,15 @@ func baseSubject(subject string) string {
 	return trimmed
 }
 
+// listAttachmentsResult is one message's listing. Filtered is true exactly when
+// attachmentName chose its entries, even if it left none.
 type listAttachmentsResult struct {
 	ID          string                   `json:"id"`
 	Mailbox     string                   `json:"mailbox"`
 	UIDValidity uint32                   `json:"uidvalidity,omitempty"`
 	UID         uint32                   `json:"uid,omitempty"`
 	Attachments []attachmentResult       `json:"attachments"`
+	Filtered    bool                     `json:"filtered,omitempty"`
 	Truncation  attachmentListTruncation `json:"truncation"`
 	Truncated   bool                     `json:"truncated,omitempty"`
 }
@@ -1180,33 +1183,43 @@ type draftFingerprintResult struct {
 }
 
 // runListAttachments lists one selected message's attachments, or with
-// messageIds those of several. draftFingerprints instead inspects one selected
-// draft whole.
+// messageIds those of several, either only the files attachmentName matches.
+// draftFingerprints instead inspects one selected draft whole.
 func runListAttachments(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		MessageID         string   `json:"messageId"`
 		MessageIDs        []string `json:"messageIds"`
+		AttachmentName    *string  `json:"attachmentName"`
 		DraftFingerprints bool     `json:"draftFingerprints"`
 	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
 	}
+	attachmentName, ok := searchTerm(input.AttachmentName, maxAttachmentNameBytes)
+	if !ok {
+		return nil, errInvalidArgument
+	}
 	if input.MessageIDs != nil {
-		// messageIds stands alone: even an empty messageId or a false
-		// draftFingerprints cannot be combined with it.
-		if !exactFields(arguments, "messageIds") || len(input.MessageIDs) < minInventoryMessages || len(input.MessageIDs) > maxInventoryMessages || !validMessageSelection(input.MessageIDs) {
+		// messageIds takes only attachmentName: even an empty messageId or a
+		// false draftFingerprints cannot be combined with it.
+		if !exactFields(arguments, "messageIds", "attachmentName") || len(input.MessageIDs) < minInventoryMessages || len(input.MessageIDs) > maxInventoryMessages || !validMessageSelection(input.MessageIDs) {
 			return nil, errInvalidArgument
 		}
-		return runAttachmentInventory(ctx, deps, input.MessageIDs)
+		return runAttachmentInventory(ctx, deps, input.MessageIDs, attachmentName)
 	}
 	if !validMessageIdentifier(input.MessageID) {
+		return nil, errInvalidArgument
+	}
+	// A filtered list is never the complete files a draft approval needs, so
+	// even a false draftFingerprints cannot be combined with attachmentName.
+	if attachmentName != "" && !exactFields(arguments, "messageId", "attachmentName") {
 		return nil, errInvalidArgument
 	}
 	if input.DraftFingerprints {
 		return runDraftFingerprints(ctx, deps, input.MessageID)
 	}
 
-	listing, err := listAttachments(ctx, deps, input.MessageID)
+	listing, err := listAttachments(ctx, deps, input.MessageID, attachmentName)
 	if err != nil {
 		return nil, mapAdapterError(err)
 	}
@@ -1216,10 +1229,12 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	return listing, ""
 }
 
-// listAttachments projects one selected structure read. It never reads
-// message metadata, headers or the body, and exposes no transfer octets. It
-// returns nil without an error when the adapter supplied no usable identity.
-func listAttachments(ctx context.Context, deps Options, identifier string) (*listAttachmentsResult, error) {
+// listAttachments projects one selected structure read, keeping only the
+// entries whose file name a nonempty attachmentName matches as search_mail
+// does. It never reads message metadata, headers or the body, and exposes no
+// transfer octets. It returns nil without an error when the adapter supplied no
+// usable identity.
+func listAttachments(ctx context.Context, deps Options, identifier, attachmentName string) (*listAttachmentsResult, error) {
 	structure, err := deps.Mail.GetMessageAttachmentStructure(ctx, identifier)
 	if err != nil {
 		return nil, err
@@ -1236,6 +1251,12 @@ func listAttachments(ctx context.Context, deps Options, identifier string) (*lis
 	for index, entry := range structure.Attachments {
 		results[index].PartID = entry.PartID
 	}
+	if attachmentName != "" {
+		name := strings.ToLower(attachmentName)
+		results = slices.DeleteFunc(results, func(entry attachmentResult) bool {
+			return !strings.Contains(strings.ToLower(entry.Filename), name)
+		})
+	}
 	truncation := attachmentListTruncation{
 		MIMEParts:   structure.Truncation.MIMEParts,
 		MIMEDepth:   structure.Truncation.MIMEDepth,
@@ -1248,6 +1269,7 @@ func listAttachments(ctx context.Context, deps Options, identifier string) (*lis
 		UIDValidity: structure.UIDValidity,
 		UID:         structure.UID,
 		Attachments: results,
+		Filtered:    attachmentName != "",
 		Truncation:  truncation,
 		Truncated:   truncation.any(),
 	}, nil
