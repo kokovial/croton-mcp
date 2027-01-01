@@ -548,7 +548,7 @@ client that may also send forwards has one more read,
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
-| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true) |
 | `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
@@ -3666,10 +3666,10 @@ It is a read, listed wherever the reads are: on stdio always, even with
 writes off, and over HTTP to a grant with `mail.read`.
 
 It takes `cursor`, a `nextCursor` from an earlier call, `limit` and the
-boolean `excludeRead`, all optional; the arguments object may be omitted. An
-empty, null or unknown value, a zero `limit`, a non-boolean `excludeRead` or an
-argument spelled in another case fails with `invalid_argument` before any IMAP
-command.
+booleans `excludeRead` and `countsOnly`, all optional; the arguments object may
+be omitted. An empty, null or unknown value, a zero `limit`, a non-boolean
+`excludeRead` or `countsOnly`, both of them true, or an argument spelled in
+another case fails with `invalid_argument` before any IMAP command.
 
 Without `cursor` it opens INBOX with `EXAMINE` and records its UIDNEXT,
 returning no messages. With one, it reports the INBOX messages whose UID is
@@ -3717,6 +3717,18 @@ everything after that again, read mail included. A later call without
 `excludeRead` does not bring back an excluded message whose UID the cursor has
 moved past, but can return one it has not. A call without `cursor` still only
 records where INBOX ends and returns no older unread mail.
+
+With `countsOnly` true, the result is exactly
+`{"read", "unread", "unknown", "truncated", "nextCursor"}`: how many messages
+of the page have each `readState`, and no sender, subject or message ID. Croton
+still reads the same metadata from Bridge, with the same commands. The counts
+cover only this page, and all of it, since output shrinking never shortens it.
+`truncated` true means more arrivals may remain uncounted, so the counts are
+not a total. `nextCursor` moves past the counted messages; keep the cursor you
+passed if you may want their details later. As with messages, a count is no
+proof of delivery, and a call without `cursor` counts nothing. `countsOnly` is
+refused with `excludeRead` true, because `unread` and `unknown` would be the
+same either way and `read` would be 0 even when read mail arrived.
 
 The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
 unchecked UID and the Bridge login generation. One from another Croton run,
