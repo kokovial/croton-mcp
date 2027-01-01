@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 // budgetFiles sizes the fourth file so that the same four files, with their

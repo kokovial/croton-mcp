@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
-	"github.com/wevial/croton-mcp/internal/stdioframe"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/stdioframe"
 )
 
 func TestHTTPTransportAdmission(t *testing.T) {

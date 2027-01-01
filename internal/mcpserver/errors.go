@@ -1,6 +1,6 @@
 package mcpserver
 
-import "github.com/wevial/croton-mcp/bridge"
+import "github.com/kokovial/croton-mcp/bridge"
 
 // mapAdapterError converts any adapter failure to one stable, secret-free
 // tool error code. Unknown errors collapse to errInternal so that no wrapped

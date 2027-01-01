@@ -25,7 +25,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"golang.org/x/oauth2"
 )
 

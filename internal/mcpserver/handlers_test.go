@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // readCalls reaches every mail read tool with arguments that pass validation.

@@ -28,10 +28,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/internal/stdioframe"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
-	"github.com/wevial/croton-mcp/internal/stdioframe"
 	bolt "go.etcd.io/bbolt"
 )
 

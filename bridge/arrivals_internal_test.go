@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 func arrivalSeed(uid uint32) testkit.MessageSeed {

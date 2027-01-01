@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
 )
 

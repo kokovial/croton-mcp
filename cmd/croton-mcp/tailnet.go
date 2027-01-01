@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"golang.org/x/net/idna"
 )
 

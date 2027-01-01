@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 	"golang.org/x/oauth2"

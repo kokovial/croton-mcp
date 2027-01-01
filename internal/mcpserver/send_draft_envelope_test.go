@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
 )
 
 // envelopeTo is the ordered To of every four-address draft below.

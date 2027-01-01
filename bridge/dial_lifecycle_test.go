@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 func TestDialStartTLSHandoffSurvivesTimeoutContextCleanup(t *testing.T) {

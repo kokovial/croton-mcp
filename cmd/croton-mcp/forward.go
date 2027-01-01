@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/wevial/croton-mcp/bridge"
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
 )
 
 func runForwardOwner(ctx context.Context, cfg bridge.ForwardConfig, imap bridge.IMAPConfig, command string, args []string, output io.Writer) error {

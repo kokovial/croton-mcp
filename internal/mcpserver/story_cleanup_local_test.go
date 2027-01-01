@@ -3,7 +3,7 @@ package mcpserver
 import (
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 func TestStoryCleanupLocal(t *testing.T) {

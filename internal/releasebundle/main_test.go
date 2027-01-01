@@ -314,14 +314,14 @@ func TestListing(t *testing.T) {
 	sum := sha256.Sum256(bundle)
 	want := map[string]any{
 		"$schema":     "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-		"name":        "io.github.wevial/croton-mcp",
+		"name":        "io.github.kokovial/croton-mcp",
 		"title":       "Croton: unofficial Proton Mail MCP server",
 		"description": "Unofficial MCP server for Proton Mail through a local, logged-in Proton Mail Bridge.",
-		"repository":  map[string]any{"url": "https://github.com/wevial/croton-mcp", "source": "github"},
+		"repository":  map[string]any{"url": "https://github.com/kokovial/croton-mcp", "source": "github"},
 		"version":     "1.2.3-rc.1",
 		"packages": []any{map[string]any{
 			"registryType": "mcpb",
-			"identifier":   "https://github.com/wevial/croton-mcp/releases/download/v1.2.3-rc.1/croton-mcp-v1.2.3-rc.1.mcpb",
+			"identifier":   "https://github.com/kokovial/croton-mcp/releases/download/v1.2.3-rc.1/croton-mcp-v1.2.3-rc.1.mcpb",
 			"fileSha256":   hex.EncodeToString(sum[:]),
 			"transport":    map[string]any{"type": "stdio"},
 		}},

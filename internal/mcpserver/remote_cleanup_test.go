@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/owneroauth"
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // requireStores requires the STOREs sent so far, in order.

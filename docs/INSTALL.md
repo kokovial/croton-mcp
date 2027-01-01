@@ -14,11 +14,11 @@ Or build a release tag from source with Go 1.27.5:
 
 ```sh
 RELEASE_TAG=vX.Y.Z
-git clone https://github.com/wevial/croton-mcp.git && cd croton-mcp
+git clone https://github.com/kokovial/croton-mcp.git && cd croton-mcp
 git checkout --detach "refs/tags/$RELEASE_TAG"
 umask 077 && mkdir -p ~/bin
 go build -trimpath \
-  -ldflags "-X github.com/wevial/croton-mcp/internal/mcpserver.version=$RELEASE_TAG" \
+  -ldflags "-X github.com/kokovial/croton-mcp/internal/mcpserver.version=$RELEASE_TAG" \
   -o ~/bin/croton-mcp ./cmd/croton-mcp
 ```
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 )
 
 func TestTLSConfigSerializesSPKIPinWithExplicitName(t *testing.T) {

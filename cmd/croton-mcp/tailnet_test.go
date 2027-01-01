@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 )
 
 func TestTailnetServeOrigin(t *testing.T) {

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	repository   = "https://github.com/wevial/croton-mcp"
+	repository   = "https://github.com/kokovial/croton-mcp"
 	title        = "Croton: unofficial Proton Mail MCP server"
 	description  = "Unofficial MCP server for Proton Mail through a local, logged-in Proton Mail Bridge."
 	launcherPath = "server/croton-mcp"
@@ -210,7 +210,7 @@ func bundleManifest(tag, version string) manifest {
 			"and an existing Croton configuration file that you wrote and trust, with Bridge's certificate pinned and a " +
 			"credential helper you own; see the documentation. `croton-mcp setup`, run from a release binary, writes one with writes off. " +
 			"Croton is not affiliated with or endorsed by Proton AG.",
-		Author:        person{Name: "wevial", URL: "https://github.com/wevial"},
+		Author:        person{Name: "kokovial", URL: "https://github.com/kokovial"},
 		Repository:    sourceRepository{Type: "git", URL: repository + ".git"},
 		Homepage:      repository,
 		Documentation: repository + "/blob/" + tag + "/docs/RELEASE.md#install-the-mcpb-bundle",
@@ -265,7 +265,7 @@ type transport struct {
 func serverListing(tag, version, asset, sum string) listing {
 	return listing{
 		Schema:      "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-		Name:        "io.github.wevial/croton-mcp",
+		Name:        "io.github.kokovial/croton-mcp",
 		Title:       title,
 		Description: description,
 		Repository:  listedRepository{URL: repository, Source: "github"},

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // excludeMailbox holds one receipt each from shop, noise and shop at UIDs 1

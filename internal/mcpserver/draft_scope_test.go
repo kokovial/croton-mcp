@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 )
 
 // fullDraftEndpoint serves f over HTTP with every writer available: explicit

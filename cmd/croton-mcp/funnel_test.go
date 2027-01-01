@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
 )
 
 const funnelNodeJSON = `{"BackendState":"Running","Self":{"ID":"node.test","DNSName":"croton.tail.test.","CapMap":{

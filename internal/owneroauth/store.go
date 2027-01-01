@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 	bolt "go.etcd.io/bbolt"
 )
 

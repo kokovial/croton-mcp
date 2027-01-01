@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // The measured draft holds one 15 MiB file, far over the public save limits,

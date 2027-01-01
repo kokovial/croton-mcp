@@ -3,7 +3,7 @@
 package mcpserver
 
 import (
-	"github.com/wevial/croton-mcp/bridge"
+	"github.com/kokovial/croton-mcp/bridge"
 	"testing"
 	"time"
 )

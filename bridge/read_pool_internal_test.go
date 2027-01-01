@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wevial/croton-mcp/internal/testkit"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
 // fixtureBarrier holds the first len(gates) fixture commands it guards, each

@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kokovial/croton-mcp/internal/owneroauth"
+	"github.com/kokovial/croton-mcp/internal/testkit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/internal/owneroauth"
-	"github.com/wevial/croton-mcp/internal/testkit"
 )
 
 const runMainEnv = "CROTON_MCP_RUN_MAIN"
@@ -59,7 +59,7 @@ func markQueuedCall(active string) {
 		if _, err := os.Stat(active); err == nil {
 			var stacks bytes.Buffer
 			_ = pprof.Lookup("goroutine").WriteTo(&stacks, 1)
-			if bytes.Contains(stacks.Bytes(), []byte("github.com/wevial/croton-mcp/bridge.(*Adapter).lease+")) {
+			if bytes.Contains(stacks.Bytes(), []byte("github.com/kokovial/croton-mcp/bridge.(*Adapter).lease+")) {
 				_ = os.WriteFile(active+".queued", nil, 0600)
 				return
 			}

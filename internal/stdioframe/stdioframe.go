@@ -26,9 +26,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kokovial/croton-mcp/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wevial/croton-mcp/internal/strictjson"
 )
 
 // MaxFrameBytes is the ceiling on one newline-delimited stdio frame,

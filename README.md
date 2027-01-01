@@ -54,7 +54,7 @@ A local inline forward of a prepared preview also needs
 
 Croton is in beta, and these docs target the published `v0.1.0-beta.12`
 prerelease. Pick a version on
-[GitHub Releases](https://github.com/wevial/croton-mcp/releases), which lists
+[GitHub Releases](https://github.com/kokovial/croton-mcp/releases), which lists
 prereleases too. Features marked **(since beta.12)** below are missing from
 earlier tags. The reference marks changes made after `v0.1.0-beta.12`, which
 are only on `main`.
@@ -67,7 +67,7 @@ with `shasum -a 256 -c -`:
 ```sh
 RELEASE_TAG=v0.1.0-beta.12
 ASSET="croton-mcp-$RELEASE_TAG-linux-amd64"
-gh release download "$RELEASE_TAG" --repo wevial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS &&
+gh release download "$RELEASE_TAG" --repo kokovial/croton-mcp --pattern "$ASSET" --pattern SHA256SUMS &&
   grep " $ASSET\$" SHA256SUMS | sha256sum -c - &&
   umask 077 && mkdir -p ~/bin && install -m 0700 "$ASSET" ~/bin/croton-mcp
 ```

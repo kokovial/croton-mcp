@@ -4,7 +4,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/wevial/croton-mcp/internal/forwardpolicy"
+	"github.com/kokovial/croton-mcp/internal/forwardpolicy"
 	"golang.org/x/sys/unix"
 )
 
