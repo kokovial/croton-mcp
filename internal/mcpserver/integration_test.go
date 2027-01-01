@@ -746,22 +746,27 @@ func TestDigestExcludeSender(t *testing.T) {
 func TestDigestExcludeSubject(t *testing.T) {
 	t.Parallel()
 
-	// Five recent unread arrivals, each with a body that names both exclusions:
-	// two orders from a shop, another sender's offer, then two newsletters from
-	// the shop.
 	const shop, noise = "From: orders@shop.test\r\n", "From: noise@croton.test\r\n"
-	inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
-	for index, header := range []string{
-		shop + "Subject: Synthetic order", shop + "Subject: Synthetic order", noise + "Subject: Synthetic offer",
-		shop + "Subject: Synthetic Newsletter", shop + "Subject: Synthetic Newsletter",
-	} {
-		inbox.Messages = append(inbox.Messages, testkit.MessageSeed{
-			UID:          uint32(index + 1),
-			Body:         header + "\r\n\r\nSynthetic note about the newsletter from noise@croton.test.\r\n",
-			InternalDate: time.Now().UTC(),
-		})
+	// seed holds one recent unread message per header, from UID 1 up, each with
+	// a body that names both exclusions.
+	seed := func(name string, headers ...string) testkit.MailboxSeed {
+		mailbox := testkit.MailboxSeed{Name: name, UIDValidity: 9001}
+		for index, header := range headers {
+			mailbox.Messages = append(mailbox.Messages, testkit.MessageSeed{
+				UID:          uint32(index + 1),
+				Body:         header + "\r\nSynthetic note about the newsletter from noise@croton.test.\r\n",
+				InternalDate: time.Now().UTC(),
+			})
+		}
+		return mailbox
 	}
-	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{inbox}}})
+	order, newsletter := shop+"Subject: Synthetic order\r\n", shop+"Subject: Synthetic Newsletter\r\n"
+	inbox := seed("INBOX", order, order, newsletter, newsletter)
+	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+		inbox,
+		seed("Mixed", order, order, noise+"Subject: Synthetic offer\r\n", newsletter, newsletter),
+		seed("Missing", shop, shop+"Subject: \r\n", "Subject: Synthetic order\r\n", noise, noise+"Subject: \r\n", "Subject: Synthetic newsletter\r\n"),
+	}}})
 	session := connectTestClient(t, Options{Mail: adapter})
 	snapshot := server.Snapshot()
 
@@ -769,7 +774,7 @@ func TestDigestExcludeSubject(t *testing.T) {
 	// the digest's dates and UNSEEN ahead of exclusions.
 	requireSearch := func(t *testing.T, before int, exclusions string) {
 		t.Helper()
-		want := regexp.MustCompile(`^UID 1:5 SINCE \S+ BEFORE \S+ UNSEEN` + regexp.QuoteMeta(exclusions) + `$`)
+		want := regexp.MustCompile(`^UID 1:\d+ SINCE \S+ BEFORE \S+ UNSEEN` + regexp.QuoteMeta(exclusions) + `$`)
 		if searches := uidSearches(server.Commands()[before:]); len(searches) != 1 || !want.MatchString(strings.Join(searches[0][3:], " ")) {
 			t.Fatalf("searched %q, want one search matching %s", searches, want)
 		}
@@ -780,47 +785,141 @@ func TestDigestExcludeSubject(t *testing.T) {
 	t.Run("Page", func(t *testing.T) {
 		before := len(server.Commands())
 		var digest wireDigest
-		callJSON(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 3, "excludeSubject": "newsletter"}, &digest)
-		if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{3, 2, 1}) || digest.TotalMessages != 5 || digest.UnseenCount != 5 || digest.Truncated {
-			t.Fatalf("digest = UIDs %v of %+v, want [3 2 1], counters 5/5 and no truncation", got, digest)
+		callJSON(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSubject": "newsletter"}, &digest)
+		if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{2, 1}) || digest.TotalMessages != 4 || digest.UnseenCount != 4 || digest.Truncated {
+			t.Fatalf("digest = UIDs %v of %+v, want [2 1], counters 4/4 and no truncation", got, digest)
 		}
 		requireSearch(t, before, ` NOT (SUBJECT "NEWSLETTER")`)
 	})
 
 	// Both exclusions apply in one search, and the counters still cover the
-	// whole mailbox.
+	// whole mailbox, even when nothing is left to sample.
 	t.Run("Summary", func(t *testing.T) {
-		before := len(server.Commands())
-		want := `{"mailbox":"INBOX","totalMessages":5,"unseenCount":5,"sampled":2,"ungrouped":0,"senders":[{"from":"orders@shop.test","count":2}],"truncated":false}`
-		if got := resultText(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "excludeSubject": "newsletter", "excludeSender": "noise", "senderSummaryOnly": true})); got != want {
-			t.Fatalf("summary = %s, want %s", got, want)
+		for _, test := range []struct {
+			arguments        map[string]any
+			exclusions, want string
+		}{
+			{
+				map[string]any{"excludeSubject": "newsletter", "excludeSender": "noise"},
+				` NOT (SUBJECT "NEWSLETTER") NOT (FROM "NOISE")`,
+				`{"mailbox":"Mixed","totalMessages":5,"unseenCount":5,"sampled":2,"ungrouped":0,"senders":[{"from":"orders@shop.test","count":2}],"truncated":false}`,
+			},
+			{
+				map[string]any{"excludeSubject": "synthetic"},
+				` NOT (SUBJECT "SYNTHETIC")`,
+				`{"mailbox":"Mixed","totalMessages":5,"unseenCount":5,"sampled":0,"ungrouped":0,"senders":[],"truncated":false}`,
+			},
+		} {
+			maps.Copy(test.arguments, map[string]any{"mailbox": "Mixed", "limit": 2, "senderSummaryOnly": true})
+			before := len(server.Commands())
+			if got := resultText(t, callTool(t, session, "select_digest_candidates", test.arguments)); got != test.want {
+				t.Fatalf("%v = %s, want %s", test.arguments, got, test.want)
+			}
+			requireSearch(t, before, test.exclusions)
 		}
-		requireSearch(t, before, ` NOT (SUBJECT "NEWSLETTER") NOT (FROM "NOISE")`)
 	})
 
 	// The term has the excludeSender schema and bounds, and any other shape or
-	// spelling fails before the STATUS.
+	// spelling fails before the STATUS. Without it, no subject is excluded and
+	// other arguments keep their loose spelling.
 	t.Run("Input", func(t *testing.T) {
 		properties := listedTool(t, session, "select_digest_candidates").InputSchema.(map[string]any)["properties"].(map[string]any)
 		if got, want := properties["excludeSubject"], properties["excludeSender"]; got == nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("excludeSubject schema = %v, want %v", got, want)
 		}
 		longest := strings.Repeat("n", 255)
-		before := len(server.Commands())
-		if result := callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "excludeSubject": longest}); result.IsError {
-			t.Fatalf("a 255-byte term = %s", resultText(t, result))
+		for _, test := range []struct{ field, exclusions string }{
+			{`"excludeSubject":"` + longest + `"`, ` NOT (SUBJECT "` + strings.ToUpper(longest) + `")`},
+			{`"UnreadOnly":true`, ``},
+			{`"excludeSender":"noise"`, ` NOT (FROM "NOISE")`},
+		} {
+			before := len(server.Commands())
+			if result := callTool(t, session, "select_digest_candidates", json.RawMessage(`{"mailbox":"INBOX",`+test.field+`}`)); result.IsError {
+				t.Fatalf("%s = %s", test.field, resultText(t, result))
+			}
+			requireSearch(t, before, test.exclusions)
 		}
-		requireSearch(t, before, ` NOT (SUBJECT "`+strings.ToUpper(longest)+`")`)
-
-		before = len(server.Commands())
+		before := len(server.Commands())
 		for _, field := range []string{
-			`"excludeSubject":""`, `"excludeSubject":" \t"`, `"excludeSubject":"` + strings.Repeat("é", 128) + `"`,
+			`"excludeSubject":null`, `"excludeSubject":""`, `"excludeSubject":" \t"`, `"excludeSubject":7`, `"excludeSubject":["newsletter"]`,
+			`"excludeSubject":"n` + longest + `"`, `"excludeSubject":"` + strings.Repeat("é", 128) + `"`,
 			`"ExcludeSubject":"newsletter"`, `"excludeSubject":"newsletter","UnreadOnly":true`,
+			`"excludeSubject":" ","excludeSender":"noise"`, `"excludeSubject":"newsletter","excludeSender":" "`,
 		} {
 			requireToolError(t, callTool(t, session, "select_digest_candidates", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)), errInvalidArgument)
 		}
 		if commands := server.Commands()[before:]; len(commands) != 0 {
 			t.Fatalf("sent %+v for a refused excludeSubject", commands)
+		}
+	})
+
+	// UIDs 1 and 4 have no Subject, 2 and 5 a blank one, and 3 and 6 no From.
+	// A missing or blank header matches no exclusion, so only the other header
+	// can drop the message.
+	t.Run("Missing", func(t *testing.T) {
+		for _, test := range []struct {
+			arguments map[string]any
+			want      []uint32
+			summary   string
+		}{
+			{map[string]any{"excludeSubject": "newsletter"}, []uint32{5, 4, 3, 2, 1}, `"sampled":5,"ungrouped":1,"senders":[{"from":"noise@croton.test","count":2},{"from":"orders@shop.test","count":2}]`},
+			{map[string]any{"excludeSender": "noise"}, []uint32{6, 3, 2, 1}, `"sampled":4,"ungrouped":2,"senders":[{"from":"orders@shop.test","count":2}]`},
+			{map[string]any{"excludeSubject": "newsletter", "excludeSender": "noise"}, []uint32{3, 2, 1}, `"sampled":3,"ungrouped":1,"senders":[{"from":"orders@shop.test","count":2}]`},
+		} {
+			test.arguments["mailbox"] = "Missing"
+			var digest wireDigest
+			callJSON(t, session, "select_digest_candidates", test.arguments, &digest)
+			if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, test.want) {
+				t.Fatalf("%v = UIDs %v, want %v", test.arguments, got, test.want)
+			}
+			test.arguments["senderSummaryOnly"] = true
+			want := `{"mailbox":"Missing","totalMessages":6,"unseenCount":6,` + test.summary + `,"truncated":false}`
+			if got := resultText(t, callTool(t, session, "select_digest_candidates", test.arguments)); got != want {
+				t.Fatalf("%v = %s, want %s", test.arguments, got, want)
+			}
+		}
+	})
+
+	// A login that changes or a grant revoked during the last read returns no
+	// data in either form.
+	t.Run("Recheck", func(t *testing.T) {
+		for _, code := range []string{errStaleID, errAccessDenied} {
+			for _, arguments := range []string{
+				`{"mailbox":"INBOX","excludeSubject":"newsletter"}`,
+				`{"mailbox":"INBOX","excludeSubject":"newsletter","senderSummaryOnly":true}`,
+			} {
+				// The hook acts when fetches reaches zero.
+				var fetches atomic.Int32
+				var revoked atomic.Bool
+				var f *threadSentFixture
+				f = newThreadSentFixture(t, &testkit.StatefulOptions{
+					Mailboxes: []testkit.MailboxSeed{inbox},
+					BeforeUIDFetch: func() {
+						if fetches.Add(-1) != 0 {
+							return
+						}
+						if code == errAccessDenied {
+							revoked.Store(true)
+							return
+						}
+						// Another connection logs in as another login.
+						if err := f.login("other@croton.test"); err != nil {
+							panic(err)
+						}
+						if _, err := f.adapter.ListFolders(t.Context()); err != nil {
+							panic(err)
+						}
+					},
+				}, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+				ctx := bridge.WithReadAdmission(t.Context(), func() bool { return !revoked.Load() })
+				if result, got := runSelectDigestCandidates(ctx, Options{Mail: f.adapter}, json.RawMessage(arguments)); got != "" || result == nil {
+					t.Fatalf("%s = %v, %q", arguments, result, got)
+				}
+				fetches.Store(-fetches.Load())
+				if result, got := runSelectDigestCandidates(ctx, Options{Mail: f.adapter}, json.RawMessage(arguments)); got != code || result != nil || fetches.Load() != 0 {
+					t.Fatalf("%s = %v, %q with %d fetches left, want %q", arguments, result, got, fetches.Load(), code)
+				}
+			}
 		}
 	})
 	requireWire(t, server, 0, false)
