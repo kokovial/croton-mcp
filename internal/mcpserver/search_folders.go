@@ -203,8 +203,7 @@ func countFolders(result *searchFoldersResult) folderCountsResult {
 	for _, row := range result.Folders {
 		count := folderCountResult{Mailbox: row.Mailbox, Status: row.Status, Truncated: row.Truncated, NextCursor: row.NextCursor, AttachmentNamesIncomplete: row.AttachmentNamesIncomplete}
 		if row.Status == threadFolderSearched {
-			matches := len(row.Results)
-			count.PageCount = &matches
+			count.PageCount = new(len(row.Results))
 		}
 		counts.Folders = append(counts.Folders, count)
 	}
