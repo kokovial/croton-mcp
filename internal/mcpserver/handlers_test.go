@@ -221,20 +221,22 @@ func TestFolderCounts(t *testing.T) {
 	if !slices.EqualFunc(listed.Folders, want, maps.Equal) || listed.Truncated {
 		t.Fatalf("list_folders = %+v", listed)
 	}
-	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST"}) {
-		t.Fatalf("list_folders sent %q, want one LIST", commands)
-	}
-	listArguments := func(from int) string {
+	// requireOneList checks every command sent from index from on, whatever its
+	// verb, without its tag.
+	requireOneList := func(call string, from int) {
+		t.Helper()
+		var sent []string
 		for _, recorded := range server.Commands()[from:] {
-			if _, arguments, ok := strings.Cut(testkit.ParseTranscriptCommand(recorded).Raw, " LIST "); ok {
-				return arguments
-			}
+			_, command, _ := strings.Cut(recorded.Raw, " ")
+			sent = append(sent, command)
 		}
-		return ""
+		if !slices.Equal(sent, []string{`LIST "" "*"`}) {
+			t.Fatalf("%s sent %q, want the ordinary LIST alone", call, sent)
+		}
 	}
-	ordinary := listArguments(before)
+	requireOneList("list_folders", before)
 
-	// nameContains filters that same LIST, its wire arguments unchanged, by a
+	// nameContains filters that same LIST, sent alone and unchanged, by a
 	// literal substring in any case, without counters. A percent is no
 	// wildcard, and a 512-byte term is valid.
 	for _, tc := range []struct{ term, want string }{
@@ -247,12 +249,7 @@ func TestFolderCounts(t *testing.T) {
 		if text := resultText(t, result); result.IsError || text != tc.want {
 			t.Fatalf("nameContains %.20q = %s, want %s", tc.term, text, tc.want)
 		}
-		if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST"}) {
-			t.Fatalf("nameContains %.20q sent %q, want one LIST", tc.term, commands)
-		}
-		if sent := listArguments(before); ordinary == "" || sent != ordinary {
-			t.Fatalf("nameContains %.20q sent LIST %s, want the ordinary LIST %s", tc.term, sent, ordinary)
-		}
+		requireOneList(fmt.Sprintf("nameContains %.20q", tc.term), before)
 	}
 
 	// A name the complete listing lacks, including a case variant of
