@@ -53,9 +53,11 @@ var (
 )
 
 // requireReplyHeader requires got to be sent from the login to exactly the
-// reply's To, Cc then Bcc, with a header of the login, To, Cc, the parent's
-// subject and thread links, and no Bcc or Reply-To.
-func (reply normalReply) requireReplyHeader(t *testing.T, got smtpDelivery) mail.Header {
+// reply's To, Cc then Bcc, with a header of the login, To, Cc, the reply
+// subject wantSubject, link as the one thread link in each header, or neither
+// header when link is empty, and no Bcc or Reply-To. It returns the message
+// with its body unread.
+func (reply normalReply) requireReplyHeader(t *testing.T, got smtpDelivery, wantSubject, link string) *mail.Message {
 	t.Helper()
 	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat([]string{reply.to}, reply.cc, reply.bcc)...) {
 		t.Fatalf("%s SMTP envelope = %q, %q, want the login and To, Cc then Bcc in order", reply.tool, got.from, got.to)
@@ -70,14 +72,17 @@ func (reply normalReply) requireReplyHeader(t *testing.T, got smtpDelivery) mail
 	}
 	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 	requireForwardSetup(t, err)
+	var links []string
+	if link != "" {
+		links = []string{link}
+	}
 	_, bcc := msg.Header["Bcc"]
-	if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != reply.to || !slices.Equal(cc, reply.cc) || subject != "Re: Status" ||
-		len(msg.Header["In-Reply-To"]) != 1 || msg.Header.Get("In-Reply-To") != replyParent ||
-		len(msg.Header["References"]) != 1 || msg.Header.Get("References") != replyParent ||
+	if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != reply.to || !slices.Equal(cc, reply.cc) || subject != wantSubject ||
+		!slices.Equal(msg.Header["In-Reply-To"], links) || !slices.Equal(msg.Header["References"], links) ||
 		bcc || msg.Header.Get("Reply-To") != "" || strings.Contains(got.message, "blind.test") || strings.Contains(got.message, "hidden@") {
 		t.Fatalf("%s MIME header differs from the approved sender, recipients, subject and thread links, or reveals a Bcc", reply.tool)
 	}
-	return msg.Header
+	return msg
 }
 
 // requireNormalText requires plain and html to be exactly the approved text
@@ -93,8 +98,8 @@ func requireNormalText(t *testing.T, label, plain, html string) {
 // reply over both transports: the parent supplies only the subject and
 // thread links, and the approved text goes with its escaped literal HTML
 // alternative, alone or before the selected files under their approved
-// names or positional defaults. Any other format, and any selection error,
-// is refused before Bridge.
+// names or positional defaults. Any format but normal, plain or simple, and
+// any selection error, is refused before Bridge.
 func TestNormalReplies(t *testing.T) {
 	sessions := func(t *testing.T, f *forwardFixture, p *smtpPeer) (*mcp.ClientSession, *mcp.ClientSession) {
 		send := bridge.WriteGroups{bridge.WriteGroupSend}
@@ -128,7 +133,7 @@ func TestNormalReplies(t *testing.T) {
 					if p.connections.Load() != sent || p.mail.Load() != sent || p.data.Load() != sent {
 						t.Fatalf("%s format %v did not send one SMTP transaction", reply.tool, format)
 					}
-					reply.requireReplyHeader(t, got)
+					reply.requireReplyHeader(t, got, "Re: Status", replyParent)
 					plain, html := alternative(t, got.message)
 					requireNormalText(t, reply.tool, plain, html)
 				}
@@ -191,7 +196,7 @@ func TestNormalReplies(t *testing.T) {
 				if p.connections.Load() != sent || p.mail.Load() != sent || p.data.Load() != sent {
 					t.Fatalf("%s format %v did not send one SMTP transaction", reply.tool, tc.format)
 				}
-				header := reply.requireReplyHeader(t, got)
+				header := reply.requireReplyHeader(t, got, "Re: Status", replyParent).Header
 
 				kind, mixed, err := mime.ParseMediaType(header.Get("Content-Type"))
 				if err != nil || kind != "multipart/mixed" || len(mixed) != 1 || mixed["boundary"] == "" {
@@ -213,7 +218,7 @@ func TestNormalReplies(t *testing.T) {
 		}
 	})
 
-	// Any format but normal or plain, a field under another case, an
+	// Any format but normal, plain or simple, a field under another case, an
 	// empty selection and names without a selection, a Bcc on a reply to
 	// all, and an envelope the parent does not project are refused before
 	// SMTP; all but the envelope before Bridge.
@@ -241,7 +246,7 @@ func TestNormalReplies(t *testing.T) {
 					delete(args, "partIds")
 				}),
 			}
-			for _, format := range []any{"Plain", "simple", nil, "html", "", "NORMAL", 1, true, []string{"normal"}} {
+			for _, format := range []any{"Plain", "Simple", nil, "html", "", "NORMAL", 1, true, []string{"normal"}} {
 				cases = append(cases, with(func(args map[string]any) { args["format"] = format }))
 			}
 			if reply.tool == replyAllMailTool {

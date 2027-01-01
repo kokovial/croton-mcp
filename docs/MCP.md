@@ -1750,13 +1750,13 @@ name under the same rules as `send_mail`.
 | `cc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `bcc` (optional) | a list of bare mailbox addresses, as for `send_mail` |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
-| `format` (optional) | `normal`, the default, or `plain` |
+| `format` (optional) | `normal`, the default, `plain` or `simple` |
 
 Malformed arguments, including any other field such as `subject`,
 `inReplyTo` or `references`, return `invalid_argument` or `bounds_exceeded`
 before any Bridge connection. Field names are case-sensitive. Any other
-`format`, including `simple`, `null` or a different letter case such as
-`Plain`, returns `invalid_argument`. Recipients follow the `send_mail` rules,
+`format`, including `html`, `null` or a different letter case such as
+`Simple`, returns `invalid_argument`. Recipients follow the `send_mail` rules,
 including at most ten in total and no address named twice. The caller always
 names every recipient. Croton never takes one from the selected message's
 From, To, Cc, Reply-To or content. There is no quoting, raw HTML or
@@ -1804,7 +1804,30 @@ including `- ` and `**` markers and any HTML, which is escaped, on its own
 line, with no links, images, styles, fonts or scripts, and with `plain`, the
 text alone as quoted-printable `text/plain; charset=UTF-8`. This changes the
 default: the tool used to send plain text only. To keep that, set `plain`.
-The selected message's text is never quoted. The login and session
+
+With `simple`, Croton sends the same `multipart/alternative`, but renders
+the HTML from the text as for `send_mail` `simple`: consecutive lines that
+start with `- ` followed by some text become one bulleted list, a whole line
+of the form `**Note**` outside a list becomes one bold line, and every other
+line, including a blank line, stays literal text on its own line. HTML tags,
+Markdown links, URLs and lines quoted with `>` in the text show as written,
+and the HTML has only lists, list items, bold and line breaks, with no
+attributes, links, images, styles or scripts. For example, to reply with a
+checklist:
+
+```json
+{
+  "messageId": "MESSAGE-ID",
+  "to": "reviewer@recipient.test",
+  "text": "**Before Friday**\n- Check the figures\n- Sign page 2\n\nThanks!",
+  "format": "simple"
+}
+```
+
+Before the call, the client shows the user the exact text and the format.
+Croton sends what the call holds without a confirmation of its own.
+
+The selected message's text is never quoted, in any format. The login and session
 are the ones that read the selected message. If the login changes, or the
 session closes before the final dot, the call returns `unavailable` and
 Bridge receives no complete message.
@@ -1871,15 +1894,20 @@ The header is that of `reply_mail`: From, the envelope, the subject,
 `"threaded":false` for the same selected `Message-ID`s as in
 [`reply_mail`](#reply_mail). The body is the
 `send_mail_with_attachments` `multipart/mixed` MIME of the same `format`:
-with `format` omitted or `normal`, the text and its HTML alternative under
-their own boundary first, and with `plain`, the text alone, as the tool
+with `format` omitted or `normal`, the default, the text and its literal HTML
+alternative under their own boundary first, with `simple`, the same but with the HTML
+rendered as for [`reply_mail`](#reply_mail) `simple`, `- ` lines as bulleted
+lists, whole `**` lines outside a list as bold and every other line as
+literal text, and with `plain`, the text alone, as the tool
 sent every reply before. The files follow, unchanged and in order, each
 under a generated file name, or a part named in `partMetadata` under its
 approved name and type, every file's headers then encoded as
 `send_mail_with_attachments` encodes them, under its inclusive
 24,000,000-byte encoded limit and `bounds_exceeded` refusal with exact
 `encodedBytes`, measured with those headers and any HTML before the quota or
-SMTP. Croton never sends `plain` instead to make a `normal` reply fit. As
+SMTP. Before the call, the client shows the user the exact text and the
+format. Croton sends what the call holds without a confirmation of its own,
+and never sends another format instead to make a reply fit. As
 for `send_mail_with_attachments`, there is no preview or form for names:
 the client's approval prompt for the whole call is the approval, so show
 the user the final ordered selection, each part with the name and type
@@ -2014,7 +2042,7 @@ omitted and refused by name under the same rules as `send_mail`.
 | `to` (required) | one bare mailbox address, as for `prepare_forward`; a list returns `invalid_argument` |
 | `cc` (required) | a list of bare mailbox addresses, as for `send_mail`; it may be empty |
 | `text` (required) | the reply, under the `send_mail` `text` rules |
-| `format` (optional) | `normal`, the default, or `plain`, under the [`reply_mail`](#reply_mail) rules |
+| `format` (optional) | `normal`, the default, `plain` or `simple`, under the [`reply_mail`](#reply_mail) rules |
 | `partIds` (optional) | one to ten distinct `partId` values from [`list_attachments`](#list_attachments), under the [`reply_mail_with_attachments`](#reply_mail_with_attachments) rules |
 | `partMetadata` (optional) | only beside `partIds`: one to ten `{partId, filename, contentType}` entries naming selected parts, under the [`send_mail_with_attachments`](#send_mail_with_attachments) rules |
 
@@ -2098,8 +2126,12 @@ happens before SMTP and spends no slot.
 
 The envelope and MIME are those of [`reply_mail`](#reply_mail) with the
 caller's `to`, `cc` and `format`: with `format` omitted or `normal`, the
-text and its literal HTML alternative, and with `plain`, the text alone, as
-the tool sent every reply before. Subject, `In-Reply-To`, `References`, the
+default, the text and its literal HTML alternative, with `simple`, the text and an HTML
+alternative with `- ` lines as bulleted lists, whole `**` lines outside a
+list as bold and every other line as literal text, and with `plain`, the
+text alone, as the tool sent every reply before. Before the call, the client
+shows the user the exact text and the format. Croton sends what the call
+holds without a confirmation of its own. Subject, `In-Reply-To`, `References`, the
 login, the session and their failures are those of `reply_mail`, including
 sending unlinked, with `"threaded":false` in the result, when the selected
 `Message-ID` contains `protonmail.internalid`. With
@@ -2111,7 +2143,7 @@ under a generated file name, `attachment-1.bin` to `attachment-10.bin`, or
 a part named in `partMetadata` under its approved name and type, under its
 inclusive 24,000,000-byte encoded limit and `bounds_exceeded` refusal with
 exact `encodedBytes`, measured with those file headers and any HTML, before
-the quota or SMTP. Croton never sends `plain` instead to make a `normal`
+the quota or SMTP. Croton never sends another format instead to make a
 reply fit. Annotations,
 approval, the HTTP bearer checks, the shared quota, outcomes and the
 no-resend rule are those of [`send_mail`](#send_mail). Each call spends one

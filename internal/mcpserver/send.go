@@ -102,8 +102,8 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 	return composeFields(args, in.sendMailInput, format)
 }
 
-// immediateFormat is normalPlainFormat for a new message sent without a
-// draft, which also takes simple.
+// immediateFormat is normalPlainFormat for a new message or reply sent
+// without a draft, which also takes simple.
 func immediateFormat(format *string) (string, bool) {
 	approved, known := normalPlainFormat(format)
 	return approved, known || approved == "simple"
