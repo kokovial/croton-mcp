@@ -374,10 +374,18 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	// subjectAny, excludeSender, toOrCc, participant, seenOnly and idsOnly, even
-	// false, take only their exact spelling, as in search_folders.
-	if (input.SubjectAny != nil || input.ExcludeSender != nil || input.ToOrCc != nil || input.Participant != nil || input.SeenOnly != nil || input.IDsOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor", "idsOnly"}, searchFilterFields...)...) {
+	// subjectAny, excludeSender, toOrCc, participant and seenOnly, even false,
+	// take only their exact spelling, as in search_folders.
+	if (input.SubjectAny != nil || input.ExcludeSender != nil || input.ToOrCc != nil || input.Participant != nil || input.SeenOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor", "idsOnly"}, searchFilterFields...)...) {
 		return nil, errInvalidArgument
+	}
+	// idsOnly, even false, takes only its own exact spelling and leaves the
+	// other arguments' as they are, so false matches omission.
+	if input.IDsOnly != nil {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(arguments, &fields) != nil || fields["idsOnly"] == nil {
+			return nil, errInvalidArgument
+		}
 	}
 	query, ok := input.query()
 	if !ok {

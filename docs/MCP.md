@@ -966,8 +966,8 @@ is empty:
 
 Omitted or false, the result is unchanged. An `idsOnly` that is `null` or not a
 boolean fails with `invalid_argument` before any Bridge command. So does
-`idsOnly`, even false, spelled in another case, or beside any argument that is.
-Only `search_mail` takes it.
+`idsOnly`, even false, spelled in another case; it does not change how any
+other argument's spelling is treated. Only `search_mail` takes it.
 
 ### `get_message`
 

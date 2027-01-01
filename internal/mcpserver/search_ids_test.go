@@ -13,10 +13,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type wireSearchIDs struct {
+	MessageIDs []string `json:"messageIds"`
+	NextCursor string   `json:"nextCursor"`
+}
+
 // searchIDs calls search_mail as given, then with idsOnly, and requires the
 // second to return exactly the IDs and page markers of the first. It returns
-// that page and its IDs.
-func searchIDs(t *testing.T, session *mcp.ClientSession, arguments map[string]any) (wireNameSearch, []string) {
+// both decoded responses.
+func searchIDs(t *testing.T, session *mcp.ClientSession, arguments map[string]any) (wireNameSearch, wireSearchIDs) {
 	t.Helper()
 	ordinary := callTool(t, session, "search_mail", arguments)
 	var page wireNameSearch
@@ -36,7 +41,9 @@ func searchIDs(t *testing.T, session *mcp.ClientSession, arguments map[string]an
 	if got := resultText(t, called); called.IsError || got != want {
 		t.Fatalf("idsOnly = %.2000s, want %.2000s", got, want)
 	}
-	return page, ids
+	var projected wireSearchIDs
+	decodeResult(t, called, &projected)
+	return page, projected
 }
 
 func TestSearchMailIDs(t *testing.T) {
@@ -57,7 +64,8 @@ func TestSearchMailIDs(t *testing.T) {
 		flags := f.server.Snapshot()
 
 		arguments := map[string]any{"mailbox": "INBOX", "subject": "Receipt", "limit": 2}
-		page, ids := searchIDs(t, session, arguments)
+		page, projected := searchIDs(t, session, arguments)
+		requireWire(t, f.server, 0, false)
 		if got := nameResultUIDs(page); !slices.Equal(got, []uint32{3, 2}) || !page.Truncated || page.NextCursor == "" {
 			t.Fatalf("page = UIDs %v, truncated %v, cursor %q; want [3 2] and a cursor", got, page.Truncated, page.NextCursor)
 		}
@@ -74,7 +82,7 @@ func TestSearchMailIDs(t *testing.T) {
 			t.Fatalf("idsOnly sent %q, want %q", sent[1], sent[0])
 		}
 
-		if rows, truncated := findSelected(t, session, "order 1042", ids...); rows != "ok:found ok:not_found" || truncated {
+		if rows, truncated := findSelected(t, session, "order 1042", projected.MessageIDs...); rows != "ok:found ok:not_found" || truncated {
 			t.Fatalf("get_messages = %q, truncated %v; want found then not_found", rows, truncated)
 		}
 		if got := f.server.Snapshot(); !reflect.DeepEqual(got, flags) {
@@ -90,19 +98,56 @@ func TestSearchMailIDs(t *testing.T) {
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{longSubjectMailbox("INBOX", 8402, 60, 3000)}}, bridge.BoundsPatch{MaxOutputBytes: bridge.Int(400000)}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 
-		arguments := map[string]any{"mailbox": "INBOX", "subject": "sss", "limit": 50}
-		page, _ := searchIDs(t, session, arguments)
-		if len(page.Results) >= 50 || page.NextCursor == "" {
-			t.Fatalf("page holds %d results with cursor %q, want a shrunk page", len(page.Results), page.NextCursor)
-		}
-		arguments["cursor"] = page.NextCursor
-		searchIDs(t, session, arguments)
+		// Each page follows the cursor of the mode it is in, and the modes
+		// alternate, from either one, until no cursor is left.
+		for _, idsOnly := range []bool{false, true} {
+			arguments := map[string]any{"mailbox": "INBOX", "subject": "sss", "limit": 50}
+			var uids []uint32
+			cursor := ""
+			for pages := 1; ; pages++ {
+				page, projected := searchIDs(t, session, arguments)
+				if pages == 1 && len(page.Results) >= 50 {
+					t.Fatalf("page holds %d results, want a shrunk page", len(page.Results))
+				}
+				next := page.NextCursor
+				if idsOnly {
+					next = projected.NextCursor
+					byID := map[string]uint32{}
+					for _, item := range page.Results {
+						byID[item.ID] = item.UID
+					}
+					for _, id := range projected.MessageIDs {
+						uids = append(uids, byID[id])
+					}
+				} else {
+					uids = append(uids, nameResultUIDs(page)...)
+				}
+				if next == "" {
+					if pages < 3 || len(projected.MessageIDs) == 0 {
+						t.Fatalf("search ended on page %d with %d IDs, want a nonempty page past the second", pages, len(projected.MessageIDs))
+					}
+					break
+				}
+				if pages == 20 {
+					t.Fatal("pages did not finish")
+				}
+				arguments["cursor"], cursor, idsOnly = next, next, !idsOnly
+			}
+			var want []uint32
+			for uid := uint32(60); uid > 0; uid-- {
+				want = append(want, uid)
+			}
+			if !slices.Equal(uids, want) {
+				t.Fatalf("pages held UIDs %v, want 60 to 1 once each", uids)
+			}
 
-		arguments["subject"], arguments["idsOnly"] = "ss", true
-		before := len(f.server.Commands())
-		requireToolError(t, callTool(t, session, "search_mail", arguments), errInvalidArgument)
-		if commands := f.server.Commands()[before:]; len(commands) != 0 {
-			t.Fatalf("a changed filter reached Bridge: %+v", commands)
+			before := len(f.server.Commands())
+			for _, refused := range []bool{false, true} {
+				requireToolError(t, callTool(t, session, "search_mail", map[string]any{"mailbox": "INBOX", "subject": "ss", "limit": 50, "cursor": cursor, "idsOnly": refused}), errInvalidArgument)
+			}
+			if commands := f.server.Commands()[before:]; len(commands) != 0 {
+				t.Fatalf("a changed filter reached Bridge: %+v", commands)
+			}
 		}
 
 		// A page the ordinary search refuses is refused, though its ID fits.
@@ -133,21 +178,29 @@ func TestSearchMailIDs(t *testing.T) {
 	})
 
 	// Any idsOnly but an exact boolean is refused before Bridge, false answers
-	// with the bytes an omitted one does, and search_folders does not take it.
+	// with the bytes an omitted one does, and no other tool takes it.
 	t.Run("Input", func(t *testing.T) {
 		t.Parallel()
 
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: folderSearchMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 
-		for tool, want := range map[string]any{"search_mail": map[string]any{"type": "boolean"}, searchFoldersTool: nil} {
-			properties := listedTool(t, session, tool).InputSchema.(map[string]any)["properties"].(map[string]any)
-			if got := properties["idsOnly"]; !reflect.DeepEqual(got, want) {
-				t.Fatalf("%s advertises idsOnly as %v, want %v", tool, got, want)
+		listed, err := session.ListTools(t.Context(), &mcp.ListToolsParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		advertised := map[string]any{}
+		for _, tool := range listed.Tools {
+			properties, _ := tool.InputSchema.(map[string]any)["properties"].(map[string]any)
+			if property, ok := properties["idsOnly"]; ok {
+				advertised[tool.Name] = property
 			}
 		}
+		if want := map[string]any{"search_mail": map[string]any{"type": "boolean"}}; !reflect.DeepEqual(advertised, want) {
+			t.Fatalf("idsOnly is advertised as %v, want %v", advertised, want)
+		}
 
-		for _, field := range []string{`"idsOnly":null`, `"idsOnly":"true"`, `"idsonly":false`, `"idsOnly":true,"Limit":2`} {
+		for _, field := range []string{`"idsOnly":null`, `"idsOnly":1`, `"idsOnly":0`, `"idsOnly":"true"`, `"IdsOnly":true`, `"idsonly":false`} {
 			requireToolError(t, callTool(t, session, "search_mail", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)), errInvalidArgument)
 		}
 		requireToolError(t, callTool(t, session, searchFoldersTool, json.RawMessage(`{"mailboxes":["INBOX"],"idsOnly":true}`)), errInvalidArgument)
@@ -155,11 +208,15 @@ func TestSearchMailIDs(t *testing.T) {
 			t.Fatalf("a refused idsOnly reached Bridge: %+v", commands)
 		}
 
-		arguments := map[string]any{"mailbox": "INBOX", "limit": 2}
-		want := resultText(t, callTool(t, session, "search_mail", arguments))
-		arguments["idsOnly"] = false
-		if got := resultText(t, callTool(t, session, "search_mail", arguments)); got != want || !strings.Contains(got, `"results":[{`) {
-			t.Fatalf("idsOnly false = %s, want %s", got, want)
+		// A limit spelled in another case is accepted without idsOnly, so it is
+		// with it.
+		for _, limit := range []string{"limit", "Limit"} {
+			arguments := `{"mailbox":"INBOX","` + limit + `":2`
+			page, _ := searchIDs(t, session, map[string]any{"mailbox": "INBOX", limit: 2})
+			want := resultText(t, callTool(t, session, "search_mail", json.RawMessage(arguments+`}`)))
+			if got := resultText(t, callTool(t, session, "search_mail", json.RawMessage(arguments+`,"idsOnly":false}`))); got != want || len(page.Results) != 2 {
+				t.Fatalf("idsOnly false with %s = %s, want %s", limit, got, want)
+			}
 		}
 	})
 }
