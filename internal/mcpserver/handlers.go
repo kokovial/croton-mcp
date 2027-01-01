@@ -551,7 +551,15 @@ func runGetMessage(ctx context.Context, deps Options, arguments json.RawMessage)
 		return nil, errInvalidArgument
 	}
 	if input.HeadersOnly {
-		return getMessageHeaders(ctx, deps, input.MessageID)
+		headers, err := getMessageHeaders(ctx, deps, input.MessageID)
+		if err != nil {
+			return nil, mapAdapterError(err)
+		}
+		if headers == nil {
+			return nil, errUnavailable
+		}
+
+		return headers, ""
 	}
 
 	message, err := getMessage(ctx, deps, input.MessageID, input.IncludeLinks)
@@ -567,14 +575,15 @@ func runGetMessage(ctx context.Context, deps Options, arguments json.RawMessage)
 
 // getMessageHeaders reads one message's headers with a single header-only
 // operation. It refuses every header getMessage refuses, with the same code,
-// and a read whose identity is not the requested one.
-func getMessageHeaders(ctx context.Context, deps Options, identifier string) (any, string) {
+// and returns nil without an error when the adapter supplied no read identity
+// or not the requested one.
+func getMessageHeaders(ctx context.Context, deps Options, identifier string) (*messageHeadersResult, error) {
 	selected, err := deps.Mail.GetMessageHeaders(bridge.WithWholeHeader(ctx), identifier)
 	if err != nil {
-		return nil, mapAdapterError(err)
+		return nil, err
 	}
 	if !validReadIdentity(selected.Metadata) || selected.Metadata.ID != identifier {
-		return nil, errUnavailable
+		return nil, nil
 	}
 
 	truncation := messageTruncation{
@@ -592,7 +601,7 @@ func getMessageHeaders(ctx context.Context, deps Options, identifier string) (an
 		Headers:     selected.Headers,
 		Truncation:  truncation,
 		Truncated:   truncation != messageTruncation{},
-	}, ""
+	}, nil
 }
 
 // getMessage composes the two read-only adapter operations behind

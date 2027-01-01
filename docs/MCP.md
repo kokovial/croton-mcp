@@ -541,7 +541,7 @@ client that may also send forwards has one more read,
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
-| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
+| `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
 | `list_attachments` | `messageId`, with `draftFingerprints` (default false), or `messageIds` (2–5 distinct IDs of 1–1366 bytes) alone; exactly one of the two is required |
@@ -903,10 +903,12 @@ overlong ID, or any other argument, including `messageIds` spelled in another
 case, fails with `invalid_argument` before any IMAP command. So does a
 `findText` that is null, not a string, empty, only whitespace or over 1024
 UTF-8 bytes, a `findTexts` that is not a list of 1 to 5 terms each valid as
-`findText`, both options together, a null or non-boolean `includeLinks`, or
-`includeLinks` true with either.
+`findText`, both options together, a null or non-boolean `includeLinks` or
+`headersOnly`, either of those true with `findText` or `findTexts`, or both
+of them true.
 
-It reads the messages one after another, never concurrently, each exactly as
+It reads the messages one after another, never concurrently. Without
+`headersOnly` true, it reads each exactly as
 [`get_message`](#get_message) does: `EXAMINE`, the UID check,
 `UID BODYSTRUCTURE`, `BODY.PEEK[HEADER]` and one `BODY.PEEK` text section. It
 never fetches attachment bytes or sets `\Seen`, and holds at most one Bridge
@@ -915,8 +917,8 @@ session, and over a public listener one active read, at a time.
 The result is `{"results": [...], "truncated"}`; `truncated` is always
 present. `results` holds one row per requested ID, in request order, each
 `{"id", "status"}`. `status` is `ok` with `message`, the object `get_message`
-returns for the same `includeLinks`; `error` with `code` for that message
-alone: `stale_id`, `not_found` when the message's mailbox generation no longer holds its UID or a refused
+returns for the same `includeLinks` and `headersOnly`; `error` with `code`
+for that message alone: `stale_id`, `not_found` when the message's mailbox generation no longer holds its UID or a refused
 `EXAMINE` is followed by a fresh, bounded `LIST` that no longer shows its
 mailbox as selectable, as after a rename or removal, `bounds_exceeded` or
 `timed_out`; or `skipped`. `get_message` still returns `unavailable` for a
@@ -959,14 +961,25 @@ A `message` whose link text and destination differ then holds:
 {"links": [{"caption": "bank.example", "host": "other.example"}], "linkStatus": "complete"}
 ```
 
+With `headersOnly` true, the call compares who several messages were sent to,
+or what they reply to, without loading their content. Each `message` is what
+[`get_message`](#get_message) returns with `headersOnly` true, from the same
+one `UID FETCH` per message. The row statuses, codes, time caps and final
+checks are those of a full read. Omitted or false, the result and its reads are
+unchanged. For example:
+
+```json
+{"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "headersOnly": true}
+```
+
 When the result exceeds 100 000 bytes, output shrinking halves the longest
 `text` first, then, once no text is left, the longest attachment list, then
 the longest `links` list by whole entries, so a host is never cut. Each time
 it sets that message's `truncation.output` and `truncated`, and turns a
-`complete` `linkStatus` into `partial`. Once none is left, it replaces the
-largest message's row with `{"id", "status": "error", "code":
-"bounds_exceeded"}`, so every requested ID keeps its row. Shrinking sets the
-overall `truncated`.
+`complete` `linkStatus` into `partial`. Once none is left, as with
+`headersOnly` true from the start, it replaces the largest message's row with
+`{"id", "status": "error", "code": "bounds_exceeded"}`, so every requested ID
+keeps its row. Shrinking sets the overall `truncated`.
 
 With `findText`, each `ok` row has `textMatch` in place of `message`, so the
 result holds no message content and needs no output shrinking. The reads,

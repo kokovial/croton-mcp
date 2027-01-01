@@ -264,7 +264,7 @@ func (adapter *Adapter) GetMessageHeaders(ctx context.Context, identifier string
 	var result MessageHeaders
 	err = adapter.execute(ctx, "get_message_headers", func(operationContext context.Context, worker *bridgeWorker) error {
 		session := worker.session
-		if err := payload.checkUID(operationContext, worker); err != nil {
+		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
 		}
 
