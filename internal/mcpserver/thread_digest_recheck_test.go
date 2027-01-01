@@ -110,28 +110,30 @@ func TestThreadDigestRecheck(t *testing.T) {
 	t.Run("BetweenReads", func(t *testing.T) {
 		t.Parallel()
 
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: recheckMailboxes()}, bridge.BoundsPatch{}, 0)
-		session := connectTestClient(t, Options{Mail: f.adapter})
-		// The session logs in before the call.
-		recheckAnchor(t, session)
-		if err := f.login("other@croton.test"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
-			t.Fatal(err)
-		}
-
-		before := len(f.server.Commands())
-		requireToolError(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX"}), errStaleID)
-		var names []string
-		for _, command := range f.server.Commands()[before:] {
-			// Each new session also sends CAPABILITY and NOOP.
-			if command.Name != "CAPABILITY" && command.Name != "NOOP" {
-				names = append(names, command.Name)
+		for _, sendersOnly := range []bool{false, true} {
+			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: recheckMailboxes()}, bridge.BoundsPatch{}, 0)
+			session := connectTestClient(t, Options{Mail: f.adapter})
+			// The session logs in before the call.
+			recheckAnchor(t, session)
+			if err := f.login("other@croton.test"); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if got := fmt.Sprint(names); got != "[STATUS EXAMINE LOGIN]" {
-			t.Fatalf("sent %s, want the STATUS and the dropped EXAMINE, then the other login alone", got)
+			if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+				t.Fatal(err)
+			}
+
+			before := len(f.server.Commands())
+			requireToolError(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "senderSummaryOnly": sendersOnly}), errStaleID)
+			var names []string
+			for _, command := range f.server.Commands()[before:] {
+				// Each new session also sends CAPABILITY and NOOP.
+				if command.Name != "CAPABILITY" && command.Name != "NOOP" {
+					names = append(names, command.Name)
+				}
+			}
+			if got := fmt.Sprint(names); got != "[STATUS EXAMINE LOGIN]" {
+				t.Fatalf("sent %s, want the STATUS and the dropped EXAMINE, then the other login alone", got)
+			}
 		}
 	})
 
