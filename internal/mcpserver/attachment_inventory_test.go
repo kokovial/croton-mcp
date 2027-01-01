@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -526,7 +525,6 @@ func TestAttachmentInventory(t *testing.T) {
 		const count = 80
 		f, session, ids := findFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(count)},
 			selectedBody("One", "Synthetic"), selectedBody("Two", "Synthetic"), selectedBody("Three", "Synthetic"))
-		retained := regexp.MustCompile(`"partId":"[^"]+"|"truncation":\{[^}]*\}`)
 		for _, test := range []struct {
 			name      string
 			arguments map[string]any
@@ -550,9 +548,6 @@ func TestAttachmentInventory(t *testing.T) {
 							extra++
 						}
 						names[index] = test.base + strings.Repeat("f", extra)
-						if len(names[index]) > 255 {
-							t.Fatalf("%s needs a %d-byte file name", test.name, len(names[index]))
-						}
 					}
 					body := strings.Replace(selectedBody("Full", "Synthetic", names...), "Content-Disposition: attachment", "Content-Disposition: "+disposition, 1)
 					if err := f.server.SetMessageBody("INBOX", uint32(message+1), body); err != nil {
@@ -561,18 +556,6 @@ func TestAttachmentInventory(t *testing.T) {
 				}
 				test.arguments["selectableOnly"] = selectableOnly
 				return resultText(t, callTool(t, session, "list_attachments", test.arguments))
-			}
-
-			base := len(list("inline", 0, false))
-			for _, size := range []int{maxToolResultBytes, maxToolResultBytes + 1} {
-				ordinary, selectable := list("inline", size-base, false), list("inline", size-base, true)
-				if whole := size == maxToolResultBytes; whole != (len(ordinary) == size) || whole == strings.Contains(ordinary, `"output":true`) || !whole && len(ordinary) > maxToolResultBytes {
-					t.Fatalf("%s of %d bytes returned %d: %.300s", test.name, size, len(ordinary), ordinary)
-				}
-				want, got := retained.FindAllString(ordinary, -1), retained.FindAllString(selectable, -1)
-				if !slices.Equal(got, want) || len(selectable) > maxToolResultBytes || strings.Contains(selectable, `"inline"`) || strings.Count(selectable, `"filtered":true`) != test.messages {
-					t.Fatalf("%s of %d bytes with selectableOnly kept %d part IDs and reasons in %d bytes, want %d", test.name, size, len(got), len(selectable), len(want))
-				}
 			}
 
 			// decode returns a messageId listing as an inventory's only row.
@@ -586,23 +569,33 @@ func TestAttachmentInventory(t *testing.T) {
 				}
 				return result
 			}
-			base = len(list("attachment", 0, false))
 			fits := maxToolResultBytes - test.messages*len(`"filtered":true,`)
-			for _, size := range []int{fits, fits + 1, maxToolResultBytes} {
-				ordinary, selectable := list("attachment", size-base, false), list("attachment", size-base, true)
-				if len(ordinary) != size || strings.Contains(ordinary, `"output":true`) {
-					t.Fatalf("%s of %d bytes returned %d: %.300s", test.name, size, len(ordinary), ordinary)
+			for _, limit := range []struct {
+				disposition string
+				size        int
+				cut, again  bool
+			}{
+				{"inline", maxToolResultBytes, false, false}, {"inline", maxToolResultBytes + 1, true, false},
+				{"attachment", fits, false, false}, {"attachment", fits + 1, false, true}, {"attachment", maxToolResultBytes, false, true},
+			} {
+				padding := limit.size - len(list(limit.disposition, 0, false))
+				ordinary, selectable := list(limit.disposition, padding, false), list(limit.disposition, padding, true)
+				if len(ordinary) > maxToolResultBytes || limit.cut == (len(ordinary) == limit.size) || limit.cut != strings.Contains(ordinary, `"output":true`) {
+					t.Fatalf("%s %+v returned %d bytes: %.300s", test.name, limit, len(ordinary), ordinary)
 				}
 				want, got := decode(ordinary), decode(selectable)
 				for _, row := range want.Results {
 					row.Listing.Filtered = true
+					if limit.disposition == "inline" {
+						row.Listing.Attachments = row.Listing.Attachments[1:]
+					}
 				}
-				if size > fits {
+				if limit.again {
 					cut := want.Results[0].Listing
 					cut.Attachments, cut.Truncation.Output, cut.Truncated, want.Truncated = cut.Attachments[:count/2], true, true, test.messages > 1
 				}
 				if len(selectable) > maxToolResultBytes || !reflect.DeepEqual(got, want) {
-					t.Fatalf("%s of %d bytes, all selectable, returned %d: %.300s", test.name, size, len(selectable), selectable)
+					t.Fatalf("%s %+v with selectableOnly returned %d bytes: %.300s", test.name, limit, len(selectable), selectable)
 				}
 			}
 		}
