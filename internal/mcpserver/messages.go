@@ -200,15 +200,14 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
 	}
-	if !input.LinkHostsOnly {
-		return result, ""
+	if input.LinkHostsOnly {
+		// Bounding shrinks result in place as it would the includeLinks
+		// answer, so no host that answer would drop is listed.
+		if _, _, err := encodeBounded(result); err != nil {
+			return nil, errBoundsExceeded
+		}
+		listLinkHosts(result)
 	}
-	// Bounding shrinks result in place as it would the includeLinks answer, so
-	// no host that answer would drop is listed.
-	if _, _, err := encodeBounded(result); err != nil {
-		return nil, errBoundsExceeded
-	}
-	listLinkHosts(result)
 	return result, ""
 }
 
