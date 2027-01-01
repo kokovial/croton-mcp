@@ -503,7 +503,10 @@ func TestCreateForwardDraft(t *testing.T) {
 	t.Run("ConvertForms", func(t *testing.T) {
 		const mixedHeader, htmlHeader = "Content-Type: multipart/mixed; boundary=mixed\r\n", "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
 		f := draftFixture(t)
-		session := organizeStdio(t, f.store.adapter, nil)
+		peer := newSMTPPeer(t, "", "")
+		forward := NewForwardPreviews(f.store.adapter)
+		forward.Submission = peer.config
+		session := connectTestClient(t, Options{Mail: f.store.adapter, Forward: forward, Writes: true})
 		header := slices.Clip(slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])"}))
 		save := func(extra map[string]any) *mcp.CallToolResult {
 			args := map[string]any{"messageId": f.id, "convertHtml": true}
@@ -538,7 +541,7 @@ func TestCreateForwardDraft(t *testing.T) {
 		// Absent and false convert nothing.
 		alone("<p>Hello")
 		for _, args := range []map[string]any{{"messageId": f.id}, {"messageId": f.id, "convertHtml": false}} {
-			requireToolError(t, callTool(t, session, createForwardDraftTool, args), errUnsupported)
+			requireToolError(t, callTool(t, session, createForwardDraftTool, args), errHTMLOnly)
 			f.requireNoAppend(t, structureRead)
 		}
 		for _, value := range []any{nil, "true"} {
@@ -561,22 +564,24 @@ func TestCreateForwardDraft(t *testing.T) {
 		// HTML before one PDF, which is omitted only by consent or saved.
 		const body = "<p>Receipt</p>"
 		payload := exportPayload(600)
-		encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", payload))
-		f.locked(func() {
-			f.structure = strings.Replace(f.structure, plainStructure(forwardText), html(body), 1)
-			f.body, f.mimeFields["1.MIME"] = body, htmlHeader
-		})
+		encoded, id := f.setHTMLForward(t, body, payload)
 		f.takeLog()
 		requireToolError(t, save(nil), errUnsupported)
 		f.requireNoAppend(t, structureRead)
+		// Without convertHtml, it is html_only once only the conversion is missing.
+		requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": f.id}), errUnsupported)
+		f.requireNoAppend(t, structureRead)
+		requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": f.id, "to": forwardTo, "omitUnselected": true}), errHTMLOnly)
+		f.requireNoAppend(t, structureRead)
+		requireNoSMTP(t, peer, "an addressed HTML-only draft")
 		reads := append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", sectionPeek("1", len(body)))
 		requireForwardOutcome(t, save(map[string]any{"omitUnselected": true}), "accepted", 1, 0)
 		literal, _ = f.requirePartsAppend(t, reads)
 		if text := plainDraftText(t, literal); text != strings.ReplaceAll(convertedNotice+forwardQuote("Receipt"), "\n", "\r\n") {
 			t.Fatalf("text = %q, want the converted quote", text)
 		}
-		requireForwardOutcome(t, save(map[string]any{"partIds": ids}), "accepted", 0, 0)
-		literal, _ = f.requirePartsAppend(t, append(reads, sectionPeek("2", len(encoded[0]))))
+		requireForwardOutcome(t, save(map[string]any{"partIds": []string{id}}), "accepted", 0, 0)
+		literal, _ = f.requirePartsAppend(t, append(reads, sectionPeek("2", len(encoded))))
 		decoded := decodeAttached(t, literal)
 		if decoded.text != strings.ReplaceAll(convertedNotice+forwardQuote("Receipt"), "\n", "\r\n") || len(decoded.attachments) != 1 || !bytes.Equal(decoded.attachments[0], payload) {
 			t.Fatal("the draft differs from the converted quote and the selected bytes")

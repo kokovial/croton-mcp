@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -862,6 +863,9 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	if query.Unread {
 		criteria.NotFlag = append(criteria.NotFlag, imap.FlagSeen)
 	}
+	if query.Seen {
+		criteria.Flag = append(criteria.Flag, imap.FlagSeen)
+	}
 	if query.Starred != nil {
 		if *query.Starred {
 			criteria.Flag = append(criteria.Flag, imap.FlagFlagged)
@@ -1516,9 +1520,9 @@ func (session *imapSession) fetchSection(ctx context.Context, uid uint32, sectio
 // and header section exactly once, and the header literal must fit the limit
 // and end at the header terminator; any other shape is refused, aborting the
 // transport when the response framing was left unconsumed. Under
-// WithWholeHeader, a malformed line anywhere in the header is refused too, and
-// a Cc repeated anywhere in it, also with whitespace before the colon, is
-// omitted and reported as cut.
+// WithWholeHeader, a malformed line anywhere in the header is refused too.
+// Under it or wholeCcKey, a Cc repeated anywhere in the header, also with
+// whitespace before the colon, is omitted and reported as cut.
 func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, headerLimit int) (MessageHeaders, error) {
 	if uid == 0 || headerLimit < 1 {
 		return MessageHeaders{}, errorCode(CodeBoundsExceeded)
@@ -1580,20 +1584,11 @@ func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, hea
 	if err != nil {
 		return MessageHeaders{}, err
 	}
-	repeatedCc := false
-	if ctx.Value(wholeHeaderKey{}) != nil {
-		whole, err := mail.ReadMessage(bytes.NewReader(header))
-		if err != nil {
+	whole := ctx.Value(wholeHeaderKey{}) != nil
+	if whole {
+		if _, err := mail.ReadMessage(bytes.NewReader(header)); err != nil {
 			return MessageHeaders{}, errorCode(CodeIMAPProtocol)
 		}
-		// net/mail keeps whitespace before the colon, folded or not, in the key.
-		copies := 0
-		for name, values := range whole.Header {
-			if strings.EqualFold(strings.TrimRight(name, " \t"), "Cc") {
-				copies += len(values)
-			}
-		}
-		repeatedCc = copies > 1
 	}
 
 	item.uid = uid
@@ -1601,11 +1596,16 @@ func (session *imapSession) UIDFetchHeaders(ctx context.Context, uid uint32, hea
 	if err != nil {
 		return MessageHeaders{}, err
 	}
-	if repeatedCc {
+	if (whole || ctx.Value(wholeCcKey{}) != nil) && len(ccFieldName.FindAllIndex(header, 2)) > 1 {
 		record.Headers.Cc, record.ccTruncated = "", true
 	}
 	return record, nil
 }
+
+// ccFieldName matches the name of each Cc field in a raw header, with any
+// whitespace before the colon, folded or not. It needs no parsed header, so a
+// malformed line cannot hide a second Cc.
+var ccFieldName = regexp.MustCompile(`(?im)^cc(?:[ \t]|\r?\n[ \t])*:`)
 
 // selectedHeaderRecord normalizes a complete header literal with the same
 // bounded canonical rules as message normalization. A literal whose first

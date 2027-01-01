@@ -78,6 +78,34 @@ func checkArrivals(t *testing.T, session *mcp.ClientSession, args map[string]any
 	return page
 }
 
+// requireArrivalCounts calls check_inbox_arrivals with countsOnly, requires
+// exactly the five count fields with these values and returns nextCursor.
+func requireArrivalCounts(t *testing.T, session *mcp.ClientSession, args map[string]any, read, unread, unknown int, truncated bool) string {
+	t.Helper()
+	args["countsOnly"] = true
+	result := callTool(t, session, checkInboxArrivalsTool, args)
+	var page arrivalsPage
+	decodeResult(t, result, &page)
+	want := fmt.Sprintf(`{"read":%d,"unread":%d,"unknown":%d,"truncated":%t,"nextCursor":%q}`, read, unread, unknown, truncated, page.NextCursor)
+	if text := resultText(t, result); text != want || page.NextCursor == "" {
+		t.Fatalf("counts = %.300s, want %s", text, want)
+	}
+	return page.NextCursor
+}
+
+// requireHeaderReads requires that Bridge saw no write and no body read.
+func requireHeaderReads(t *testing.T, server *testkit.Server) {
+	t.Helper()
+	if err := server.AssertReadOnlyCommands(); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range server.Commands() {
+		if testkit.ParseTranscriptCommand(command).Verb == "UID FETCH" && (!strings.Contains(command.Raw, "BODY.PEEK[HEADER") || strings.Count(command.Raw, "BODY") != 1) {
+			t.Fatalf("arrivals fetched more than headers: %s", command.Raw)
+		}
+	}
+}
+
 func TestInboxArrivals(t *testing.T) {
 	// The adapter's own bounds admit every page here, so only the tool
 	// output cap shrinks it, and each shrunk page resumes just above its
@@ -191,14 +219,7 @@ func TestInboxArrivals(t *testing.T) {
 			}
 		}
 
-		if err := server.AssertReadOnlyCommands(); err != nil {
-			t.Fatal(err)
-		}
-		for _, command := range server.Commands() {
-			if testkit.ParseTranscriptCommand(command).Verb == "UID FETCH" && (!strings.Contains(command.Raw, "BODY.PEEK[HEADER") || strings.Count(command.Raw, "BODY") != 1) {
-				t.Fatalf("arrivals fetched more than headers: %s", command.Raw)
-			}
-		}
+		requireHeaderReads(t, server)
 	})
 
 	// Only a known read state is dropped, and only when asked, each kept row
@@ -225,6 +246,99 @@ func TestInboxArrivals(t *testing.T) {
 			if !slices.Equal(uids, want) || !slices.Equal(result.resume, resume) || result.NextCursor != "end" || !result.Truncated {
 				t.Fatalf("excludeRead %v = UIDs %v, want %v; result %+v", excludeRead, uids, want, result)
 			}
+		}
+	})
+
+	// Without limit, a count covers every arrival within the default limit.
+	t.Run("Counts", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := requireArrivalCounts(t, session, map[string]any{}, 0, 0, 0, false)
+		deliverRead(t, server, "Synthetic read")
+		deliver(t, server, "Synthetic unread one")
+		deliver(t, server, "Synthetic unread two")
+		requireArrivalCounts(t, session, map[string]any{"cursor": cursor}, 1, 2, 0, false)
+		requireHeaderReads(t, server)
+	})
+
+	// Each read arrival is counted, and a page that limit cuts resumes just
+	// above its last counted one. The fake server always answers FLAGS, so the
+	// unknown state is counted from an adapter page.
+	t.Run("CountResume", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := requireArrivalCounts(t, session, map[string]any{}, 0, 0, 0, false)
+		deliverRead(t, server, "Synthetic read one")
+		deliverRead(t, server, "Synthetic read two")
+		deliver(t, server, "Synthetic unread")
+		cursor = requireArrivalCounts(t, session, map[string]any{"cursor": cursor, "limit": 2}, 2, 0, 0, true)
+		requireArrivalCounts(t, session, map[string]any{"cursor": cursor, "limit": 2}, 0, 1, 0, false)
+
+		page := bridge.InboxArrivalsPage{NextCursor: "end", Truncated: true, Messages: []bridge.MessageMetadata{
+			{ID: "synthetic", Mailbox: "INBOX", UIDValidity: 7101, UID: 2, ReadState: bridge.ReadStateUnknown},
+		}}
+		if counts, code := countArrivals(page); code != "" || counts != (inboxArrivalCountsResult{Unknown: 1, Truncated: true, NextCursor: "end"}) {
+			t.Fatalf("unknown counts = %+v, %q", counts, code)
+		}
+		page.Messages[0].ID = ""
+		if counts, code := countArrivals(page); code != errUnavailable {
+			t.Fatalf("counts without a read identity = %+v, %q", counts, code)
+		}
+	})
+
+	// Counts cover the whole adapter page where the tool output cap shortens
+	// the messages of the same page.
+	t.Run("CountSize", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536), MaxOutputBytes: bridge.Int(400000)})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := requireArrivalCounts(t, session, map[string]any{}, 0, 0, 0, false)
+		for index := range 5 {
+			deliver(t, server, fmt.Sprintf("Synthetic arrival %d %s", index, strings.Repeat("s", 30000)))
+		}
+		deliverRead(t, server, "Synthetic read "+strings.Repeat("s", 30000))
+		deliver(t, server, "Synthetic after")
+
+		if page := checkArrivals(t, session, map[string]any{"cursor": cursor, "limit": 6}); len(page.Messages) >= 6 || !page.Truncated {
+			t.Fatalf("message page = %d messages, truncated %v, want it shrunk", len(page.Messages), page.Truncated)
+		}
+		cursor = requireArrivalCounts(t, session, map[string]any{"cursor": cursor, "limit": 6}, 1, 5, 0, true)
+		requireArrivalCounts(t, session, map[string]any{"cursor": cursor, "limit": 6}, 0, 1, 0, false)
+	})
+
+	// Refused arguments carry a valid cursor, so only countsOnly can refuse
+	// them, and an explicit false answers with the bytes an omitted one does.
+	t.Run("CountInput", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
+		uid := deliver(t, server, "Synthetic arrival")
+
+		_, other := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
+		stale := checkArrivals(t, connectTestClient(t, Options{Mail: other}), map[string]any{}).NextCursor
+
+		commands := len(server.Commands())
+		for _, args := range []map[string]any{
+			{"cursor": cursor, "countsOnly": nil},
+			{"cursor": cursor, "countsOnly": 1},
+			{"cursor": cursor, "CountsOnly": true},
+			{"cursor": cursor, "countsOnly": true, "excludeRead": true},
+		} {
+			requireToolError(t, callTool(t, session, checkInboxArrivalsTool, args), errInvalidArgument)
+		}
+		for _, countsOnly := range []bool{false, true} {
+			requireToolError(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{"cursor": stale, "countsOnly": countsOnly}), errStaleID)
+		}
+		if got := server.Commands()[commands:]; len(got) != 0 {
+			t.Fatalf("refused counts reached Bridge: %v", got)
+		}
+
+		omitted := checkArrivals(t, session, map[string]any{"cursor": cursor})
+		if !slices.Equal(arrivalUIDs(omitted), []uint32{uid}) {
+			t.Fatalf("arrivals = %+v, want UID %d", omitted, uid)
+		}
+		want := resultText(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{"cursor": cursor}))
+		if got := resultText(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{"cursor": cursor, "countsOnly": false})); got != want {
+			t.Fatalf("countsOnly false = %s, want %s", got, want)
 		}
 	})
 

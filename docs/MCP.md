@@ -322,9 +322,10 @@ the forward exactly as `prepare_forward` does, with the same source checks,
 bounds, omission consent and From taken from the Bridge login. Within the same
 call, it fixes the envelope and MIME and submits them on the same
 authenticated Bridge session. Only the caller supplies the recipient. Croton
-never takes one from message content. A stale `messageId` returns `stale_id`
-and a file or attached message without `text_only: true` returns
-`unsupported`, both before any SMTP connection.
+never takes one from message content. A stale `messageId` returns `stale_id`,
+a file or attached message without `text_only: true` returns `unsupported`
+and a message refused only because its body is HTML returns
+[`html_only`](#html_only), all before any SMTP connection.
 
 The tool is annotated as a destructive, non-idempotent, open-world write.
 There is no preview handle, form or other follow-up question from Croton.
@@ -523,10 +524,11 @@ not make it return `busy`, and both permissions are checked again after
 the wait.
 
 A bad argument, a stale `messageId`, a file or attached message without
-`text_only: true` and a message over the size limit of `send_forward` return
-the code `send_forward` returns. A result over the 100 000-byte limit returns
-`bounds_exceeded`; Croton never cuts the body to fit. A forward can therefore
-be small enough to send and still too large to preview.
+`text_only: true`, a message refused only because its body is HTML and a
+message over the size limit of `send_forward` return the code `send_forward`
+returns. A result over the 100 000-byte limit returns `bounds_exceeded`;
+Croton never cuts the body to fit. A forward can therefore be small enough to
+send and still too large to preview.
 
 ### `preview_unsubscribe`
 
@@ -582,7 +584,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
@@ -591,7 +593,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
-| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true) |
 | `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
@@ -798,6 +800,15 @@ which `invoice.pdf.zip` also does. Read the bodies of the results with
 }
 ```
 
+`seenOnly: true` keeps only messages already marked read, through `SEEN` in
+each window's `UID SEARCH`, and `unreadOnly: true` only unread ones, through
+`UNSEEN`; false or omitted, neither adds a condition. Flags can change between
+the search and the metadata `FETCH`, so a result's `readState` still reports
+what that `FETCH` saw. A read mark does not prove a person saw the message.
+Both true, or a `seenOnly` that is `null` or not a boolean, fails with
+`invalid_argument` before any Bridge command. So does `seenOnly`, even false,
+spelled in another case, or beside any argument that is.
+
 `starred: true` keeps only messages with `\Flagged` set, through `FLAGGED`,
 and `starred: false` only those without it, through `UNFLAGGED`; omitted, a
 message matches either way. `largerThanBytes` and `smallerThanBytes` keep
@@ -822,9 +833,9 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
-same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `seenOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
-page; `limit` may change between pages. Each match appears on exactly one page. The
+page; an omitted `seenOnly` and false are the same filter; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
 the page's exclusive upper UID and the Bridge login generation that issued it.
 A cursor reused with another mailbox or other filters, or a forged one, fails
@@ -857,8 +868,10 @@ any opening quote or parenthesis, must be one whole RFC 2047 encoded word;
 `=?` inside another word, such as an address, is kept as text. `cc` is
 untrusted display text and authorizes no send. Without a kept, nonempty Cc
 field `cc` is omitted, and a Cc beyond the 100 fields sets `headerCount`. A
-repeated Cc, or one with an encoded word that is malformed or names an
-unknown charset, omits `cc` and sets `headers`; the message is still
+Cc repeated anywhere in the header, also beyond the 100 fields or in the
+obsolete form with whitespace before the colon, omits `cc` and sets
+`headers`, with `headersOnly` or without. So does a Cc with an encoded word
+that is malformed or names an unknown charset. The message is still
 returned. Bcc is never shown, and `get_thread` returns no Cc.
 
 `truncation` is always present and holds only `true` keys among `headers`,
@@ -912,11 +925,9 @@ body section is fetched, and no flag changes. The result holds only
 `links` and `linkStatus` are absent, which says nothing about whether the
 message has them. `headers` is what a full read returns, and `truncation`
 holds only `headers`, `headerCount` and `references`, set as in a full read,
-so a repeated Cc still omits `cc` and sets `headers`. The one difference is
-that a Cc repeated beyond the 100 fields, or in the obsolete form with
-whitespace before the colon, does so too, where a full read ignores that
-field. A header that a full read refuses fails here with the same code, a
-stale ID fails with `stale_id`, and neither falls back to a full read.
+so a Cc repeated anywhere in the header omits `cc` and sets `headers` in both.
+A header that a full read refuses fails here with the same code, a stale ID
+fails with `stale_id`, and neither falls back to a full read.
 
 ```json
 {"messageId": "MESSAGE-ID", "headersOnly": true}
@@ -1214,6 +1225,20 @@ omits `mail.send`, the catalog omits `send_forward`.
 Croton sizes the preview using a compact JSON-RPC 2.0 `tools/call` with
 numeric ID 1, name `send_forward`, the returned object as `arguments` and
 a final newline. Oversize previews fail with `bounds_exceeded`.
+
+#### `html_only`
+
+The code `html_only` means that the message has only an HTML body, in a form
+that [`create_forward_draft`](#html-only-mail) with `convertHtml: true` can
+try to convert for the user to review, where that tool is offered. That call
+still checks the headers, encoding and size, so it can be refused. The code
+comes from `BODYSTRUCTURE`, before any header or body section is read, and
+reveals only the message's format. Omission consent, `text_only` or
+`omitUnselected`, never enables conversion: setting it on a call that returned
+`html_only` returns `html_only` again. No tool that sends or previews a
+forward converts HTML.
+
+Every other refusal keeps its existing code.
 
 ### `send_forward` (opt-in, local stdio)
 
@@ -1703,8 +1728,11 @@ Croton reads the message exactly as `prepare_forward` does, with the same
 are skipped automatically. Selected parts are no longer omitted. Any other
 file or attached message requires `omitUnselected: true`; without it the call
 returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
+message then refused only because its body is HTML returns
+[`html_only`](#html_only) at the same point. A
 selected part that is not a savable attachment of the current structure
-returns `unsupported` at the same point. Also from that `BODYSTRUCTURE`, a
+returns `unsupported` at the same point. Once that
+`BODYSTRUCTURE` yields a plain body to forward and every selected part, a
 part named in `partMetadata` must match the message exactly as a named part
 of [`send_mail_with_attachments`](#send_mail_with_attachments) does: projected
 whole, it must list the part under exactly its approved name and type,
@@ -2604,7 +2632,7 @@ settings. It never changes the source message.
 | `from` (optional) | the draft's From when it is not the login, under the `create_draft` `from` rules |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
-| `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); omit it or give `false` to refuse such a message |
+| `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); omit it or give `false` to refuse such a message, with [`html_only`](#html_only) when only the conversion is missing |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
@@ -3605,14 +3633,14 @@ two scopes reports the same routes and limits.
 ### `preview_cleanup`
 
 `preview_cleanup` shows what one flag write would change before the user
-approves it, or only counts read and starred messages. It is a read, listed wherever the reads are: on stdio always,
+approves it, or only counts or lists read and starred messages. It is a read, listed wherever the reads are: on stdio always,
 even with writes off, and over HTTP to a grant with `mail.read`, whatever the
 grant's other groups and whether or not writes are on. A grant without
 `mail.read` neither lists it nor runs it, and gets `access_denied`.
 
 It takes exactly `mailbox`, `uidvalidity` and `uids`, as the
 [triage writes](#arguments) do, and `action`, one of `mark_read`,
-`mark_unread`, `star_mail`, `unstar_mail` or `summary`. A missing, null, zero,
+`mark_unread`, `star_mail`, `unstar_mail`, `summary` or `inspect`. A missing, null, zero,
 duplicate or unknown value, more than 50 UIDs, or any other action, a move
 included, fails with `invalid_argument` before any IMAP command.
 
@@ -3663,6 +3691,18 @@ gets `busy` for want of a plan, and leaves the caller's pending plan usable;
 The counts are a snapshot: to change anything, preview one of the four flag
 writes and ask the user to approve it.
 
+With `action` `inspect`, the same single flag read returns
+`{"results": [...]}`, one row per UID in input order, to show which messages
+are unread or starred before choosing a cleanup. A UID the mailbox generation
+holds gets exactly `{"uid", "readState", "starred"}`: `readState` is `read` or
+`unread`, and `starred` is a boolean that is present even when `false`. A
+missing one gets exactly `{"uid", "outcome": "not_found"}`. Like a summary, an
+inspection returns no `planHandle`, never gets `busy` for want of a plan and
+leaves the caller's pending plan usable, and `apply_cleanup` refuses `inspect`
+with `invalid_argument`. It is a snapshot, not approval: to change anything,
+preview one of the four flag writes with the chosen UIDs and ask the user to
+approve it.
+
 ### `check_inbox_arrivals`
 
 `check_inbox_arrivals` catches up on INBOX on demand: nothing watches,
@@ -3671,10 +3711,10 @@ It is a read, listed wherever the reads are: on stdio always, even with
 writes off, and over HTTP to a grant with `mail.read`.
 
 It takes `cursor`, a `nextCursor` from an earlier call, `limit` and the
-boolean `excludeRead`, all optional; the arguments object may be omitted. An
-empty, null or unknown value, a zero `limit`, a non-boolean `excludeRead` or an
-argument spelled in another case fails with `invalid_argument` before any IMAP
-command.
+booleans `excludeRead` and `countsOnly`, all optional; the arguments object may
+be omitted. An empty, null or unknown value, a zero `limit`, a non-boolean
+`excludeRead` or `countsOnly`, both of them true, or an argument spelled in
+another case fails with `invalid_argument` before any IMAP command.
 
 Without `cursor` it opens INBOX with `EXAMINE` and records its UIDNEXT,
 returning no messages. With one, it reports the INBOX messages whose UID is
@@ -3722,6 +3762,18 @@ everything after that again, read mail included. A later call without
 `excludeRead` does not bring back an excluded message whose UID the cursor has
 moved past, but can return one it has not. A call without `cursor` still only
 records where INBOX ends and returns no older unread mail.
+
+With `countsOnly` true, the result is exactly
+`{"read", "unread", "unknown", "truncated", "nextCursor"}`: how many messages
+of the page have each `readState`, and no sender, subject or message ID. Croton
+still reads the same metadata from Bridge, with the same commands. The counts
+cover only this page, and all of it, since output shrinking never shortens it.
+`truncated` true means more arrivals may remain uncounted, so the counts are
+not a total. `nextCursor` moves past the counted messages; keep the cursor you
+passed if you may want their details later. As with messages, a count is no
+proof of delivery, and a call without `cursor` counts nothing. `countsOnly` is
+refused with `excludeRead` true, because `unread` and `unknown` would be the
+same either way and `read` would be 0 even when read mail arrived.
 
 The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
 unchecked UID and the Bridge login generation. One from another Croton run,
@@ -4394,6 +4446,9 @@ either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
 `unsubscribe` also returns `no_one_click` and `refused_address`, and
 `preview_unsubscribe` also returns `no_one_click`.
+`prepare_forward`, remote `send_forward`, `preview_forward`,
+`forward_with_attachments` and `create_forward_draft` also return
+[`html_only`](#html_only) for a message refused only because its body is HTML.
 `create_draft`, `create_forward_draft`, `edit_draft` and `send_draft` also
 return `sender_not_approved` when sender authorization refuses a valid
 explicit `from`.

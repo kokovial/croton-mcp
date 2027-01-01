@@ -230,6 +230,7 @@ type searchFilterArguments struct {
 	Cc               *string  `json:"cc"`
 	ToOrCc           *string  `json:"toOrCc"`
 	UnreadOnly       bool     `json:"unreadOnly"`
+	SeenOnly         *bool    `json:"seenOnly"`
 	Starred          *bool    `json:"starred"`
 	LargerThanBytes  *int64   `json:"largerThanBytes"`
 	SmallerThanBytes *int64   `json:"smallerThanBytes"`
@@ -274,6 +275,11 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 	if input.ToOrCc != nil && (input.To != nil || input.Cc != nil || strings.TrimSpace(toOrCc) == "") {
 		return bridge.SearchQuery{}, false
 	}
+	seen := input.SeenOnly != nil && *input.SeenOnly
+	// No message is both unread and read.
+	if input.UnreadOnly && seen {
+		return bridge.SearchQuery{}, false
+	}
 	// A name match needs an attachment, so hasAttachments false excludes it.
 	if attachmentName != "" && input.HasAttachments != nil && !*input.HasAttachments {
 		return bridge.SearchQuery{}, false
@@ -306,6 +312,7 @@ func (input searchFilterArguments) query() (bridge.SearchQuery, bool) {
 		Cc:             cc,
 		ToOrCc:         toOrCc,
 		Unread:         input.UnreadOnly,
+		Seen:           seen,
 		Starred:        input.Starred,
 		LargerThan:     larger,
 		SmallerThan:    smaller,
@@ -328,9 +335,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	// subjectAny and toOrCc take only their exact spelling, as in
-	// search_folders.
-	if (input.SubjectAny != nil || input.ToOrCc != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
+	// subjectAny, toOrCc and seenOnly, even false, take only their exact
+	// spelling, as in search_folders.
+	if (input.SubjectAny != nil || input.ToOrCc != nil || input.SeenOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
 		return nil, errInvalidArgument
 	}
 	query, ok := input.query()

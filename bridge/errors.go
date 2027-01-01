@@ -25,6 +25,7 @@ const (
 	CodeMessageNotFound    = "message_not_found"
 	CodeInvalidRequest     = "invalid_request"
 	CodeUnsupported        = "unsupported"
+	CodeHTMLOnly           = "html_only"
 	CodeIMAPCommand        = "imap_command_failed"
 	CodeIMAPProtocol       = "imap_protocol_error"
 	CodeAdapterClosed      = "adapter_closed"

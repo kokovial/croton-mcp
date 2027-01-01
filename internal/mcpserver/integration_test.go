@@ -939,21 +939,14 @@ func TestMessageHeadersOnly(t *testing.T) {
 	t.Run("Truncation", func(t *testing.T) {
 		for uid, want := range map[uint32]messageTruncation{2: {Headers: true}, 3: {References: true}, 4: {HeaderCount: true}, 6: {Headers: true, References: true}, 7: {Headers: true, HeaderCount: true}, 8: {Headers: true}, 9: {Headers: true}} {
 			text, headers := read(t, uid)
-			if headers.Truncation != want || !headers.Truncated || headers.Headers.To != "Reader <reader@croton.test>" || strings.Contains(text, "@cc.test") {
+			if headers.Truncation != want || !headers.Truncated || headers.Headers.To != "Reader <reader@croton.test>" || strings.Contains(text, "@cc.test") || strings.Contains(text, `"cc"`) {
 				t.Fatalf("UID %d = %s", uid, text)
 			}
 			var full getMessageResult
-			callJSON(t, session, "get_message", map[string]any{"messageId": ids[uid]}, &full)
-			if uid >= 7 {
-				// The ordinary read ignores a second Cc past the kept fields or with
-				// whitespace before the colon.
-				if full.Headers.Cc != "<first@cc.test>" || full.Truncation != (messageTruncation{HeaderCount: uid == 7}) {
-					t.Fatalf("UID %d ordinary read = %+v", uid, full)
-				}
-				full.Headers.Cc, full.Truncation.Headers = "", true
-			}
-			if !reflect.DeepEqual(headers.Headers, full.Headers) || headers.Truncation != full.Truncation {
-				t.Fatalf("UID %d = %s, ordinary read %+v", uid, text, full)
+			result := callTool(t, session, "get_message", map[string]any{"messageId": ids[uid]})
+			decodeResult(t, result, &full)
+			if strings.Contains(resultText(t, result), `"cc"`) || !full.Truncated || !reflect.DeepEqual(headers.Headers, full.Headers) || headers.Truncation != full.Truncation {
+				t.Errorf("UID %d = %s, ordinary read %+v", uid, text, full)
 			}
 		}
 	})
@@ -1018,6 +1011,29 @@ func TestMessageHeadersOnly(t *testing.T) {
 					requireToolError(t, callTool(t, session, "get_message", map[string]any{"messageId": ids[5], "headersOnly": headersOnly}), tc.want)
 				}
 			})
+		}
+	})
+
+	// The adapter alone drops a malformed line past the 100 kept fields, which
+	// does not hide a Cc repeated after it. The fake cannot split such a message,
+	// so it serves an empty text section.
+	t.Run("LateLine", func(t *testing.T) {
+		const firstCc = "Cc: <first@cc.test>\r\n"
+		const badLine = "synthetic line without a separator\r\n"
+		for _, tc := range []struct {
+			name, last, cc string
+			want           bridge.Truncation
+		}{
+			{"one Cc", "", "<first@cc.test>", bridge.Truncation{HeaderCount: true}},
+			{"repeated Cc", "Cc: <second@cc.test>\r\n", "", bridge.Truncation{Headers: true, HeaderCount: true}},
+		} {
+			if err := server.SetMessageBody("INBOX", 5, headersOnlySeed(5, firstCc, filler, badLine, tc.last).Body); err != nil {
+				t.Fatal(err)
+			}
+			message, err := adapter.GetMessage(t.Context(), ids[5])
+			if err != nil || message.Headers.Cc != tc.cc || message.Truncation != tc.want || message.TextSource != bridge.TextSourcePlain {
+				t.Errorf("%s = %+v, %v", tc.name, message, err)
+			}
 		}
 	})
 
