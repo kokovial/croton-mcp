@@ -116,10 +116,6 @@ func runPreviewReplyAll(ctx context.Context, options Options, args json.RawMessa
 		return nil, errInvalidArgument
 	}
 	mail, _ := options.Mail.(*bridge.Adapter)
-	if mail == nil {
-		return nil, errUnavailable
-	}
-
 	parent, err := mail.ReadReplyAllParent(ctx, in.MessageID)
 	var code string
 	if err != nil {
