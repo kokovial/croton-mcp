@@ -30,12 +30,13 @@ type attachmentInventoryResult struct {
 	Truncated bool                     `json:"truncated"`
 }
 
-// runAttachmentInventory lists each selected message's attachments, one
-// structure read after another, under the get_messages time caps, one login
-// and failure rules: a message's stale, missing, oversized or timed-out read
-// fails its row alone, the call's read deadline or budget running out skips
-// every later row, and any other failure fails the call.
-func runAttachmentInventory(ctx context.Context, deps Options, identifiers []string) (any, string) {
+// runAttachmentInventory lists each selected message's attachments, only those
+// a nonempty attachmentName matches, one structure read after another, under
+// the get_messages time caps, one login and failure rules: a message's stale,
+// missing, oversized or timed-out read fails its row alone, the call's read
+// deadline or budget running out skips every later row, and any other failure
+// fails the call.
+func runAttachmentInventory(ctx context.Context, deps Options, identifiers []string, attachmentName string) (any, string) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, cmp.Or(deps.messagesDeadline, defaultMessagesDeadline))
@@ -54,7 +55,7 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 			continue
 		}
 
-		listing, err := listAttachments(bridge.WithReadCap(ctx, timeout), deps, identifier)
+		listing, err := listAttachments(bridge.WithReadCap(ctx, timeout), deps, identifier, attachmentName)
 		row := attachmentInventoryRow{MessageID: identifier, Status: selectedMessageError}
 		var failure *bridge.Error
 		switch code := bridge.CodeOf(err); {

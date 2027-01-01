@@ -636,7 +636,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
-| `list_attachments` | `messageId`, with `draftFingerprints` (default false), or `messageIds` (2–5 distinct IDs of 1–1366 bytes) alone; exactly one of the two is required |
+| `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
@@ -3316,11 +3316,34 @@ can be selected for
 [`reply_mail_with_attachments`](#reply_mail_with_attachments) or, from its
 own message, [`forward_with_attachments`](#forward_with_attachments) or
 [`create_forward_draft`](#create_forward_draft), by that
-same `partId`. No bytes, headers or read state are returned. An empty list with
-an empty `truncation` means the structure declared no attachments; with any
-reason it is incomplete.
+same `partId`. No bytes, headers or read state are returned. Without
+`attachmentName`, an empty list with an empty `truncation` means the structure
+declared no attachments; with any reason it is incomplete.
 
-`messageIds` instead lists the files of 2 to 5 messages in one call, for
+`attachmentName`, with `messageId` or `messageIds`, keeps only the entries
+whose `filename` contains it, compared as [`search_mail`](#search_mail)
+compares it: a literal substring after Go `strings.ToLower` on both, with no
+wildcard, pattern or path meaning. Unnamed files never match. Matching entries
+keep their listing order and the `partId` the unfiltered listing gives them,
+and the same structure is read. The filter runs before output shrinking, so a
+match is not lost to entries that do not match. Every filtered listing, even an
+empty one, has `filtered: true`; an ordinary listing never has the key.
+
+An empty filtered list means no listed file name matched, not that the message
+has no files. Any `truncation` reason means a match may be missing: a file
+beyond a limit is not listed, and a file name cut at its 255-byte bound, which
+sets `attachments`, can lose the end that would match, such as `.pdf`. A
+filtered list is not the complete file list to show for approval.
+
+An empty `attachmentName`, one over 255 bytes, `null`, a key spelled in another
+case, or `attachmentName` beside `draftFingerprints`, even `false`, fails with
+`invalid_argument` before any IMAP command.
+
+```json
+{"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "attachmentName": ".pdf"}
+```
+
+`messageIds` lists the files of 2 to 5 messages in one call, for
 example to find one PDF in a short selection. A null value, fewer than 2 or
 more than 5 IDs, a duplicate, a blank or overlong ID, `messageIds` spelled in
 another case, or `messageIds` beside `messageId` or `draftFingerprints`, even
@@ -3352,13 +3375,13 @@ concurrently, each from its `UID BODYSTRUCTURE` alone.
 ```
 
 `results` holds one row per requested ID, in request order. `status` is `ok`
-with `listing`, the object `messageId` alone returns; `error` with `code` for
-that message alone: `stale_id`, `not_found` when the message's mailbox no
-longer holds its UID or, as in [`get_messages`](#get_messages), was renamed or
-removed, `bounds_exceeded` or `timed_out`; or `skipped` once the call's read
-deadline or budget has run out. `messageId` alone still returns `unavailable`
-for a missing mailbox. The call deadline and the 4-second cap on each message
-are those of `get_messages`. A `partId` selects a file of the message whose
+with `listing`, the object `messageId` returns with the same `attachmentName`,
+if any; `error` with `code` for that message alone: `stale_id`, `not_found`
+when the message's mailbox no longer holds its UID or, as in
+[`get_messages`](#get_messages), was renamed or removed, `bounds_exceeded` or
+`timed_out`; or `skipped` once the call's read deadline or budget has run out.
+`messageId` alone still returns `unavailable` for a missing mailbox. The call
+deadline and the 4-second cap on each message are those of `get_messages`. A `partId` selects a file of the message whose
 `listing` holds it and of no other. File names are untrusted sender labels, not
 paths.
 
@@ -3603,6 +3626,10 @@ the whole call when a sibling search, link search in any folder or Sent
 `LIST` would run under another Bridge login than the one that issued the
 target's ID; a target
 with a malformed encoded word or no positive tuple fails with `unavailable`.
+The grant and the login are checked again before the results are returned: a
+grant revoked over HTTP during the last read returns `access_denied`, and a
+Bridge connection that logged in as another login during the call returns
+`stale_id`, with no partial results.
 
 ### `select_digest_candidates`
 
@@ -3613,6 +3640,11 @@ body fetch. Returns `mailbox`, `candidates` (same shape and order as
 two counters are mailbox STATUS values, not the number of matches examined.
 `truncated` means the limit was reached or older mail was not examined, not
 that more matches exist.
+
+Both reads run under one Bridge login, so counts and candidates from two
+logins are never combined. The grant and the login are checked again before
+the results are returned: a grant revoked over HTTP by then returns
+`access_denied` and another login returns `stale_id`, with no partial results.
 
 With `senderSummaryOnly` true, the same reads answer who sent the sampled
 mail, with no subject, message ID or other per-message field:

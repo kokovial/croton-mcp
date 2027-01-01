@@ -275,19 +275,136 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
-	// Every malformed or mixed selection is refused before any Bridge
-	// command, and messageId alone still works beside a false
-	// draftFingerprints.
+	// attachmentName keeps only matching files before shrinking, so PDFs the
+	// whole batch loses come back in request order with their own part IDs,
+	// from the same reads. Each row is the listing messageId alone returns,
+	// also from its ordinary read. Every filtered listing says so, and no
+	// ordinary one does.
+	t.Run("Filter", func(t *testing.T) {
+		t.Parallel()
+
+		files := make([]string, 100)
+		for index := range files {
+			files[index] = fmt.Sprintf("%03d-%s.bin", index, strings.Repeat("f", 200))
+		}
+		files[99] = "Invoice.PDF"
+		many := selectedBody("Many", "Synthetic", files...)
+		f, session, found := findFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)},
+			many, selectedBody("Empty", "Synthetic"), many, selectedBody("Other", "Synthetic", "other.bin"), many)
+		ids := []string{found[4], found[3], found[0], found[1], found[2]}
+		matches := []int{1, 0, 1, 0, 1}
+
+		before := len(f.server.Commands())
+		text := resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids}))
+		reads := fetchTranscript(f.server, before)
+		if whole := requireInventory(t, text, ids...); strings.Contains(text, `"filtered"`) || !whole.Truncated || strings.Count(text, "Invoice.PDF") == 3 {
+			t.Fatalf("unfiltered batch kept every late PDF or was marked filtered: %.300s", text)
+		}
+
+		before = len(f.server.Commands())
+		result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentName": ".pdf"})), ids...)
+		if got := fetchTranscript(f.server, before); !slices.Equal(got, reads) {
+			t.Fatalf("filtered batch sent %q, want the ordinary reads %q", got, reads)
+		}
+		if inventoryStatuses(result) != "ok ok ok ok ok" || result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+		}
+
+		for index, row := range result.Results {
+			var whole, single listAttachmentsResult
+			before = len(f.server.Commands())
+			called := callTool(t, session, "list_attachments", map[string]any{"messageId": ids[index]})
+			ordinary := fetchTranscript(f.server, before)
+			decodeResult(t, called, &whole)
+			if text := resultText(t, called); strings.Contains(text, `"filtered"`) {
+				t.Fatalf("row %d ordinary listing carried filtered: %.300s", index, text)
+			}
+			before = len(f.server.Commands())
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index], "attachmentName": ".pdf"}, &single)
+			requireWire(t, f.server, before, false)
+			if got := fetchTranscript(f.server, before); !slices.Equal(got, ordinary) {
+				t.Fatalf("row %d messageId alone sent %q, want the ordinary read %q", index, got, ordinary)
+			}
+			if !reflect.DeepEqual(&single, row.Listing) {
+				t.Fatalf("row %d = %+v, messageId alone = %+v", index, row.Listing, single)
+			}
+			want := whole.Attachments[len(whole.Attachments)-matches[index]:]
+			if !row.Listing.Filtered || row.Listing.Truncated || !reflect.DeepEqual(row.Listing.Attachments, want) {
+				t.Fatalf("row %d = %+v, want %+v", index, row.Listing, want)
+			}
+			if matches[index] == 1 && (want[0].Filename != "Invoice.PDF" || want[0].PartID == "") {
+				t.Fatalf("row %d match = %+v", index, want[0])
+			}
+		}
+	})
+
+	// A file name matches whatever its part is, literally and in any case, in
+	// listing order. An unnamed file never matches.
+	t.Run("FilterNames", func(t *testing.T) {
+		t.Parallel()
+
+		part := func(contentType, disposition string) string {
+			return "--names\r\nContent-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + disposition + "\r\n\r\nU3ludGhldGlj\r\n"
+		}
+		_, session, ids := findFixture(t, bridge.BoundsPatch{}, "From: Sender <sender@example.test>\r\nSubject: Names\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n"+
+			"Content-Type: multipart/mixed; boundary=names\r\n\r\n"+part("image/png", `inline; filename="Chart.png"`)+part("application/pdf", "attachment")+
+			part("application/pdf", `attachment; filename="b.pdf"`)+part("application/pdf", `attachment; filename="a.Pdf"`)+"--names--\r\n")
+		var whole listAttachmentsResult
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0]}, &whole)
+		if len(whole.Attachments) != 4 || whole.Attachments[1].Filename != "" || whole.Attachments[1].PartID == "" {
+			t.Fatalf("ordinary listing = %+v, want four files, the second unnamed", whole.Attachments)
+		}
+
+		for name, want := range map[string][]int{"cHART": {0}, ".PDF": {2, 3}, "*.pdf": {}, "application": {}} {
+			files := []attachmentResult{}
+			for _, index := range want {
+				files = append(files, whole.Attachments[index])
+			}
+			var single listAttachmentsResult
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "attachmentName": name}, &single)
+			if !single.Filtered || single.Truncated || !reflect.DeepEqual(single.Attachments, files) {
+				t.Fatalf("%q = %+v, want %+v", name, single, files)
+			}
+		}
+	})
+
+	// A match past the attachment limit, or one whose name is cut before its
+	// end, leaves an empty list that still says it is incomplete.
+	t.Run("FilterHidden", func(t *testing.T) {
+		t.Parallel()
+
+		_, session, ids := findFixture(t, bridge.BoundsPatch{MaxAttachmentCount: bridge.Int(1)},
+			selectedBody("Two", "Synthetic", "a.bin", "b.pdf"), selectedBody("Empty", "Synthetic"), selectedBody("Long", "Synthetic", strings.Repeat("n", 300)+".pdf"))
+		// Each is its batch's only cut listing, before a complete one.
+		for _, hidden := range []string{ids[0], ids[2]} {
+			selected := []string{hidden, ids[1]}
+			result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": selected, "attachmentName": ".pdf"})), selected...)
+			if inventoryStatuses(result) != "ok ok" || !result.Truncated {
+				t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+			}
+			for index, want := range []attachmentListTruncation{{Attachments: true}, {}} {
+				listing := result.Results[index].Listing
+				if listing.Attachments == nil || len(listing.Attachments) != 0 || !listing.Filtered || listing.Truncation != want || listing.Truncated != want.any() {
+					t.Fatalf("row %d = %+v, want truncation %+v", index, listing, want)
+				}
+			}
+		}
+	})
+
+	// Every malformed or mixed selection or attachmentName is refused before
+	// any Bridge command. messageId alone still works beside a false
+	// draftFingerprints, and a name of 255 bytes is accepted.
 	t.Run("Arguments", func(t *testing.T) {
 		t.Parallel()
 
 		f, session, ids := findFixture(t, bridge.BoundsPatch{}, selectedBody("One", "Synthetic", "one.pdf"), selectedBody("Two", "Synthetic"))
 		schema, err := json.Marshal(listedTool(t, session, "list_attachments").InputSchema)
-		if want := `"messageIds":{"items":{"maxLength":1366,"minLength":1,"type":"string","x-maxBytes":1366},"maxItems":5,"minItems":2,"type":"array","uniqueItems":true}`; err != nil || !strings.Contains(string(schema), want) || strings.Contains(string(schema), `"required"`) {
+		if want := `"messageIds":{"items":{"maxLength":1366,"minLength":1,"type":"string","x-maxBytes":1366},"maxItems":5,"minItems":2,"type":"array","uniqueItems":true}`; err != nil || !strings.Contains(string(schema), want) || !strings.Contains(string(schema), `"attachmentName":{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255}`) || strings.Contains(string(schema), `"required"`) {
 			t.Fatalf("schema = %s, %v", schema, err)
 		}
 
 		pair := `"messageIds":["` + ids[0] + `","` + ids[1] + `"]`
+		one := `"messageId":"` + ids[0] + `"`
 		before := len(f.server.Commands())
 		for _, arguments := range []string{
 			`{}`, `{"messageIds":null}`, `{"messageIds":[]}`, `{"messageIds":["` + ids[0] + `"]}`, `{"messageIds":"` + ids[0] + `"}`,
@@ -298,11 +415,13 @@ func TestAttachmentInventory(t *testing.T) {
 			`{"messageId":"` + ids[0] + `","messageIds":[]}`, `{"messageId":"` + ids[0] + `","messageIds":null}`,
 			`{` + pair + `,"draftFingerprints":true}`, `{` + pair + `,"draftFingerprints":false}`, `{` + pair + `,"draftFingerprints":null}`,
 			`{` + pair + `,"limit":1}`, strings.Replace(`{`+pair+`}`, "messageIds", "MessageIds", 1),
-			`{"messageId":""}`, `{"messageId":null}`, `{"draftFingerprints":true}`,
+			`{"messageId":""}`, `{"messageId":null}`, `{"draftFingerprints":true}`, `{"attachmentName":".pdf"}`,
+			`{` + pair + `,"attachmentName":"` + strings.Repeat("n", 256) + `"}`, `{` + one + `,"attachmentName":null}`, `{` + one + `,"attachmentName":""}`,
+			`{` + one + `,"AttachmentName":".pdf"}`, `{` + one + `,"attachmentName":".pdf","draftFingerprints":true}`, `{` + one + `,"attachmentName":".pdf","draftFingerprints":false}`,
 		} {
 			called := callTool(t, session, "list_attachments", json.RawMessage(arguments))
 			if !called.IsError {
-				t.Fatalf("%.80s was accepted", arguments)
+				t.Fatalf("%s was accepted", arguments)
 			}
 			requireToolError(t, called, errInvalidArgument)
 		}
@@ -314,6 +433,10 @@ func TestAttachmentInventory(t *testing.T) {
 		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "draftFingerprints": false}, &single)
 		if single.ID != ids[0] || len(single.Attachments) != 1 || single.Attachments[0].Filename != "one.pdf" {
 			t.Fatalf("messageId alone = %+v", single)
+		}
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "attachmentName": strings.Repeat("n", 255)}, &single)
+		if !single.Filtered || len(single.Attachments) != 0 {
+			t.Fatalf("255-byte name = %+v", single)
 		}
 	})
 
