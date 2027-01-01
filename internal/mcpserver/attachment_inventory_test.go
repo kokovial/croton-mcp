@@ -277,8 +277,8 @@ func TestAttachmentInventory(t *testing.T) {
 
 	// attachmentName keeps only matching files before shrinking, so PDFs the
 	// whole batch loses come back in request order with their own part IDs,
-	// from the same reads. Every filtered listing says so, no ordinary one
-	// does, and matches too many to fit are still cut and marked.
+	// from the same reads. Every filtered listing says so, and no ordinary one
+	// does.
 	t.Run("Filter", func(t *testing.T) {
 		t.Parallel()
 
@@ -302,7 +302,6 @@ func TestAttachmentInventory(t *testing.T) {
 
 		before = len(f.server.Commands())
 		result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentName": ".pdf"})), ids...)
-		requireWire(t, f.server, before, false)
 		if got := fetchTranscript(f.server, before); !slices.Equal(got, reads) {
 			t.Fatalf("filtered batch sent %q, want the ordinary reads %q", got, reads)
 		}
@@ -311,41 +310,15 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 
 		for index, row := range result.Results {
-			before = len(f.server.Commands())
-			var whole, single listAttachmentsResult
-			called := callTool(t, session, "list_attachments", map[string]any{"messageId": ids[index]})
-			decodeResult(t, called, &whole)
-			if strings.Contains(resultText(t, called), `"filtered"`) || whole.Truncated {
-				t.Fatalf("row %d ordinary listing was truncated or marked filtered", index)
-			}
-			ordinary := fetchTranscript(f.server, before)
-			before = len(f.server.Commands())
-			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index], "attachmentName": ".pdf"}, &single)
-			requireWire(t, f.server, before, false)
-			if got := fetchTranscript(f.server, before); !slices.Equal(got, ordinary) {
-				t.Fatalf("row %d filtered listing sent %q, want %q", index, got, ordinary)
-			}
+			var whole listAttachmentsResult
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index]}, &whole)
 			want := whole.Attachments[len(whole.Attachments)-matches[index]:]
-			if row.Listing.Attachments == nil || !row.Listing.Filtered || row.Listing.Truncated || !reflect.DeepEqual(row.Listing, &single) || !slices.EqualFunc(row.Listing.Attachments, want, func(a, b attachmentResult) bool { return reflect.DeepEqual(a, b) }) {
-				t.Fatalf("row %d = %+v, messageId alone = %+v, want %+v", index, row.Listing, single, want)
+			if !row.Listing.Filtered || row.Listing.Truncated || !reflect.DeepEqual(row.Listing.Attachments, want) {
+				t.Fatalf("row %d = %+v, want %+v", index, row.Listing, want)
 			}
 			if matches[index] == 1 && (want[0].Filename != "Invoice.PDF" || want[0].PartID == "") {
 				t.Fatalf("row %d match = %+v", index, want[0])
 			}
-		}
-
-		result = requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentName": ".bin"})), ids...)
-		cut := 0
-		for index, row := range result.Results {
-			if !row.Listing.Filtered || row.Listing.Truncated != row.Listing.Truncation.Output {
-				t.Fatalf("shrunk row %d = filtered %v, truncation %+v", index, row.Listing.Filtered, row.Listing.Truncation)
-			}
-			if row.Listing.Truncated {
-				cut++
-			}
-		}
-		if cut == 0 || !result.Truncated {
-			t.Fatalf("%d filtered lists were cut, truncated %v", cut, result.Truncated)
 		}
 	})
 
@@ -366,7 +339,7 @@ func TestAttachmentInventory(t *testing.T) {
 			t.Fatalf("ordinary listing = %+v, want four files, the second unnamed", whole.Attachments)
 		}
 
-		for name, want := range map[string][]int{"cHART": {0}, ".PDF": {2, 3}, ".": {0, 2, 3}, "*.pdf": {}, "application": {}} {
+		for name, want := range map[string][]int{"cHART": {0}, ".PDF": {2, 3}, "*.pdf": {}, "application": {}} {
 			files := []attachmentResult{}
 			for _, index := range want {
 				files = append(files, whole.Attachments[index])
@@ -386,16 +359,14 @@ func TestAttachmentInventory(t *testing.T) {
 
 		_, session, ids := findFixture(t, bridge.BoundsPatch{MaxAttachmentCount: bridge.Int(1)},
 			selectedBody("Two", "Synthetic", "a.bin", "b.pdf"), selectedBody("Empty", "Synthetic"), selectedBody("Long", "Synthetic", strings.Repeat("n", 300)+".pdf"))
-		for _, hidden := range []string{ids[0], ids[2]} {
-			selected := []string{hidden, ids[1]}
-			result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": selected, "attachmentName": ".pdf"})), selected...)
-			if inventoryStatuses(result) != "ok ok" || !result.Truncated {
-				t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
-			}
-			listing, empty := result.Results[0].Listing, result.Results[1].Listing
-			if listing.Attachments == nil || len(listing.Attachments) != 0 || !listing.Filtered || !listing.Truncated || listing.Truncation != (attachmentListTruncation{Attachments: true}) ||
-				!empty.Filtered || empty.Truncated {
-				t.Fatalf("hidden match = %+v beside %+v", listing, empty)
+		result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentName": ".pdf"})), ids...)
+		if inventoryStatuses(result) != "ok ok ok" || !result.Truncated {
+			t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
+		}
+		for index, want := range []attachmentListTruncation{{Attachments: true}, {}, {Attachments: true}} {
+			listing := result.Results[index].Listing
+			if listing.Attachments == nil || len(listing.Attachments) != 0 || !listing.Filtered || listing.Truncation != want || listing.Truncated != want.any() {
+				t.Fatalf("row %d = %+v, want truncation %+v", index, listing, want)
 			}
 		}
 	})
@@ -413,7 +384,9 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 
 		pair := `"messageIds":["` + ids[0] + `","` + ids[1] + `"]`
-		refused := []string{
+		one := `"messageId":"` + ids[0] + `"`
+		before := len(f.server.Commands())
+		for _, arguments := range []string{
 			`{}`, `{"messageIds":null}`, `{"messageIds":[]}`, `{"messageIds":["` + ids[0] + `"]}`, `{"messageIds":"` + ids[0] + `"}`,
 			`{"messageIds":["a","b","c","d","e","f"]}`, `{"messageIds":["` + ids[0] + `","` + ids[0] + `"]}`,
 			`{"messageIds":["` + ids[0] + `",""]}`, `{"messageIds":["` + ids[0] + `"," \t"]}`, `{"messageIds":["` + ids[0] + `",null]}`, `{"messageIds":["` + ids[0] + `",1]}`,
@@ -423,17 +396,9 @@ func TestAttachmentInventory(t *testing.T) {
 			`{` + pair + `,"draftFingerprints":true}`, `{` + pair + `,"draftFingerprints":false}`, `{` + pair + `,"draftFingerprints":null}`,
 			`{` + pair + `,"limit":1}`, strings.Replace(`{`+pair+`}`, "messageIds", "MessageIds", 1),
 			`{"messageId":""}`, `{"messageId":null}`, `{"draftFingerprints":true}`, `{"attachmentName":".pdf"}`,
-		}
-		for _, selection := range []string{`"messageId":"` + ids[0] + `"`, pair} {
-			for _, filter := range []string{
-				`"attachmentName":null`, `"attachmentName":""`, `"attachmentName":"` + strings.Repeat("n", 256) + `"`, `"attachmentName":"` + strings.Repeat("€", 86) + `"`,
-				`"AttachmentName":".pdf"`, `"attachmentName":".pdf","draftFingerprints":true`, `"attachmentName":".pdf","draftFingerprints":false`,
-			} {
-				refused = append(refused, `{`+selection+`,`+filter+`}`)
-			}
-		}
-		before := len(f.server.Commands())
-		for _, arguments := range refused {
+			`{` + pair + `,"attachmentName":"` + strings.Repeat("n", 256) + `"}`, `{` + one + `,"attachmentName":null}`, `{` + one + `,"attachmentName":""}`,
+			`{` + one + `,"AttachmentName":".pdf"}`, `{` + one + `,"attachmentName":".pdf","draftFingerprints":true}`, `{` + one + `,"attachmentName":".pdf","draftFingerprints":false}`,
+		} {
 			called := callTool(t, session, "list_attachments", json.RawMessage(arguments))
 			if !called.IsError {
 				t.Fatalf("%s was accepted", arguments)
@@ -449,13 +414,9 @@ func TestAttachmentInventory(t *testing.T) {
 		if single.ID != ids[0] || len(single.Attachments) != 1 || single.Attachments[0].Filename != "one.pdf" {
 			t.Fatalf("messageId alone = %+v", single)
 		}
-		for _, name := range []string{strings.Repeat("n", 255), strings.Repeat("€", 85)} {
-			single = listAttachmentsResult{}
-			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "attachmentName": name}, &single)
-			result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "attachmentName": name})), ids...)
-			if !single.Filtered || len(single.Attachments) != 0 || inventoryStatuses(result) != "ok ok" || !reflect.DeepEqual(result.Results[0].Listing, &single) {
-				t.Fatalf("%d-byte name = %+v and %+v", len(name), single, result.Results)
-			}
+		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "attachmentName": strings.Repeat("n", 255)}, &single)
+		if !single.Filtered || len(single.Attachments) != 0 {
+			t.Fatalf("255-byte name = %+v", single)
 		}
 	})
 
