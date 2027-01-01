@@ -231,6 +231,16 @@ type searchMailResult struct {
 	resume []string
 }
 
+// searchMailIDsResult is the idsOnly result: the IDs of the ordinary page, in
+// its order, with that page's own Truncated, NextCursor and
+// AttachmentNamesIncomplete.
+type searchMailIDsResult struct {
+	MessageIDs                []string `json:"messageIds"`
+	Truncated                 bool     `json:"truncated,omitempty"`
+	NextCursor                string   `json:"nextCursor,omitempty"`
+	AttachmentNamesIncomplete bool     `json:"attachmentNamesIncomplete,omitempty"`
+}
+
 // searchFilterArguments are the search_mail filters search_folders shares.
 type searchFilterArguments struct {
 	Since            string   `json:"since"`
@@ -356,8 +366,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	var input struct {
 		Mailbox string `json:"mailbox"`
 		searchFilterArguments
-		Limit  *int   `json:"limit"`
-		Cursor string `json:"cursor"`
+		Limit   *int   `json:"limit"`
+		Cursor  string `json:"cursor"`
+		IDsOnly *bool  `json:"idsOnly"`
 	}
 	if !decodeArguments(arguments, &input) {
 		return nil, errInvalidArgument
@@ -365,9 +376,9 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if !validMailboxArgument(input.Mailbox) || len(input.Cursor) > maxMessageIDArgumentBytes {
 		return nil, errInvalidArgument
 	}
-	// subjectAny, excludeSender, toOrCc, participant and seenOnly, even false,
-	// take only their exact spelling, as in search_folders.
-	if (input.SubjectAny != nil || input.ExcludeSender != nil || input.ToOrCc != nil || input.Participant != nil || input.SeenOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor"}, searchFilterFields...)...) {
+	// subjectAny, excludeSender, toOrCc, participant, seenOnly and idsOnly, even
+	// false, take only their exact spelling, as in search_folders.
+	if (input.SubjectAny != nil || input.ExcludeSender != nil || input.ToOrCc != nil || input.Participant != nil || input.SeenOnly != nil || input.IDsOnly != nil) && !exactFields(arguments, append([]string{"mailbox", "limit", "cursor", "idsOnly"}, searchFilterFields...)...) {
 		return nil, errInvalidArgument
 	}
 	query, ok := input.query()
@@ -389,8 +400,26 @@ func runSearchMail(ctx context.Context, deps Options, arguments json.RawMessage)
 	if errCode != "" {
 		return nil, errCode
 	}
+	if input.IDsOnly != nil && *input.IDsOnly {
+		return searchMailIDs(&result)
+	}
 
 	return &result, ""
+}
+
+// searchMailIDs keeps only the IDs of page. The ordinary page is bounded for
+// output first, so the IDs, NextCursor and Truncated, or the refusal, are the
+// ones a call without idsOnly returns.
+func searchMailIDs(page *searchMailResult) (any, string) {
+	if _, _, err := encodeBounded(page); err != nil {
+		return nil, errBoundsExceeded
+	}
+
+	result := searchMailIDsResult{MessageIDs: make([]string, 0, len(page.Results)), Truncated: page.Truncated, NextCursor: page.NextCursor, AttachmentNamesIncomplete: page.AttachmentNamesIncomplete}
+	for _, item := range page.Results {
+		result.MessageIDs = append(result.MessageIDs, item.ID)
+	}
+	return result, ""
 }
 
 // newSearchMailResult keeps at most limit results of page, resuming just
