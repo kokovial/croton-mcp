@@ -702,8 +702,8 @@ func (truncation threadNodeTruncation) any() bool {
 
 // threadNodeResult exposes header-level metadata and the member's own read
 // identity for one thread member; it never carries message body text.
-// ReadState is set only with includeReadState, so an unknown state is still
-// published.
+// ReadState is set only with includeReadState or countsOnly, so an unknown
+// state is still published.
 type threadNodeResult struct {
 	Key         string               `json:"key"`
 	Mailbox     string               `json:"mailbox"`
@@ -768,6 +768,45 @@ type getThreadResult struct {
 	ExtraFolderStatuses []threadFolderStatus      `json:"extraFolderStatuses,omitempty"`
 }
 
+// threadCountsResult is the countsOnly result. It shrinks as the
+// includeReadState result it holds does, and once that fits it marshals only
+// the number of retained nodes in each read state, with what that result says
+// about its own coverage.
+type threadCountsResult struct{ *getThreadResult }
+
+func (result threadCountsResult) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(result.getThreadResult)
+	if err != nil || len(encoded) > maxToolResultBytes {
+		return encoded, err
+	}
+
+	counts := struct {
+		Read                int                       `json:"read"`
+		Unread              int                       `json:"unread"`
+		Unknown             int                       `json:"unknown"`
+		Truncated           bool                      `json:"truncated"`
+		SentStatus          string                    `json:"sentStatus,omitempty"`
+		ExtraFolderStatuses []threadFolderStatus      `json:"extraFolderStatuses,omitempty"`
+		UnavailableMembers  []threadUnavailableMember `json:"unavailableMembers,omitempty"`
+	}{
+		Truncated:           result.Truncated,
+		SentStatus:          result.SentStatus,
+		ExtraFolderStatuses: result.ExtraFolderStatuses,
+		UnavailableMembers:  result.UnavailableMembers,
+	}
+	for _, node := range result.Nodes {
+		switch *node.ReadState {
+		case bridge.ReadStateRead:
+			counts.Read++
+		case bridge.ReadStateUnread:
+			counts.Unread++
+		default:
+			counts.Unknown++
+		}
+	}
+	return json.Marshal(counts)
+}
+
 // threadHeaderLocalFailure reports whether a selected header read failed only
 // because canonical header normalization rejected a malformed encoded word.
 // Any bridge error code, including one wrapped or joined beside the
@@ -789,11 +828,17 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		IncludeSent      bool     `json:"includeSent"`
 		ExtraFolders     []string `json:"extraFolders"`
 		IncludeReadState bool     `json:"includeReadState"`
+		CountsOnly       *bool    `json:"countsOnly"`
 	}
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) ||
 		input.ExtraFolders != nil && !validFolderNames(arguments, input.ExtraFolders, maxThreadExtraFolders) {
 		return nil, errInvalidArgument
 	}
+	// countsOnly, even false, takes only its exact spelling.
+	if input.CountsOnly != nil && !exactFields(arguments, "messageId", "maxMessages", "includeSent", "extraFolders", "includeReadState", "countsOnly") {
+		return nil, errInvalidArgument
+	}
+	countsOnly := input.CountsOnly != nil && *input.CountsOnly
 	limit, ok := clampLimit(input.MaxMessages, defaultThreadMessages, maxThreadMessages)
 	if !ok {
 		return nil, errInvalidArgument
@@ -842,7 +887,7 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		}
 		truncation := members.truncations[node.Key]
 		var readState *bridge.ReadState
-		if input.IncludeReadState {
+		if input.IncludeReadState || countsOnly {
 			readState = &identity.ReadState
 		}
 
@@ -865,6 +910,9 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
+	}
+	if countsOnly {
+		return threadCountsResult{&result}, ""
 	}
 	return &result, ""
 }
