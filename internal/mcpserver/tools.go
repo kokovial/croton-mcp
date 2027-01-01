@@ -50,6 +50,7 @@ const (
 	errCanceled          = "canceled"
 	errUnavailable       = "unavailable"
 	errUnsupported       = "unsupported"
+	errHTMLOnly          = "html_only"
 	errInternal          = "internal"
 	errAccessDenied      = "access_denied"
 	errBusy              = "busy"

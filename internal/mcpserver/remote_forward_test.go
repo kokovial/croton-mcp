@@ -357,6 +357,11 @@ func TestRemoteForward(t *testing.T) {
 		f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n", "1.MIME": plainMIME,
 			"2.MIME": "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=file.pdf\r\nContent-Transfer-Encoding: base64\r\n"})
 		requireToolError(t, callTool(t, session, sendForwardTool, args), errUnsupported)
+		// An HTML body before a PDF is refused even with that consent.
+		f.setHTMLForward(t, "<p>Receipt</p>", []byte("file"))
+		f.takeLog()
+		requireToolError(t, callTool(t, session, sendForwardTool, f.arguments(true)), errHTMLOnly)
+		f.requireNoAppend(t, structureRead)
 		if p.connections.Load() != 1 {
 			t.Fatal("refused source reached SMTP")
 		}

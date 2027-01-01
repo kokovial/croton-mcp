@@ -320,9 +320,10 @@ the forward exactly as `prepare_forward` does, with the same source checks,
 bounds, omission consent and From taken from the Bridge login. Within the same
 call, it fixes the envelope and MIME and submits them on the same
 authenticated Bridge session. Only the caller supplies the recipient. Croton
-never takes one from message content. A stale `messageId` returns `stale_id`
-and a file or attached message without `text_only: true` returns
-`unsupported`, both before any SMTP connection.
+never takes one from message content. A stale `messageId` returns `stale_id`,
+a file or attached message without `text_only: true` returns `unsupported`
+and a message refused only because its body is HTML returns
+[`html_only`](#html_only), all before any SMTP connection.
 
 The tool is annotated as a destructive, non-idempotent, open-world write.
 There is no preview handle, form or other follow-up question from Croton.
@@ -521,10 +522,11 @@ not make it return `busy`, and both permissions are checked again after
 the wait.
 
 A bad argument, a stale `messageId`, a file or attached message without
-`text_only: true` and a message over the size limit of `send_forward` return
-the code `send_forward` returns. A result over the 100 000-byte limit returns
-`bounds_exceeded`; Croton never cuts the body to fit. A forward can therefore
-be small enough to send and still too large to preview.
+`text_only: true`, a message refused only because its body is HTML and a
+message over the size limit of `send_forward` return the code `send_forward`
+returns. A result over the 100 000-byte limit returns `bounds_exceeded`;
+Croton never cuts the body to fit. A forward can therefore be small enough to
+send and still too large to preview.
 
 ## Read tools
 
@@ -1179,6 +1181,20 @@ Croton sizes the preview using a compact JSON-RPC 2.0 `tools/call` with
 numeric ID 1, name `send_forward`, the returned object as `arguments` and
 a final newline. Oversize previews fail with `bounds_exceeded`.
 
+#### `html_only`
+
+The code `html_only` means that the message has only an HTML body, in a form
+that [`create_forward_draft`](#html-only-mail) with `convertHtml: true` can
+try to convert for the user to review, where that tool is offered. That call
+still checks the headers, encoding and size, so it can be refused. The code
+comes from `BODYSTRUCTURE`, before any header or body section is read, and
+reveals only the message's format. Omission consent, `text_only` or
+`omitUnselected`, never enables conversion: setting it on a call that returned
+`html_only` returns `html_only` again. No tool that sends or previews a
+forward converts HTML.
+
+Every other refusal keeps its existing code.
+
 ### `send_forward` (opt-in, local stdio)
 
 With `forward.enabled` set to true, writes on and `mail.send` granted by
@@ -1667,8 +1683,11 @@ Croton reads the message exactly as `prepare_forward` does, with the same
 are skipped automatically. Selected parts are no longer omitted. Any other
 file or attached message requires `omitUnselected: true`; without it the call
 returns `unsupported` after `BODYSTRUCTURE`, before any section is read. A
+message then refused only because its body is HTML returns
+[`html_only`](#html_only) at the same point. A
 selected part that is not a savable attachment of the current structure
-returns `unsupported` at the same point. Also from that `BODYSTRUCTURE`, a
+returns `unsupported` at the same point. Once that
+`BODYSTRUCTURE` yields a plain body to forward and every selected part, a
 part named in `partMetadata` must match the message exactly as a named part
 of [`send_mail_with_attachments`](#send_mail_with_attachments) does: projected
 whole, it must list the part under exactly its approved name and type,
@@ -2568,7 +2587,7 @@ settings. It never changes the source message.
 | `from` (optional) | the draft's From when it is not the login, under the `create_draft` `from` rules |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
-| `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); omit it or give `false` to refuse such a message |
+| `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); omit it or give `false` to refuse such a message, with [`html_only`](#html_only) when only the conversion is missing |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
@@ -4369,6 +4388,9 @@ admission also uses `access_denied` and `busy`, and `save_attachment` on
 either transport returns `busy` while another save holds the export
 directory and `cleanup_failed` when a failed save leaves its temporary file.
 `unsubscribe` also returns `no_one_click` and `refused_address`.
+`prepare_forward`, remote `send_forward`, `preview_forward`,
+`forward_with_attachments` and `create_forward_draft` also return
+[`html_only`](#html_only) for a message refused only because its body is HTML.
 `create_draft`, `create_forward_draft`, `edit_draft` and `send_draft` also
 return `sender_not_approved` when sender authorization refuses a valid
 explicit `from`.

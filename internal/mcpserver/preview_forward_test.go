@@ -380,6 +380,10 @@ func TestPreviewForward(t *testing.T) {
 				requirePreviewError(t, callTool(t, session, previewForwardTool, tc.args), tc.want)
 			})
 		}
+		f.setHTMLForward(t, "<p>Receipt</p>", []byte("file"))
+		f.takeLog()
+		requirePreviewError(t, callTool(t, session, previewForwardTool, f.arguments(true)), errHTMLOnly)
+		f.requireNoAppend(t, structureRead)
 		if p.connections.Load() != 0 {
 			t.Fatal("a refused forward reached SMTP")
 		}
