@@ -72,6 +72,20 @@ func requireRecheck(t *testing.T, server *testkit.Server, session *mcp.ClientSes
 	}
 }
 
+// afterStatusMail runs after once each STATUS has returned its counters.
+type afterStatusMail struct {
+	Mail
+	after func() error
+}
+
+func (mail afterStatusMail) Status(ctx context.Context, mailbox string) (bridge.MailboxStatus, error) {
+	status, err := mail.Mail.Status(ctx, mailbox)
+	if err != nil {
+		return status, err
+	}
+	return status, mail.after()
+}
+
 func TestThreadDigestRecheck(t *testing.T) {
 	t.Parallel()
 
@@ -105,34 +119,61 @@ func TestThreadDigestRecheck(t *testing.T) {
 		}
 	})
 
-	// A session that drops after the STATUS and reopens as another login fails
-	// the digest before its search runs under that login.
+	// A login that changes after the STATUS fails the digest before its search
+	// runs under the new one, whether another connection logs in before the
+	// search leases a session or the search's own session drops and reopens.
 	t.Run("BetweenReads", func(t *testing.T) {
 		t.Parallel()
 
-		for _, sendersOnly := range []bool{false, true} {
-			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: recheckMailboxes()}, bridge.BoundsPatch{}, 0)
-			session := connectTestClient(t, Options{Mail: f.adapter})
-			// The session logs in before the call.
-			recheckAnchor(t, session)
-			if err := f.login("other@croton.test"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
-				t.Fatal(err)
-			}
+		for _, test := range []struct{ name, commands string }{
+			// The second LIST runs on the other connection while the first
+			// holds its session, which the search then replaces.
+			{"Lease", "[STATUS LIST LOGIN LIST LOGIN]"},
+			{"Replay", "[STATUS EXAMINE LOGIN]"},
+		} {
+			for _, sendersOnly := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/sendersOnly=%t", test.name, sendersOnly), func(t *testing.T) {
+					t.Parallel()
 
-			before := len(f.server.Commands())
-			requireToolError(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "senderSummaryOnly": sendersOnly}), errStaleID)
-			var names []string
-			for _, command := range f.server.Commands()[before:] {
-				// Each new session also sends CAPABILITY and NOOP.
-				if command.Name != "CAPABILITY" && command.Name != "NOOP" {
-					names = append(names, command.Name)
-				}
-			}
-			if got := fmt.Sprint(names); got != "[STATUS EXAMINE LOGIN]" {
-				t.Fatalf("sent %s, want the STATUS and the dropped EXAMINE, then the other login alone", got)
+					var nested atomic.Bool
+					var f *threadSentFixture
+					options := &testkit.StatefulOptions{Mailboxes: recheckMailboxes()}
+					options.BeforeList = func() {
+						if nested.CompareAndSwap(true, false) {
+							if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+								panic(err)
+							}
+						}
+					}
+					f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+					session := connectTestClient(t, Options{Mail: afterStatusMail{f.adapter, func() error {
+						if err := f.login("other@croton.test"); err != nil {
+							return err
+						}
+						if test.name == "Replay" {
+							_, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"})
+							return err
+						}
+						nested.Store(true)
+						_, err := f.adapter.ListFolders(context.Background())
+						return err
+					}}})
+					// The session logs in before the call.
+					recheckAnchor(t, session)
+
+					before := len(f.server.Commands())
+					requireToolError(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "senderSummaryOnly": sendersOnly}), errStaleID)
+					var names []string
+					for _, command := range f.server.Commands()[before:] {
+						// Each new session also sends CAPABILITY and NOOP.
+						if command.Name != "CAPABILITY" && command.Name != "NOOP" {
+							names = append(names, command.Name)
+						}
+					}
+					if got := fmt.Sprint(names); got != test.commands {
+						t.Fatalf("sent %s, want %s and no search under the other login", got, test.commands)
+					}
+				})
 			}
 		}
 	})
