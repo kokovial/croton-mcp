@@ -57,19 +57,20 @@ func requireOneSlot(t *testing.T, peer *smtpPeer) {
 }
 
 // linkServer serves originals in INBOX and drafts in the localized Drafts
-// mailbox, each from UID 1.
+// mailbox, each from UID 1, and its SMTP peer allows two sends.
 type linkServer struct {
 	*testkit.Server
 	adapter   *bridge.Adapter
 	peer      *smtpPeer
 	session   *mcp.ClientSession
+	audit     auditLog
 	login     func(t *testing.T, address string)
 	conn      atomic.Value // the last net.Conn to Bridge
 	originals []string     // message IDs in UID order
 	drafts    []string
 }
 
-func newLinkServer(t *testing.T, originals, drafts []string) *linkServer {
+func newLinkServer(t *testing.T, fault string, originals, drafts []string) *linkServer {
 	t.Helper()
 	seed := func(bodies []string) []testkit.MessageSeed {
 		var messages []testkit.MessageSeed
@@ -78,7 +79,8 @@ func newLinkServer(t *testing.T, originals, drafts []string) *linkServer {
 		}
 		return messages
 	}
-	s := &linkServer{peer: newSMTPPeer(t, "", "")}
+	s := &linkServer{peer: newSMTPPeer(t, "", fault)}
+	requireForwardSetup(t, forwardpolicy.SetLimit(s.peer.config, forwardLogin, 2))
 	var err error
 	s.Server, err = testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Move: true, UIDPlus: true, MaxAppendBytes: 4096, RefuseEmptyUIDSearch: true, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX", Messages: seed(originals)},
@@ -102,7 +104,7 @@ func newLinkServer(t *testing.T, originals, drafts []string) *linkServer {
 	forward := NewForwardPreviews(s.adapter)
 	forward.Submission = s.peer.config
 	groups := bridge.WriteGroups{bridge.WriteGroupOrganize, bridge.WriteGroupSend}
-	s.session = connectTestClient(t, Options{Mail: s.adapter, Forward: forward, Writes: true, WriteGroups: &groups})
+	s.session = connectTestClient(t, Options{Mail: s.adapter, Forward: forward, Audit: s.audit.Auditor(), Writes: true, WriteGroups: &groups})
 
 	ids := func(mailbox string, count int) []string {
 		ids := make([]string, count)
@@ -135,7 +137,7 @@ func TestSendDraftReply(t *testing.T) {
 				"In-Reply-To: <older@sender.test>\r\nReferences: <older@sender.test>\r\n" + plainMIME + "\r\nOriginal text\r\n"
 		}
 		const chosen = "<chosen@sender.test>"
-		s := newLinkServer(t, []string{original("<first@sender.test>"), original(chosen)}, nil)
+		s := newLinkServer(t, "", []string{original("<first@sender.test>"), original(chosen)}, nil)
 		to, cc := []string{forwardTo, "second@recipient.test"}, []string{"copy@copy.test"}
 		const subject, text = "An unrelated subject", "Edited line\nLast"
 
@@ -245,13 +247,12 @@ func TestSendDraftReply(t *testing.T) {
 			return "From: source@sender.test\r\nSubject: Status\r\n" + fields + plainMIME + "\r\nOriginal text\r\n"
 		}
 		draft := serializeForward(forwardPreview{From: forwardLogin, To: forwardTo, Subject: draftSubject, Body: strings.ReplaceAll(draftText, "\n", "\r\n")}, time.Now())
-		s := newLinkServer(t, []string{
+		s := newLinkServer(t, "", []string{
 			original("Message-ID: " + replyParent + "\r\n"),
 			original(""),
 			original("Message-ID: " + internalParent + "\r\n"),
 			original("Message-ID: <gone@sender.test>\r\n"),
 		}, []string{draft, draft})
-		requireForwardSetup(t, forwardpolicy.SetLimit(s.peer.config, forwardLogin, 1))
 		requireForwardSetup(t, s.RemoveMessage("INBOX", 4))
 		args := sendDraftArgs(s.drafts[0], forwardTo, draftSubject, draftText)
 		refuse := func(args map[string]any, code string, traffic bool) {
@@ -319,17 +320,21 @@ func TestSendDraftReply(t *testing.T) {
 		if s.peer.connections.Load() != 1 {
 			t.Fatal("a refused original reached SMTP")
 		}
+		requireOneSlot(t, s.peer)
 
 		// Bridge refuses a UID SEARCH in the mailbox that its last message left.
-		s = newLinkServer(t, []string{original("Message-ID: " + replyParent + "\r\n")}, []string{draft})
+		s = newLinkServer(t, "", []string{original("Message-ID: " + replyParent + "\r\n")}, []string{draft})
 		requireForwardSetup(t, s.RemoveMessage("INBOX", 1))
 		refuse(linked(sendDraftArgs(s.drafts[0], forwardTo, draftSubject, draftText), s.originals[0]), errStaleID, true)
 		requireNoSMTP(t, s.peer, "an original gone from an emptied mailbox")
+		// With one slot taken here, one of two is left only if none was spent.
+		requireForwardSetup(t, forwardpolicy.ReserveQuota(t.Context(), s.peer.config, forwardLogin))
+		requireOneSlot(t, s.peer)
 	})
 
 	// Over HTTP the original needs mail.read beside either send grant, before
 	// the write slot and any Bridge traffic, again once a session is held for
-	// it and again before its header is read.
+	// it and again before each FETCH of its header.
 	t.Run("Access", func(t *testing.T) {
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		f.locked(func() { f.sourceHeader = replyAllHeader })
@@ -356,8 +361,11 @@ func TestSendDraftReply(t *testing.T) {
 			requireToolError(t, callTool(t, sender, sendDraftTool, linked(args, f.id)), errAccessDenied)
 			f.requireNoBridge(t, "a linked send without mail.read")
 
-			// Revoked at either point, the original's next command is not sent.
-			for _, last := range []string{draftRead, draftRead + "\nEXAMINE INBOX\nUID SEARCH UID 1"} {
+			// Revoked at any point, the original's next command is not sent. The
+			// last is the retry of a header that a FLAGS update displaced.
+			selected := draftRead + "\nEXAMINE INBOX\nUID SEARCH UID 1"
+			for _, last := range []string{draftRead, selected, selected + "\nUID FETCH 1 (UID BODY.PEEK[HEADER])"} {
+				f.locked(func() { f.sourceFlagsFirst = strings.HasSuffix(last, "[HEADER])") })
 				revokeAt.Store(last)
 				requireToolError(t, callTool(t, reader, sendDraftTool, linked(args, f.id)), errAccessDenied)
 				revokeAt.Store("")
@@ -408,25 +416,23 @@ func TestSendDraftReply(t *testing.T) {
 		requireRemoteOutcome(t, result, "accepted")
 	})
 
-	// The original's own addresses never join the envelope or headers, and a
-	// lost final reply is unknown and never resent.
+	// The original's own addresses never join the envelope or headers, a lost
+	// final reply is unknown and never resent, and the draft stays in Drafts
+	// although Bridge could move it to Trash.
 	t.Run("Outcome", func(t *testing.T) {
+		draft := serializeForward(forwardPreview{From: forwardLogin, To: forwardTo, Subject: draftSubject, Body: strings.ReplaceAll(draftText, "\n", "\r\n")}, time.Now())
 		for outcome, fault := range map[string]string{"accepted": "", "unknown": "lost final reply"} {
 			t.Run(outcome, func(t *testing.T) {
-				f, id := draftSendFixture(t, bridge.BoundsPatch{})
-				f.locked(func() { f.sourceHeader = replyAllHeader })
-				p := newSMTPPeer(t, "", fault)
-				requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
-				var audit auditLog
-				session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "all.test", "2026-07-28")
-				requireRemoteOutcome(t, callTool(t, session, sendDraftTool, linked(sendDraftArgs(id, forwardTo, draftSubject, draftText), f.id)), outcome)
+				s := newLinkServer(t, fault, []string{replyAllHeader + "Original text\r\n"}, []string{draft})
+				before, audited := s.Snapshot(), len(s.audit.String())
+				requireRemoteOutcome(t, callTool(t, s.session, sendDraftTool, linked(sendDraftArgs(s.drafts[0], forwardTo, draftSubject, draftText), s.originals[0])), outcome)
 				time.Sleep(100 * time.Millisecond) // a resend would arrive by now
 
-				got := <-p.deliveries
-				if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
+				got := <-s.peer.deliveries
+				if s.peer.connections.Load() != 1 || s.peer.data.Load() != 1 || len(s.peer.deliveries) != 0 {
 					t.Fatal("expected exactly one SMTP transaction")
 				}
-				requireOneSlot(t, p)
+				requireOneSlot(t, s.peer)
 				if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(forwardTo) {
 					t.Fatalf("SMTP envelope %q, %q differs from the approved draft", got.from, got.to)
 				}
@@ -435,14 +441,14 @@ func TestSendDraftReply(t *testing.T) {
 				if strings.Contains(got.message, "copy.test") || strings.Contains(strings.ReplaceAll(got.message, replyParent, ""), "sender.test") {
 					t.Fatal("the send took an address from the original")
 				}
-				read := []string{"EXAMINE INBOX", "UID SEARCH UID 1", "UID FETCH 1 (UID BODY.PEEK[HEADER])"}
-				log, appended := f.takeLog()
-				if n := len(log) - len(read); n < 0 || !slices.Equal(commandLines(log[n:]), read) ||
-					slices.Contains(commandLines(log[:n]), read[0]) || len(appended) != 0 || log[0].session != log[len(log)-1].session {
-					t.Fatalf("Bridge commands = %q, want the draft's reads then %q on one session", commandLines(log), read)
+				if !reflect.DeepEqual(s.Snapshot(), before) {
+					t.Fatal("the send changed a flag, the draft or the original")
 				}
-				if want := `{"event":"tool_call","tool":"send_draft","outcome":"` + outcome + `","client_id":"a","client_name":""}` + "\n"; audit.String() != want {
-					t.Fatalf("audit = %q, want %q", audit.String(), want)
+				if sent := s.Commands(); !strings.HasSuffix(strings.TrimSpace(sent[len(sent)-1].Raw), "UID FETCH 1 (UID BODY.PEEK[HEADER])") {
+					t.Fatalf("Bridge was sent %q after the original's header", sent[len(sent)-1].Raw)
+				}
+				if got := s.audit.String()[audited:]; strings.Count(got, "\n") != 1 || !strings.Contains(got, `"tool":"send_draft","outcome":"`+outcome+`"`) {
+					t.Fatalf("audit = %q, want one %s send", got, outcome)
 				}
 			})
 		}

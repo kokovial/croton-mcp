@@ -37,11 +37,15 @@ const maxReplyMessageIDBytes = 998 - len("In-Reply-To: ")
 // raw header must carry exactly one Message-ID field holding one valid
 // msg-id, so a later duplicate cannot hide behind a first-value projection.
 // Only Subject and Message-ID are decoded. An admit that ctx carries under
-// WithReadAdmission must still pass once the UID is confirmed, or the header
-// is not read.
+// WithReadAdmission must still pass before each FETCH of the header, a retry
+// included, or that FETCH is not sent.
 func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) (ReplyParent, error) {
 	return adapter.readReplyParent(ctx, "read_reply_parent", identifier, false)
 }
+
+// admitFetchKey makes fetchSection rerun the admit that ctx carries before
+// each FETCH.
+type admitFetchKey struct{}
 
 // ReadReplyAllParent is ReadReplyParent that also projects the expected
 // reply-all envelope from the same header and the login that read it (see
@@ -65,8 +69,8 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 		}
 		// preview_reply_all, the only other read with an admit, rechecks it
 		// after the header instead.
-		if !all && !ReadAdmitted(ctx) {
-			return errorCode(CodeAccessDenied)
+		if !all {
+			ctx = context.WithValue(ctx, admitFetchKey{}, true)
 		}
 
 		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit, nil)

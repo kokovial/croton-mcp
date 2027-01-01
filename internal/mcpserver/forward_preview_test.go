@@ -116,8 +116,10 @@ type forwardFixture struct {
 	sourceMIME      map[string]string
 	selected        string
 	// sourceHeader, when set, answers that other message's root header PEEK
-	// in the same way.
-	sourceHeader string
+	// in the same way, the next after a FLAGS-only update for the same UID
+	// when sourceFlagsFirst is set.
+	sourceHeader     string
+	sourceFlagsFirst bool
 
 	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
 	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
@@ -530,7 +532,12 @@ func (f *forwardFixture) reply(command string) string {
 	if section, ok := strings.CutPrefix(command, "UID FETCH 1 (UID BODY.PEEK["); ok {
 		if section, ok = strings.CutSuffix(section, "])"); ok {
 			if section == "HEADER" && f.sourceHeader != "" && strings.EqualFold(f.selected, "INBOX") {
-				return fmt.Sprintf("* 1 FETCH (UID 1 BODY[HEADER] {%d}\r\n%s)\r\n", len(f.sourceHeader), f.sourceHeader)
+				update := ""
+				if f.sourceFlagsFirst {
+					f.sourceFlagsFirst = false
+					update = "* 1 FETCH (UID 1 FLAGS ())\r\n"
+				}
+				return fmt.Sprintf("%s* 1 FETCH (UID 1 BODY[HEADER] {%d}\r\n%s)\r\n", update, len(f.sourceHeader), f.sourceHeader)
 			}
 			fields, exists := f.mimeFields[section]
 			if source && strings.HasSuffix(section, ".MIME") {
