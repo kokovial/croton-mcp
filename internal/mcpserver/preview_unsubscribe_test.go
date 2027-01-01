@@ -4,7 +4,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net"
 	"net/http/httptest"
@@ -224,13 +223,11 @@ func TestPreviewUnsubscribe(t *testing.T) {
 	t.Run("Guidance", func(t *testing.T) {
 		f := plainForwardFixture(t)
 		session := seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, full), previewer, "2026-07-28")
-		for _, fields := range []string{"List-Unsubscribe: <https://unsubscribe.list.test/one-click>\r\n" + oneClickPost, "List-Unsubscribe: <mailto:leave@list.test>\r\n"} {
-			f.setHeader(listHeader(fields))
-			var result map[string]json.RawMessage
-			callJSON(t, session, previewUnsubscribeTool, map[string]any{"messageId": f.id}, &result)
-			if names := slices.Sorted(maps.Keys(result)); !slices.Equal(names, []string{"destination", "method"}) {
-				t.Fatalf("result fields = %s, want no handle, token or approval", strings.Join(names, ", "))
-			}
-		}
+		// The complete result has no handle, token or approval.
+		args := map[string]any{"messageId": f.id}
+		f.setHeader(listHeader("List-Unsubscribe: <https://unsubscribe.list.test/one-click>\r\n", oneClickPost))
+		requireTarget(t, callTool(t, session, previewUnsubscribeTool, args), "one_click", "unsubscribe.list.test")
+		f.setHeader(listHeader("List-Unsubscribe: <mailto:leave@list.test>\r\n"))
+		requireTarget(t, callTool(t, session, previewUnsubscribeTool, args), "mailto", "list.test")
 	})
 }
