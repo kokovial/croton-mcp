@@ -646,16 +646,11 @@ func TestDigestLimit(t *testing.T) {
 	}
 }
 
-// noisyMailboxes is an INBOX of four recent unread arrivals, two from a shop
-// whose bodies name the noisy sender and then two from that sender.
+// noisyMailboxes is excludeMailbox as an INBOX recent enough for a digest.
 func noisyMailboxes() []testkit.MailboxSeed {
-	inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
-	for index, from := range []string{"orders@shop.test", "orders@shop.test", "noise@croton.test", "noise@croton.test"} {
-		inbox.Messages = append(inbox.Messages, testkit.MessageSeed{
-			UID:          uint32(index + 1),
-			Body:         "From: " + from + "\r\nSubject: Synthetic digest\r\n\r\nSynthetic note about noise@croton.test.\r\n",
-			InternalDate: time.Now().UTC(),
-		})
+	inbox := excludeMailbox("INBOX", 9001)
+	for index := range inbox.Messages {
+		inbox.Messages[index].InternalDate = time.Now().UTC()
 	}
 	return []testkit.MailboxSeed{inbox}
 }
@@ -674,11 +669,11 @@ func TestDigestExcludeSender(t *testing.T) {
 
 		var digest wireDigest
 		callJSON(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": "noise"}, &digest)
-		if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{2, 1}) {
-			t.Fatalf("candidates = UIDs %v, want [2 1]", got)
+		if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{3, 1}) {
+			t.Fatalf("candidates = UIDs %v, want [3 1]", got)
 		}
-		if digest.TotalMessages != 4 || digest.UnseenCount != 4 || digest.Truncated {
-			t.Fatalf("counters = %d/%d, truncated %v; want 4/4, false", digest.TotalMessages, digest.UnseenCount, digest.Truncated)
+		if digest.TotalMessages != 3 || digest.UnseenCount != 3 || digest.Truncated {
+			t.Fatalf("counters = %d/%d, truncated %v; want 3/3, false", digest.TotalMessages, digest.UnseenCount, digest.Truncated)
 		}
 
 		commands := requireWire(t, server, 0, false)
@@ -691,11 +686,11 @@ func TestDigestExcludeSender(t *testing.T) {
 				reads = append(reads, "UID FETCH "+command.Set)
 			}
 		}
-		if want := []string{"STATUS", "EXAMINE", "UID SEARCH", "UID FETCH 1:2"}; !slices.Equal(reads, want) {
+		if want := []string{"STATUS", "EXAMINE", "UID SEARCH", "UID FETCH 1,3"}; !slices.Equal(reads, want) {
 			t.Fatalf("reads = %q, want %q", reads, want)
 		}
 		search := strings.Join(uidSearches(commands)[0][3:], " ")
-		if want := regexp.MustCompile(`^UID 1:4 SINCE \S+ BEFORE \S+ UNSEEN NOT \(FROM "NOISE"\)$`); !want.MatchString(search) {
+		if want := regexp.MustCompile(`^UID 1:3 SINCE \S+ BEFORE \S+ UNSEEN NOT \(FROM "NOISE"\)$`); !want.MatchString(search) {
 			t.Fatalf("search = %q, want %s", search, want)
 		}
 		requireNoWrites(t, server, snapshot)
@@ -714,9 +709,9 @@ func TestDigestExcludeSender(t *testing.T) {
 			sendersOnly bool
 			want        string
 		}{
-			{"noise", true, `{"mailbox":"INBOX","totalMessages":4,"unseenCount":4,"sampled":2,"ungrouped":0,"senders":[{"from":"orders@shop.test","count":2}],"truncated":false}`},
-			{".test", true, `{"mailbox":"INBOX","totalMessages":4,"unseenCount":4,"sampled":0,"ungrouped":0,"senders":[],"truncated":false}`},
-			{".test", false, `{"mailbox":"INBOX","candidates":[],"totalMessages":4,"unseenCount":4}`},
+			{"noise", true, `{"mailbox":"INBOX","totalMessages":3,"unseenCount":3,"sampled":2,"ungrouped":0,"senders":[{"from":"orders@shop.test","count":2}],"truncated":false}`},
+			{".test", true, `{"mailbox":"INBOX","totalMessages":3,"unseenCount":3,"sampled":0,"ungrouped":0,"senders":[],"truncated":false}`},
+			{".test", false, `{"mailbox":"INBOX","candidates":[],"totalMessages":3,"unseenCount":3}`},
 		} {
 			arguments := map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": tc.exclude, "senderSummaryOnly": tc.sendersOnly}
 			if got := resultText(t, callTool(t, session, "select_digest_candidates", arguments)); got != tc.want {
@@ -746,8 +741,8 @@ func TestDigestExcludeSender(t *testing.T) {
 			before := len(server.Commands())
 			var digest wireDigest
 			decodeResult(t, callTool(t, session, "select_digest_candidates", json.RawMessage(arguments)), &digest)
-			if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{4, 3, 2, 1}) {
-				t.Fatalf("%s = UIDs %v, want [4 3 2 1]", arguments, got)
+			if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{3, 2, 1}) {
+				t.Fatalf("%s = UIDs %v, want [3 2 1]", arguments, got)
 			}
 			search := strings.Join(uidSearches(server.Commands()[before:])[0], " ")
 			if excluded := strings.Contains(search, " NOT "); excluded != strings.Contains(arguments, "excludeSender") {
