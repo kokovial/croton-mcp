@@ -166,6 +166,11 @@ func hostsRow(id, linkStatus string, hosts ...string) string {
 	return `{"id":"` + id + `","status":"ok","linkStatus":"` + linkStatus + `","hosts":[` + strings.Join(quoted, ",") + `]}`
 }
 
+// linkedBody is a synthetic HTML message holding body.
+func linkedBody(body string) string {
+	return linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", body).Body
+}
+
 // findFixture serves bodies as INBOX UIDs 1 onwards and returns their IDs in
 // the same order.
 func findFixture(t *testing.T, bounds bridge.BoundsPatch, bodies ...string) (*threadSentFixture, *mcp.ClientSession, []string) {
@@ -375,8 +380,8 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// With linkHostsOnly true a plain message, one linking to a host again
-	// after another, and a stale ID keep their order and statuses, with only
+	// With linkHostsOnly true a plain message, one linking to a host twice
+	// then another, and a stale ID keep their order and statuses, with only
 	// distinct hosts from the reads includeLinks makes.
 	t.Run("Hosts", func(t *testing.T) {
 		t.Parallel()
@@ -384,8 +389,7 @@ func TestGetMessages(t *testing.T) {
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		ids := selectedIDs(t, session)
-		linked := linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", `<p>Pay <a href="https://Other.test/a?token=x">bank.test</a> <a href="https://bank.test/">Bank</a> <a href="http://other.test:8080/">Again</a></p>`)
-		if err := f.server.SetMessageBody("INBOX", 1, linked.Body); err != nil {
+		if err := f.server.SetMessageBody("INBOX", 1, linkedBody(`<p>Pay <a href="https://Other.test/a?token=x">bank.test</a> <a href="http://other.test:8080/">Again</a> <a href="https://bank.test/">Bank</a></p>`)); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
@@ -405,6 +409,93 @@ func TestGetMessages(t *testing.T) {
 		requireWire(t, f.server, before, true)
 		if hosts := fetchTranscript(f.server, before); len(hosts) == 0 || !slices.Equal(hosts, ordinary) {
 			t.Fatalf("linkHostsOnly sent %q, want %q", hosts, ordinary)
+		}
+	})
+
+	// Where output shrinking replaces a row, or cuts only text, linkHostsOnly
+	// keeps the includeLinks result's rows, codes, hosts and statuses. Shrink
+	// compares the two where links alone are dropped.
+	t.Run("HostsBound", func(t *testing.T) {
+		t.Parallel()
+
+		small := selectedBody("Small", "Synthetic")
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, small, small, small, small)
+		const anchor = `<a href="https://other.test/"></a>`
+		// Each '<' of a subject is six JSON bytes that cannot shrink.
+		for uid, body := range map[uint32]string{
+			1: selectedBody(strings.Repeat("<", 12000), anchor),
+			2: selectedBody(strings.Repeat("<", 10000), anchor),
+			3: selectedBody("Long", anchor+strings.Repeat("l", 70000)),
+			4: selectedBody("Short", anchor+strings.Repeat("s", 40000)),
+		} {
+			if err := f.server.SetMessageBody("INBOX", uid, strings.Replace(body, "text/plain", "text/html", 1)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		replaced, cut := ids[:2], ids[2:]
+		_, result := callSelected(t, session, map[string]any{"includeLinks": true}, replaced...)
+		if rowStatuses(result) != "error:bounds_exceeded ok" || result.Results[1].Message.LinkStatus != "partial" || result.Results[1].Message.Links != nil {
+			t.Fatalf("replacing shrink = %s", rowStatuses(result))
+		}
+		requireLinkHosts(t, session, replaced, true,
+			`{"id":"`+replaced[0]+`","status":"error","code":"bounds_exceeded"}`,
+			hostsRow(replaced[1], "partial"))
+
+		_, result = callSelected(t, session, map[string]any{"includeLinks": true}, cut...)
+		links := []bridge.LinkHost{{Host: "other.test"}}
+		if rowStatuses(result) != "ok ok" || result.Results[0].Message.LinkStatus != "partial" || result.Results[1].Message.LinkStatus != "complete" ||
+			!slices.Equal(result.Results[0].Message.Links, links) || !slices.Equal(result.Results[1].Message.Links, links) {
+			t.Fatalf("text shrink = %s", rowStatuses(result))
+		}
+		requireLinkHosts(t, session, cut, true, hostsRow(cut[0], "partial", "other.test"), hostsRow(cut[1], "complete", "other.test"))
+	})
+
+	// More than ten links, or a skipped ambiguous destination, is partial
+	// without any output shrinking, even where it leaves no host to list.
+	t.Run("HostsPartial", func(t *testing.T) {
+		t.Parallel()
+
+		_, session, ids := findFixture(t, bridge.BoundsPatch{},
+			linkedBody(strings.Repeat(`<a href="https://other.test/"></a><a href="https://bank.test/"></a>`, 5)+`<a href="https://eleventh.test/"></a>`),
+			linkedBody(`<a href="https://user@skipped.test/"></a><a href="https://other.test/"></a>`),
+			linkedBody(`<a href="https://user@skipped.test/"></a>`))
+		requireLinkHosts(t, session, ids, false,
+			hostsRow(ids[0], "partial", "other.test", "bank.test"),
+			hostsRow(ids[1], "partial", "other.test"),
+			hostsRow(ids[2], "partial"))
+	})
+
+	// Another Bridge connection that logs in as another login during the last
+	// linked message's read fails a linkHostsOnly call without its rows.
+	// Grants covers a grant revoked then.
+	t.Run("HostsRecheck", func(t *testing.T) {
+		t.Parallel()
+
+		var texts atomic.Int32
+		var f *threadSentFixture
+		body := linkedBody(`<a href="https://other.test/"></a>`)
+		options := &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 8302, Messages: []testkit.MessageSeed{{UID: 1, Body: body}, {UID: 2, Body: body}}}}}
+		options.BeforeUIDFetch = func() {
+			if fetchedText(f.server) && texts.Add(-1) == 0 {
+				if err := f.login("other@croton.test"); err != nil {
+					panic(err)
+				}
+				if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+					panic(err)
+				}
+			}
+		}
+		f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		byUID := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX")["INBOX"]
+		ids := []string{byUID[1], byUID[2]}
+		requireLinkHosts(t, session, ids, false, hostsRow(ids[0], "complete", "other.test"), hostsRow(ids[1], "complete", "other.test"))
+
+		texts.Store(2)
+		requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, "linkHostsOnly": true}), errStaleID)
+		if left := texts.Load(); left != 0 {
+			t.Fatalf("%d text reads left, want the login switched during the last", left)
 		}
 	})
 
