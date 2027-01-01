@@ -313,8 +313,12 @@ func TestAttachmentInventory(t *testing.T) {
 		for index, row := range result.Results {
 			var whole, single listAttachmentsResult
 			before = len(f.server.Commands())
-			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index]}, &whole)
+			called := callTool(t, session, "list_attachments", map[string]any{"messageId": ids[index]})
 			ordinary := fetchTranscript(f.server, before)
+			decodeResult(t, called, &whole)
+			if text := resultText(t, called); strings.Contains(text, `"filtered"`) {
+				t.Fatalf("row %d ordinary listing carried filtered: %.300s", index, text)
+			}
 			before = len(f.server.Commands())
 			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[index], "attachmentName": ".pdf"}, &single)
 			requireWire(t, f.server, before, false)
