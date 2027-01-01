@@ -631,7 +631,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox) or `nameContains` (1–512 bytes, not blank); at most one of the three |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `participant` (1–1024 bytes, not blank; not with `sender`, `senderAny`, `to`, `cc` or `toOrCc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `participant` (1–1024 bytes, not blank; not with `sender`, `senderAny`, `to`, `cc` or `toOrCc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor`, `idsOnly` (default false) |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `linkHostsOnly` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms), `includeMatchExcerpt` (default false; true only with `findText`); at most one of `includeLinks` true, `linkHostsOnly` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
@@ -925,7 +925,7 @@ UID range was not examined.
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
 same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `excludeSender`, `text`, `to`, `cc`, `toOrCc`, `participant`, `unreadOnly`, `seenOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
-page; an omitted `seenOnly` and false are the same filter; `limit` may change between pages. Each match appears on exactly one page. The
+page; an omitted `seenOnly` and false are the same filter; `limit` and `idsOnly` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
 the page's exclusive upper UID and the Bridge login generation that issued it.
 A cursor reused with another mailbox or other filters, or a forged one, fails
@@ -934,6 +934,40 @@ Bridge session reopened as another login fails with `stale_id` before the
 mailbox is examined under the new login, and a UIDVALIDITY change fails with
 `stale_id`. When output shrinking drops results, `nextCursor` resumes
 just below the last result kept.
+
+`idsOnly: true` returns the same page as the ordinary search with only its
+IDs: `{"messageIds": [...], "truncated", "nextCursor",
+"attachmentNamesIncomplete"}`. `messageIds` holds the `id` of each result the
+ordinary page keeps, in the same order, and `[]` when it keeps none, so no
+sender, subject or other message field is returned. The other three fields are
+that page's own, each omitted when the ordinary search omits it. To find
+receipts and check their text without reading unrelated headers, search with
+`limit` 10:
+
+```json
+{"mailbox": "INBOX", "subject": "receipt", "limit": 10, "idsOnly": true}
+```
+
+Then pass `messageIds` unchanged to [`get_messages`](#get_messages), unless it
+is empty:
+
+```json
+{"messageIds": ["MESSAGE-ID-1", "MESSAGE-ID-2"], "findText": "order 1042"}
+```
+
+- `get_messages` takes at most ten IDs per call, so split a longer page.
+- `truncated: true` or `attachmentNamesIncomplete: true` means matches may be
+  missing, even when `messageIds` is `[]`.
+- An ID is a private reference to one message, not approval to act on it.
+- The page is cut to the output limit as the ordinary one is, before its other
+  fields are dropped, so it can hold fewer IDs than would fit, and a page the
+  ordinary search refuses is refused. Bridge does the same work in both modes.
+- A result's `metadataTruncated` or missing `hasAttachments` is not shown.
+
+Omitted or false, the result is unchanged. An `idsOnly` that is `null` or not a
+boolean fails with `invalid_argument` before any Bridge command. So does
+`idsOnly`, even false, spelled in another case; it does not change how any
+other argument's spelling is treated. Only `search_mail` takes it.
 
 ### `get_message`
 
