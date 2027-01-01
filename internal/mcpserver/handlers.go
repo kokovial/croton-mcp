@@ -1378,13 +1378,21 @@ func rankDigestSenders(candidates []messageResult) ([]digestSender, int) {
 // metadata-first: it never fetches message bodies.
 func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
-		Mailbox           string `json:"mailbox"`
-		SinceHours        *int   `json:"sinceHours"`
-		Limit             *int   `json:"limit"`
-		UnreadOnly        *bool  `json:"unreadOnly"`
-		SenderSummaryOnly bool   `json:"senderSummaryOnly"`
+		Mailbox           string  `json:"mailbox"`
+		SinceHours        *int    `json:"sinceHours"`
+		Limit             *int    `json:"limit"`
+		UnreadOnly        *bool   `json:"unreadOnly"`
+		SenderSummaryOnly bool    `json:"senderSummaryOnly"`
+		ExcludeSender     *string `json:"excludeSender"`
 	}
 	if !decodeArguments(arguments, &input) || !validMailboxArgument(input.Mailbox) {
+		return nil, errInvalidArgument
+	}
+	// As in search_mail, excludeSender takes only its exact spelling and no
+	// blank term.
+	excludeSender, ok := searchTerm(input.ExcludeSender, maxSearchAlternativeBytes)
+	if !ok || input.ExcludeSender != nil && (strings.TrimSpace(excludeSender) == "" ||
+		!exactFields(arguments, "mailbox", "sinceHours", "limit", "unreadOnly", "senderSummaryOnly", "excludeSender")) {
 		return nil, errInvalidArgument
 	}
 	sinceHours, ok := clampLimit(input.SinceHours, defaultDigestHours, maxDigestSinceHours)
@@ -1413,6 +1421,7 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 		Mailbox:       input.Mailbox,
 		Since:         now.Add(-time.Duration(sinceHours) * time.Hour),
 		Before:        upperDate,
+		ExcludeSender: excludeSender,
 		Unread:        unreadOnly,
 		Limit:         limit,
 		NarrowWindows: true,

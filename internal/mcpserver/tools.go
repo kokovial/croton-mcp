@@ -125,13 +125,14 @@ func toolDefinitions() []toolDefinition {
 		},
 		{
 			name:        "select_digest_candidates",
-			description: "Select bounded, metadata-first digest candidates from recent mail in one mailbox, with a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Candidates are in descending UID order, not chronological order, and may be an incomplete sample; mailbox counters do not count examined matches. With senderSummaryOnly true, it makes the same reads but returns no candidates, only how many messages were sampled and up to ten senders ranked by how many of those messages carry exactly that From text; ungrouped counts sampled messages whose sender is missing, blank or cut off. This ranks sender-supplied labels in the sample, not verified people or the whole mailbox.",
+			description: "Select bounded, metadata-first digest candidates from recent mail in one mailbox, with a bounded sender, the sender-supplied header Date with its source, and read state; unknown values are marked unknown. Candidates are in descending UID order, not chronological order, and may be an incomplete sample; mailbox counters do not count examined matches. excludeSender drops messages whose From header contains its one nonblank term before limit applies, so mail from other senders can fill the sample; it is a substring, not an exact address, and senders supply that header, so it does not prove who sent a message. totalMessages and unseenCount still cover the whole mailbox, the excluded sender included, so they are not the number of matches, and an empty sample does not mean the mailbox has no recent mail. With senderSummaryOnly true, it makes the same reads but returns no candidates, only how many messages were sampled and up to ten senders ranked by how many of those messages carry exactly that From text; ungrouped counts sampled messages whose sender is missing, blank or cut off. This ranks sender-supplied labels in the sample, not verified people or the whole mailbox.",
 			schema: objectSchema(map[string]json.RawMessage{
 				"mailbox":           stringSchema(maxMailboxArgumentBytes),
 				"sinceHours":        integerSchema(1, maxDigestSinceHours),
 				"limit":             integerSchema(1, maxDigestLimit),
 				"unreadOnly":        booleanSchema(),
 				"senderSummaryOnly": booleanSchema(),
+				"excludeSender":     searchTermSchema(maxSearchAlternativeBytes),
 			}, []string{"mailbox"}),
 			run: runSelectDigestCandidates,
 		},
