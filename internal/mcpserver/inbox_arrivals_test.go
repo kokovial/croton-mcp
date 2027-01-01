@@ -545,6 +545,7 @@ func TestInboxArrivals(t *testing.T) {
 			commands := len(server.Commands())
 			for _, args := range []map[string]any{
 				{"cursor": cursor, filter: nil},
+				{"cursor": cursor, filter: 1},
 				{"cursor": cursor, strings.ToUpper(filter): "awaited"},
 				{"cursor": cursor, filter: " \t"},
 				{"cursor": cursor, filter: strings.Repeat("é", 128)},
@@ -603,6 +604,72 @@ func TestInboxArrivals(t *testing.T) {
 			}
 		}
 		requireHeaderReads(t, server)
+	})
+
+	// The output cap shortens the ordinary excludeRead page before the subject
+	// filter sees it, so both walk the same cursors, through a page that is
+	// empty and truncated too.
+	t.Run("SubjectShrink", func(t *testing.T) {
+		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536), MaxOutputBytes: bridge.Int(400000)})
+		session := connectTestClient(t, Options{Mail: adapter})
+		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
+
+		// Each arrival fills most of a tool result, and the first matches are
+		// read or behind unread misses.
+		var want, got []uint32
+		for index, tc := range []struct{ awaited, read bool }{{true, true}, {}, {}, {}, {true, false}, {true, true}, {}, {true, false}, {true, false}} {
+			subject := fmt.Sprintf("Synthetic unrelated %d ", index)
+			if tc.awaited {
+				subject = fmt.Sprintf("Synthetic awaited %d ", index)
+			}
+			subject += strings.Repeat("s", 30000)
+			if tc.read {
+				deliverRead(t, server, subject)
+			} else if uid := deliver(t, server, subject); tc.awaited {
+				want = append(want, uid)
+			}
+		}
+		empty, shrunk := false, false
+		for calls, more := 0, true; more; calls++ {
+			if calls == 9 {
+				t.Fatalf("filtered arrivals stopped at %v, want %v", got, want)
+			}
+			ordinary := checkArrivals(t, session, map[string]any{"cursor": cursor, "limit": 9, "excludeRead": true})
+			var matches []uint32
+			for _, message := range ordinary.Messages {
+				if strings.Contains(message.Subject, "awaited") {
+					matches = append(matches, message.UID)
+				}
+			}
+			page, text, _, incomplete := checkFiltered(t, session, map[string]any{"cursor": cursor, "limit": 9, "excludeRead": true, "subjectContains": "AWAITED"})
+			if !slices.Equal(arrivalUIDs(page), matches) || page.Truncated != ordinary.Truncated || page.NextCursor != ordinary.NextCursor || incomplete || strings.Contains(text, "unrelated") {
+				t.Fatalf("filtered page of %v left the ordinary page of %v, incomplete %v", arrivalUIDs(page), arrivalUIDs(ordinary), incomplete)
+			}
+			got = append(got, matches...)
+			cursor, more = page.NextCursor, page.Truncated
+			shrunk = shrunk || more
+			empty = empty || more && len(matches) == 0
+		}
+		if !slices.Equal(got, want) || !shrunk || !empty {
+			t.Fatalf("filtered arrivals = %v (shrunk %v, empty page %v), want %v each once", got, shrunk, empty, want)
+		}
+
+		// An ordinary page that exactly fills the cap has no room for the
+		// filtered key, and is refused with both matches whole.
+		full := &inboxArrivalsResult{Messages: []messageResult{{UID: 2, Subject: "awaited"}, {UID: 3, Subject: "awaited"}}, NextCursor: "end", resume: []string{"after 2", "end"}}
+		encoded, _, err := encodeBounded(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full.Messages[1].Subject += strings.Repeat("s", maxToolResultBytes-len(encoded))
+		whole := slices.Clone(full.Messages)
+		filtered, code := filterArrivals(full, nil, new("awaited"))
+		if code != "" {
+			t.Fatal(code)
+		}
+		if _, _, err := encodeBounded(filtered); !errors.Is(err, errOutputExceeded) || !slices.Equal(filtered.(*filteredArrivalsResult).Messages, whole) {
+			t.Fatalf("overflowing filtered page = %v, want it refused whole", err)
+		}
 	})
 
 	// Each coverage warning covers the whole ordinary page, whatever the other
