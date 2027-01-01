@@ -539,7 +539,7 @@ client that may also send forwards has one more read,
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
@@ -738,6 +738,17 @@ empty or longer `excludeSubject` fails with `invalid_argument` before any
 Bridge command. So does `subjectAny` spelled in another case, or beside any
 argument that is.
 
+`excludeSender` drops messages whose `From` header contains its one term,
+matched like `sender`, through one `NOT FROM` in each window's `UID SEARCH`,
+so dropped messages take no place on a page. It combines by AND with every
+other filter: a message that `sender` or `senderAny` also matches is still
+dropped, and a term found only in the body or another header drops nothing.
+The term is a substring, not an exact address, and senders supply the header,
+so it does not prove who sent a message. An empty, blank or longer term,
+`null`, or a value that is not a string fails with `invalid_argument` before
+any Bridge command. So does `excludeSender` spelled in another case, or beside
+any argument that is.
+
 For example, these `search_mail` arguments find January's invoices or
 receipts from either shop with an attachment filename that contains `.pdf`,
 which `invoice.pdf.zip` also does. Read the bodies of the results with
@@ -788,7 +799,7 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
-same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `seenOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `excludeSender`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `seenOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
 page; an omitted `seenOnly` and false are the same filter; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,

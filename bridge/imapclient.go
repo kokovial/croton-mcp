@@ -857,6 +857,9 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	if query.ExcludeSubject != "" {
 		criteria.Not = append(criteria.Not, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "SUBJECT", Value: query.ExcludeSubject}}})
 	}
+	if query.ExcludeSender != "" {
+		criteria.Not = append(criteria.Not, imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "FROM", Value: query.ExcludeSender}}})
+	}
 	if len(query.linkSeeds) > 0 {
 		criteria.And(anyThreadLink(query.linkSeeds))
 	}
