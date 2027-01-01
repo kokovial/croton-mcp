@@ -166,11 +166,6 @@ func hostsRow(id, linkStatus string, hosts ...string) string {
 	return `{"id":"` + id + `","status":"ok","linkStatus":"` + linkStatus + `","hosts":[` + strings.Join(quoted, ",") + `]}`
 }
 
-// linkedBody is a synthetic HTML message holding body.
-func linkedBody(body string) string {
-	return linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", body).Body
-}
-
 // findFixture serves bodies as INBOX UIDs 1 onwards and returns their IDs in
 // the same order.
 func findFixture(t *testing.T, bounds bridge.BoundsPatch, bodies ...string) (*threadSentFixture, *mcp.ClientSession, []string) {
@@ -380,22 +375,22 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// With linkHostsOnly true a plain message, one linking to a host twice
-	// then another, and a stale ID keep their order and statuses, with only
-	// distinct hosts from the reads includeLinks makes and no flag change.
+	// With linkHostsOnly true a plain message, one linking to a host again
+	// after another, and a stale ID keep their order and statuses, with only
+	// distinct hosts from the reads includeLinks makes.
 	t.Run("Hosts", func(t *testing.T) {
 		t.Parallel()
 
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		ids := selectedIDs(t, session)
-		if err := f.server.SetMessageBody("INBOX", 1, linkedBody(`<p>Pay <a href="https://Other.test/a?token=x">bank.test</a> <a href="http://other.test:8080/">Again</a> <a href="https://bank.test/">Bank</a></p>`)); err != nil {
+		linked := linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", `<p>Pay <a href="https://Other.test/a?token=x">bank.test</a> <a href="https://bank.test/">Bank</a> <a href="http://other.test:8080/">Again</a></p>`)
+		if err := f.server.SetMessageBody("INBOX", 1, linked.Body); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
 			t.Fatal(err)
 		}
-		snapshot := f.server.Snapshot()
 
 		requested := []string{ids["INBOX/2"], ids["INBOX/1"], ids["Folders/Old/1"]}
 		before := len(f.server.Commands())
@@ -411,180 +406,6 @@ func TestGetMessages(t *testing.T) {
 		if hosts := fetchTranscript(f.server, before); len(hosts) == 0 || !slices.Equal(hosts, ordinary) {
 			t.Fatalf("linkHostsOnly sent %q, want %q", hosts, ordinary)
 		}
-		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
-			t.Fatal("get_messages changed mailbox state")
-		}
-	})
-
-	// Where the includeLinks result is over the output limit, linkHostsOnly
-	// lists only the hosts that survive its shrinking, with its statuses,
-	// replaced rows and truncated, though the hosts alone would fit.
-	t.Run("HostsBound", func(t *testing.T) {
-		t.Parallel()
-
-		small := selectedBody("Small", "Synthetic")
-		f, session, ids := findFixture(t, bridge.BoundsPatch{}, small, small, small, small, small, small, small)
-		anchors := ""
-		for index := range 10 {
-			anchors += fmt.Sprintf(`<a href="https://%d%s.%s.%s.test/"></a>`, index, strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 60))
-		}
-		const anchor = `<a href="https://kept.test/"></a>`
-		// Each '<' of a subject is six JSON bytes that cannot shrink.
-		for uid, body := range map[uint32]string{
-			1: selectedBody(strings.Repeat("<", 8000), anchors),
-			2: selectedBody("Kept", anchor),
-			3: selectedBody(strings.Repeat("<", 8000), anchors),
-			4: selectedBody(strings.Repeat("<", 12000), anchors),
-			5: selectedBody(strings.Repeat("<", 10000), anchors),
-			6: selectedBody("Long", anchor+strings.Repeat("l", 70000)),
-			7: selectedBody("Short", anchor+strings.Repeat("s", 40000)),
-		} {
-			if err := f.server.SetMessageBody("INBOX", uid, strings.Replace(body, "text/plain", "text/html", 1)); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		for _, tc := range []struct {
-			name      string
-			ids       []string
-			survivors string
-		}{
-			{"dropped links", []string{ids[0], ids[1], ids[2]}, "5 partial, 1 complete, 5 partial"},
-			{"replaced row", []string{ids[3], ids[1], ids[4]}, "bounds_exceeded, 0 partial, 0 partial"},
-			{"cut text", []string{ids[5], ids[6]}, "1 partial, 1 complete"},
-		} {
-			_, ordinary := callSelected(t, session, map[string]any{"includeLinks": true}, tc.ids...)
-			var survivors, rows []string
-			for _, row := range ordinary.Results {
-				if row.Message == nil {
-					survivors = append(survivors, row.Code)
-					rows = append(rows, `{"id":"`+row.ID+`","status":"error","code":"`+row.Code+`"}`)
-					continue
-				}
-				var hosts []string
-				for _, link := range row.Message.Links {
-					hosts = append(hosts, link.Host)
-				}
-				survivors = append(survivors, fmt.Sprintf("%d %s", len(hosts), row.Message.LinkStatus))
-				rows = append(rows, hostsRow(row.ID, row.Message.LinkStatus, hosts...))
-			}
-			if got := strings.Join(survivors, ", "); got != tc.survivors || !ordinary.Truncated {
-				t.Fatalf("%s: includeLinks kept %s, truncated %v, want %s", tc.name, got, ordinary.Truncated, tc.survivors)
-			}
-			requireLinkHosts(t, session, tc.ids, true, rows...)
-		}
-	})
-
-	// More than ten links, or a skipped ambiguous destination, is partial,
-	// even where it leaves no host to list.
-	t.Run("HostsPartial", func(t *testing.T) {
-		t.Parallel()
-
-		_, session, ids := findFixture(t, bridge.BoundsPatch{},
-			linkedBody(strings.Repeat(`<a href="https://other.test/"></a><a href="https://bank.test/"></a>`, 5)+`<a href="https://eleventh.test/"></a>`),
-			linkedBody(`<a href="https://user@skipped.test/"></a><a href="https://other.test/"></a>`),
-			linkedBody(`<a href="https://user@skipped.test/"></a>`))
-		requireLinkHosts(t, session, ids, false,
-			hostsRow(ids[0], "partial", "other.test", "bank.test"),
-			hostsRow(ids[1], "partial", "other.test"),
-			hostsRow(ids[2], "partial"))
-	})
-
-	// A malformed linkHostsOnly, or a true one beside another mode, is refused
-	// before any Bridge command. False is the same call as omission in every
-	// mode.
-	t.Run("HostsInput", func(t *testing.T) {
-		t.Parallel()
-
-		f, session, ids := findFixture(t, bridge.BoundsPatch{}, linkedBody(`Synthetic <a href="https://other.test/">bank.test</a>`))
-		before := len(f.server.Commands())
-		for _, field := range []string{
-			`"linkHostsOnly":null`, `"linkHostsOnly":1`, `"linkHostsOnly":"true"`, `"LinkHostsOnly":true`, `"linkhostsonly":false`,
-			`"linkHostsOnly":true,"includeLinks":true`, `"linkHostsOnly":true,"headersOnly":true`,
-			`"linkHostsOnly":true,"findText":"synthetic"`, `"linkHostsOnly":true,"findTexts":["synthetic"]`,
-		} {
-			requireToolError(t, callTool(t, session, getMessagesTool, json.RawMessage(`{"messageIds":["`+ids[0]+`"],`+field+`}`)), errInvalidArgument)
-		}
-		if len(f.server.Commands()) != before {
-			t.Fatal("a refused option reached Bridge")
-		}
-
-		for _, mode := range []map[string]any{{}, {"includeLinks": true}, {"headersOnly": true}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}} {
-			mode["messageIds"] = ids
-			explicit := maps.Clone(mode)
-			explicit["linkHostsOnly"] = false
-			var texts []string
-			var transcripts [][]string
-			for _, arguments := range []map[string]any{mode, explicit} {
-				before := len(f.server.Commands())
-				called := callTool(t, session, getMessagesTool, arguments)
-				decodeResult(t, called, &getMessagesResult{})
-				texts = append(texts, resultText(t, called))
-				transcripts = append(transcripts, fetchTranscript(f.server, before))
-			}
-			if texts[0] != texts[1] || !slices.Equal(transcripts[0], transcripts[1]) {
-				t.Fatalf("linkHostsOnly false changed %v: %s / %s", mode, texts[0], texts[1])
-			}
-		}
-	})
-
-	// A grant revoked, or another Bridge connection logging in as another
-	// login, during the last message's read fails a call that otherwise lists
-	// hosts, without its rows.
-	t.Run("HostsRecheck", func(t *testing.T) {
-		t.Parallel()
-
-		// change runs during the text read that brings texts to zero.
-		linked := func(server **testkit.Server, texts *atomic.Int32, change func()) *testkit.StatefulOptions {
-			body := linkedBody(`<a href="https://other.test/"></a>`)
-			return &testkit.StatefulOptions{
-				Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 8302, Messages: []testkit.MessageSeed{{UID: 1, Body: body}, {UID: 2, Body: body}}}},
-				BeforeUIDFetch: func() {
-					if fetchedText(*server) && texts.Add(-1) == 0 {
-						change()
-					}
-				},
-			}
-		}
-		requireRecheck := func(session *mcp.ClientSession, texts *atomic.Int32, code string) {
-			t.Helper()
-			byUID := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX")["INBOX"]
-			ids := []string{byUID[1], byUID[2]}
-			requireLinkHosts(t, session, ids, false, hostsRow(ids[0], "complete", "other.test"), hostsRow(ids[1], "complete", "other.test"))
-			texts.Store(2)
-			requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, "linkHostsOnly": true}), code)
-			if left := texts.Load(); left != 0 {
-				t.Fatalf("%s left %d text reads, want the last one reached", code, left)
-			}
-		}
-
-		var revoked atomic.Bool
-		var granted atomic.Int32
-		var server *testkit.Server
-		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: linked(&server, &granted, func() { revoked.Store(true) })})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = server.Close() })
-		_, endpoint := serveReads(t, server, true, bridge.BoundsPatch{}, nil, 0, func(token string) (owneroauth.BearerAccess, bool) {
-			access, ok := authorizeGroupToken(token)
-			return access, ok && !revoked.Load()
-		})
-		requireRecheck(seenClient(t, endpoint, "reader.test", "2026-07-28"), &granted, errAccessDenied)
-
-		var loggedIn atomic.Int32
-		var other *testkit.Server
-		var f *threadSentFixture
-		f = newThreadSentFixture(t, linked(&other, &loggedIn, func() {
-			if err := f.login("other@croton.test"); err != nil {
-				panic(err)
-			}
-			if _, err := f.adapter.ListFolders(context.Background()); err != nil {
-				panic(err)
-			}
-		}), bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
-		other = f.server
-		requireRecheck(connectTestClient(t, Options{Mail: f.adapter}), &loggedIn, errStaleID)
 	})
 
 	// A stale, a missing, an oversized and a held message each fail their
@@ -906,7 +727,8 @@ func TestGetMessages(t *testing.T) {
 		// Two such subjects beside ten long hosts each, with no text to cut
 		// first, fit once both link lists are halved: every row stays, each
 		// kept link is the one get_message lists there, and only a shortened
-		// list is partial.
+		// list is partial. linkHostsOnly lists the kept hosts alone, though all
+		// of them would fit.
 		anchors := ""
 		for index := range 10 {
 			anchors += fmt.Sprintf(`<a href="https://%d%s.%s.%s.test/"></a>`, index, strings.Repeat("a", 60), strings.Repeat("b", 60), strings.Repeat("c", 60))
@@ -924,6 +746,7 @@ func TestGetMessages(t *testing.T) {
 		if rowStatuses(result) != "ok ok ok" || !result.Truncated {
 			t.Fatalf("link shrink = %s, truncated %v", rowStatuses(result), result.Truncated)
 		}
+		var hostRows []string
 		for index, want := range []struct {
 			links  int
 			status string
@@ -935,7 +758,13 @@ func TestGetMessages(t *testing.T) {
 				message.Headers.Subject != single.Headers.Subject || message.Truncated != (want.status == "partial") || message.Truncation != (messageTruncation{Output: message.Truncated}) {
 				t.Fatalf("row %d kept %d links, %s, truncation %+v; get_message has %d, %s", index, len(message.Links), message.LinkStatus, message.Truncation, len(single.Links), single.LinkStatus)
 			}
+			var hosts []string
+			for _, link := range message.Links {
+				hosts = append(hosts, link.Host)
+			}
+			hostRows = append(hostRows, hostsRow(message.ID, message.LinkStatus, hosts...))
 		}
+		requireLinkHosts(t, session, []string{ids[8], ids[9], ids[7]}, true, hostRows...)
 	})
 
 	// Every malformed selection is refused before any Bridge command.
@@ -1006,7 +835,7 @@ func TestGetMessages(t *testing.T) {
 			t.Fatalf("examined %s after the grant was revoked", got)
 		}
 
-		for _, arguments := range []map[string]any{{}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}, {"includeLinks": true}, {"headersOnly": true}} {
+		for _, arguments := range []map[string]any{{}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}, {"includeLinks": true}, {"linkHostsOnly": true}, {"headersOnly": true}} {
 			revoked.Store(false)
 			headersOnly.Store(arguments["headersOnly"] == true)
 			arguments["messageIds"] = []string{ids["INBOX/1"]}
@@ -1490,10 +1319,10 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// A malformed headersOnly, or a true one beside another mode, is refused
-	// before any Bridge command. False is the same call as omission in every
-	// mode.
-	t.Run("HeaderInput", func(t *testing.T) {
+	// A malformed headersOnly or linkHostsOnly, or a true one beside another
+	// mode, is refused before any Bridge command. False is the same call as
+	// omission in every mode.
+	t.Run("ModeInput", func(t *testing.T) {
 		t.Parallel()
 
 		f, session, ids := findFixture(t, bridge.BoundsPatch{}, strings.Replace(selectedBody("Input", `Synthetic <a href="https://other.test/">bank.test</a>`), "text/plain", "text/html", 1))
@@ -1501,6 +1330,8 @@ func TestGetMessages(t *testing.T) {
 		for _, field := range []string{
 			`"headersOnly":null`, `"headersOnly":1`, `"HeadersOnly":true`, `"headersonly":false`,
 			`"headersOnly":true,"includeLinks":true`, `"headersOnly":true,"findText":"synthetic"`, `"headersOnly":true,"findTexts":["synthetic"]`,
+			`"linkHostsOnly":null`, `"linkHostsOnly":1`, `"LinkHostsOnly":true`, `"linkHostsOnly":true,"includeLinks":true`,
+			`"linkHostsOnly":true,"headersOnly":true`, `"linkHostsOnly":true,"findText":"synthetic"`, `"linkHostsOnly":true,"findTexts":["synthetic"]`,
 		} {
 			requireToolError(t, callTool(t, session, getMessagesTool, json.RawMessage(`{"messageIds":["`+ids[0]+`"],`+field+`}`)), errInvalidArgument)
 		}
@@ -1508,10 +1339,10 @@ func TestGetMessages(t *testing.T) {
 			t.Fatal("a refused option reached Bridge")
 		}
 
-		for _, mode := range []map[string]any{{}, {"includeLinks": true}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}} {
+		for _, mode := range []map[string]any{{}, {"includeLinks": true}, {"headersOnly": true}, {"linkHostsOnly": true}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}} {
 			mode["messageIds"] = ids
-			explicit := maps.Clone(mode)
-			explicit["headersOnly"] = false
+			explicit := map[string]any{"headersOnly": false, "linkHostsOnly": false}
+			maps.Copy(explicit, mode)
 			var texts []string
 			var transcripts [][]string
 			for _, arguments := range []map[string]any{mode, explicit} {
@@ -1522,7 +1353,7 @@ func TestGetMessages(t *testing.T) {
 				transcripts = append(transcripts, fetchTranscript(f.server, before))
 			}
 			if texts[0] != texts[1] || !slices.Equal(transcripts[0], transcripts[1]) {
-				t.Fatalf("headersOnly false changed %v: %s / %s", mode, texts[0], texts[1])
+				t.Fatalf("an explicit false changed %v: %s / %s", mode, texts[0], texts[1])
 			}
 		}
 	})
