@@ -1230,10 +1230,10 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 }
 
 // listAttachments projects one selected structure read, keeping only the
-// entries whose file name a nonempty attachmentName matches as search_mail
-// does. It never reads message metadata, headers or the body, and exposes no
-// transfer octets. It returns nil without an error when the adapter supplied no
-// usable identity.
+// entries whose file name contains attachmentName, as search_mail compares it;
+// an empty one keeps all. It never reads message metadata, headers or the body,
+// and exposes no transfer octets. It returns nil without an error when the
+// adapter supplied no usable identity.
 func listAttachments(ctx context.Context, deps Options, identifier, attachmentName string) (*listAttachmentsResult, error) {
 	structure, err := deps.Mail.GetMessageAttachmentStructure(ctx, identifier)
 	if err != nil {
@@ -1251,12 +1251,10 @@ func listAttachments(ctx context.Context, deps Options, identifier, attachmentNa
 	for index, entry := range structure.Attachments {
 		results[index].PartID = entry.PartID
 	}
-	if attachmentName != "" {
-		name := strings.ToLower(attachmentName)
-		results = slices.DeleteFunc(results, func(entry attachmentResult) bool {
-			return !strings.Contains(strings.ToLower(entry.Filename), name)
-		})
-	}
+	name := strings.ToLower(attachmentName)
+	results = slices.DeleteFunc(results, func(entry attachmentResult) bool {
+		return !strings.Contains(strings.ToLower(entry.Filename), name)
+	})
 	truncation := attachmentListTruncation{
 		MIMEParts:   structure.Truncation.MIMEParts,
 		MIMEDepth:   structure.Truncation.MIMEDepth,
