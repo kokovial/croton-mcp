@@ -762,7 +762,7 @@ func TestSimpleSendFiles(t *testing.T) {
 		send := bridge.WriteGroups{bridge.WriteGroupSend}
 		store := NewForwardPreviews(f.store.adapter)
 		store.Submission = p.config
-		stdio := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
+		stdio := framedClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
 		// The remote client connects over HTTPS through the owner's proxy.
 		target, err := url.Parse(forwardEndpoint(t, f, p.config, nil, authorizeGroupToken).URL)
 		requireForwardSetup(t, err)
