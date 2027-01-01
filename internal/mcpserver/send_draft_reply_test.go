@@ -111,9 +111,6 @@ func newLinkServer(t *testing.T, originals, drafts []string) *linkServer {
 
 	ids := func(mailbox string, count int) []string {
 		ids := make([]string, count)
-		if count == 0 {
-			return ids
-		}
 		var found wireSearch
 		callJSON(t, s.session, "search_mail", map[string]any{"mailbox": mailbox}, &found)
 		if len(found.Results) != count {
