@@ -120,6 +120,8 @@ type forwardFixture struct {
 	// when sourceFlagsFirst is set.
 	sourceHeader     string
 	sourceFlagsFirst bool
+	// dropSource closes the connection, once, at the next EXAMINE of INBOX.
+	dropSource bool
 
 	// seen is the message's \Seen flag, reported in its FLAGS. A FETCH of
 	// a section without PEEK, even under EXAMINE, or a STORE adding \Seen
@@ -379,6 +381,9 @@ func (f *forwardFixture) serve(conn net.Conn, session int) {
 			}
 		case authenticated:
 			response = f.reply(command)
+			if response == "DROP" {
+				return
+			}
 			if response == "BAD" {
 				fmt.Fprintf(conn, "%s BAD unexpected command\r\n", tag)
 				continue
@@ -481,6 +486,9 @@ func (f *forwardFixture) reply(command string) string {
 		return ""
 	case command == `LIST "" "*"`:
 		return f.listing
+	case command == "EXAMINE INBOX" && f.dropSource:
+		f.dropSource = false
+		return "DROP"
 	case command == `EXAMINE "Papierkorb"` && f.emptyTrash:
 		return fmt.Sprintf("* 0 EXISTS\r\n* OK [UIDVALIDITY %d] generation\r\n* OK [UIDNEXT 1] next\r\n", f.generation)
 	case command == `SELECT "Entw&APw-rfe"` && f.emptyDrafts:

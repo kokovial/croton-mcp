@@ -2395,9 +2395,10 @@ this: it cannot tell what the client showed.
 
 Over HTTP the call also needs `mail.read`, checked before Croton takes the
 write slot or sends any Bridge command, again once a session is held for the
-original, and again right before each request for its header; without it the
-call returns `access_denied`, even while another write is in progress. A send
-without `replyToMessageId` needs no `mail.read`. Stdio needs nothing more.
+original, before each Bridge command that looks it up or reads its header,
+and after the last; without it the call returns only `access_denied`, even
+while another write is in progress. A send without `replyToMessageId` needs
+no `mail.read`. Stdio needs nothing more.
 
 Croton first refuses, before any Bridge traffic, an ID it did not issue, with
 `stale_id`, and the draft itself or any other message in its mailbox, with

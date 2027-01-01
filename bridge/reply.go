@@ -37,15 +37,22 @@ const maxReplyMessageIDBytes = 998 - len("In-Reply-To: ")
 // raw header must carry exactly one Message-ID field holding one valid
 // msg-id, so a later duplicate cannot hide behind a first-value projection.
 // Only Subject and Message-ID are decoded. An admit that ctx carries under
-// WithReadAdmission must still pass before each FETCH of the header, a retry
-// included, or that FETCH is not sent.
+// WithReadAdmission must still pass before each of these commands, a retry or
+// replay included, or that command is not sent.
 func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) (ReplyParent, error) {
 	return adapter.readReplyParent(ctx, "read_reply_parent", identifier, false)
 }
 
-// admitFetchKey makes fetchSection rerun the admit that ctx carries before
-// each FETCH.
-type admitFetchKey struct{}
+type admitCommandsKey struct{}
+
+// commandAdmitted reports CodeAccessDenied when ctx asks for the admit it
+// carries to pass before each command of a read and it no longer does.
+func commandAdmitted(ctx context.Context) error {
+	if ctx.Value(admitCommandsKey{}) != nil && !ReadAdmitted(ctx) {
+		return errorCode(CodeAccessDenied)
+	}
+	return nil
+}
 
 // ReadReplyAllParent is ReadReplyParent that also projects the expected
 // reply-all envelope from the same header and the login that read it (see
@@ -61,16 +68,16 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 	}
 
 	limit := adapter.config.Bounds.MaxHeaderBytes
+	// preview_reply_all, the only other read with an admit, rechecks it only
+	// after the header.
+	if !all {
+		ctx = context.WithValue(ctx, admitCommandsKey{}, true)
+	}
 	var parent ReplyParent
 	err = adapter.execute(ctx, operation, func(ctx context.Context, worker *bridgeWorker) error {
 		session := worker.session
 		if err := id.checkUID(ctx, worker); err != nil {
 			return err
-		}
-		// preview_reply_all, the only other read with an admit, rechecks it
-		// after the header instead.
-		if !all {
-			ctx = context.WithValue(ctx, admitFetchKey{}, true)
 		}
 
 		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit, nil)

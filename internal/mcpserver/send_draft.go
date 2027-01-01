@@ -146,11 +146,14 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 		}
 	}
 	if code == "" && in.ReplyTo != nil {
-		// The bearer can lapse while this read waits for a session or looks
-		// up the UID. Under WithSelection an original gone from a mailbox
-		// left empty is stale, not a refused search.
+		// The bearer can lapse while this read waits for a session or for any
+		// reply, and then nothing it found, a code included, is used. Under
+		// WithSelection an original gone from a mailbox left empty is stale,
+		// not a refused search.
 		parent, err := mail.ReadReplyParent(bridge.WithSelection(bridge.WithReadAdmission(ctx, mayRead)), *in.ReplyTo)
 		switch {
+		case !mayRead():
+			code = errAccessDenied
 		case err != nil:
 			code = mapAdapterError(err)
 		case parent.Login != message.Login || parent.ConnectionClosed != closed:

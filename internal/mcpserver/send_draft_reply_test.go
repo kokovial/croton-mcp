@@ -108,6 +108,9 @@ func newLinkServer(t *testing.T, fault string, originals, drafts []string) *link
 
 	ids := func(mailbox string, count int) []string {
 		ids := make([]string, count)
+		if count == 0 {
+			return ids
+		}
 		var found wireSearch
 		callJSON(t, s.session, "search_mail", map[string]any{"mailbox": mailbox}, &found)
 		if len(found.Results) != count {
@@ -250,10 +253,13 @@ func TestSendDraftReply(t *testing.T) {
 		s := newLinkServer(t, "", []string{
 			original("Message-ID: " + replyParent + "\r\n"),
 			original(""),
+			original("Message-ID: original@sender.test\r\n"),
+			original("Message-ID: " + replyParent + "\r\nMessage-ID: <second@sender.test>\r\n"),
+			original("Message-ID: " + replyParent + " <second@sender.test>\r\n"),
 			original("Message-ID: " + internalParent + "\r\n"),
 			original("Message-ID: <gone@sender.test>\r\n"),
 		}, []string{draft, draft})
-		requireForwardSetup(t, s.RemoveMessage("INBOX", 4))
+		requireForwardSetup(t, s.RemoveMessage("INBOX", 7))
 		args := sendDraftArgs(s.drafts[0], forwardTo, draftSubject, draftText)
 		refuse := func(args map[string]any, code string, traffic bool) {
 			t.Helper()
@@ -274,7 +280,7 @@ func TestSendDraftReply(t *testing.T) {
 		for _, id := range s.drafts {
 			refuse(linked(args, id), errUnsupported, false)
 		}
-		for index, code := range []string{errUnsupported, errUnsupported, errStaleID} {
+		for index, code := range []string{errUnsupported, errUnsupported, errUnsupported, errUnsupported, errUnsupported, errStaleID} {
 			refuse(linked(args, s.originals[index+1]), code, true)
 		}
 
@@ -310,7 +316,10 @@ func TestSendDraftReply(t *testing.T) {
 		requireRemoteOutcome(t, callTool(t, s.session, sendDraftTool, linked(args, s.originals[0])), "accepted")
 		requireLinks(t, (<-s.peer.deliveries).message, replyParent)
 
-		// IDs never outlive a session of another login.
+		// IDs never outlive their generation, or a session of another login.
+		requireForwardSetup(t, s.ReplaceUIDValidity("INBOX", 4242))
+		refuse(linked(args, s.originals[0]), errStaleID, true)
+		requireForwardSetup(t, s.ReplaceUIDValidity("INBOX", 1001))
 		_, closed, err = s.adapter.Sender(t.Context())
 		requireForwardSetup(t, err)
 		between(errStaleID, func() {
@@ -333,20 +342,20 @@ func TestSendDraftReply(t *testing.T) {
 	})
 
 	// Over HTTP the original needs mail.read beside either send grant, before
-	// the write slot and any Bridge traffic, again once a session is held for
-	// it and again before each FETCH of its header.
+	// the write slot and any Bridge traffic, again before each command of its
+	// read and again after the last.
 	t.Run("Access", func(t *testing.T) {
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		f.locked(func() { f.sourceHeader = replyAllHeader })
 		p := newSMTPPeer(t, "", "")
 		grant := grantAccess(owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true})
-		// revokeAt, when set, ends the read grant while it ends the Bridge
-		// commands so far.
+		// revokeAt, when set, ends the read grant once Bridge has been sent
+		// those commands.
 		var revokeAt atomic.Value
 		revokeAt.Store("")
 		access := func(token string) (owneroauth.BearerAccess, bool) {
 			f.locked(func() {
-				if at := revokeAt.Load().(string); at != "" && strings.HasSuffix(strings.Join(commandLines(f.log), "\n"), at) {
+				if at := revokeAt.Load().(string); at != "" && strings.Contains(strings.Join(commandLines(f.log), "\n"), at) {
 					token = strings.TrimPrefix(token, "mail.read,")
 				}
 			})
@@ -361,11 +370,28 @@ func TestSendDraftReply(t *testing.T) {
 			requireToolError(t, callTool(t, sender, sendDraftTool, linked(args, f.id)), errAccessDenied)
 			f.requireNoBridge(t, "a linked send without mail.read")
 
-			// Revoked at any point, the original's next command is not sent. The
-			// last is the retry of a header that a FLAGS update displaced.
-			selected := draftRead + "\nEXAMINE INBOX\nUID SEARCH UID 1"
-			for _, last := range []string{draftRead, selected, selected + "\nUID FETCH 1 (UID BODY.PEEK[HEADER])"} {
-				f.locked(func() { f.sourceFlagsFirst = strings.HasSuffix(last, "[HEADER])") })
+			// Revoked while any reply is pending, the original's next command is
+			// not sent, nor is the replay of a lost EXAMINE or the retry of a
+			// header that a FLAGS update displaced. A header read is not used, and
+			// one that cannot be linked does not say so.
+			examined := draftRead + "\nEXAMINE INBOX"
+			searched := examined + "\nUID SEARCH UID 1"
+			fetched := searched + "\nUID FETCH 1 (UID BODY.PEEK[HEADER])"
+			for _, tc := range []struct {
+				last             string
+				lost, flagsFirst bool
+				header           string
+			}{
+				{last: draftRead, header: replyAllHeader},
+				{last: examined, header: replyAllHeader},
+				{last: examined, lost: true, header: replyAllHeader},
+				{last: searched, header: replyAllHeader},
+				{last: fetched, header: "Subject: Status\r\n\r\n"},
+				{last: fetched, flagsFirst: true, header: replyAllHeader},
+				{last: fetched, header: replyAllHeader},
+			} {
+				last := tc.last
+				f.locked(func() { f.dropSource, f.sourceFlagsFirst, f.sourceHeader = tc.lost, tc.flagsFirst, tc.header })
 				revokeAt.Store(last)
 				requireToolError(t, callTool(t, reader, sendDraftTool, linked(args, f.id)), errAccessDenied)
 				revokeAt.Store("")
