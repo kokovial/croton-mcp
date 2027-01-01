@@ -36,7 +36,9 @@ const maxReplyMessageIDBytes = 998 - len("In-Reply-To: ")
 // selection must come from the account still authenticated. The complete
 // raw header must carry exactly one Message-ID field holding one valid
 // msg-id, so a later duplicate cannot hide behind a first-value projection.
-// Only Subject and Message-ID are decoded.
+// Only Subject and Message-ID are decoded. An admit that ctx carries under
+// WithReadAdmission must still pass once the UID is confirmed, or the header
+// is not read.
 func (adapter *Adapter) ReadReplyParent(ctx context.Context, identifier string) (ReplyParent, error) {
 	return adapter.readReplyParent(ctx, "read_reply_parent", identifier, false)
 }
@@ -60,6 +62,11 @@ func (adapter *Adapter) readReplyParent(ctx context.Context, operation, identifi
 		session := worker.session
 		if err := id.checkUID(ctx, worker); err != nil {
 			return err
+		}
+		// preview_reply_all, the only other read with an admit, rechecks it
+		// after the header instead.
+		if !all && !ReadAdmitted(ctx) {
+			return errorCode(CodeAccessDenied)
 		}
 
 		raw, err := session.fetchMIMEHeader(ctx, id.UID, nil, limit, nil)

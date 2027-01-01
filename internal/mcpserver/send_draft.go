@@ -99,19 +99,7 @@ func draftFilesSchema() json.RawMessage {
 // draft's session once the draft matches; an original that cannot be linked
 // refuses the send.
 func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConfig, args json.RawMessage, audit *Auditor) *mcp.CallToolResult {
-	var in sendDraftInput
-	var message forwardPreview
-	code := errInvalidArgument
-	decoded := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in)
-	format, known := normalPlainFormat(in.Format)
-	if decoded && exactFields(args, "messageId", "to", "cc", "subject", "text", "attachments", "from", "format", "replyToMessageId") &&
-		validMessageIdentifier(in.MessageID) && in.To != nil && validSender(in.From) && known &&
-		(in.ReplyTo == nil || validMessageIdentifier(*in.ReplyTo)) {
-		message, code = draftMessage(args, createDraftInput{To: in.To, Cc: in.Cc, Subject: in.Subject, Text: in.Text})
-	}
-	if code == "" {
-		code = approvedFiles(args, in.Attachments)
-	}
+	in, message, format, code := checkSendDraft(args)
 	if code == "" && mail == nil {
 		code = errUnavailable
 	}
@@ -158,8 +146,10 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 		}
 	}
 	if code == "" && in.ReplyTo != nil {
-		// The bearer can lapse while this read waits for a session.
-		parent, err := mail.ReadReplyParent(bridge.WithReadAdmission(ctx, mayRead), *in.ReplyTo)
+		// The bearer can lapse while this read waits for a session or looks
+		// up the UID. Under WithSelection an original gone from a mailbox
+		// left empty is stale, not a refused search.
+		parent, err := mail.ReadReplyParent(bridge.WithSelection(bridge.WithReadAdmission(ctx, mayRead)), *in.ReplyTo)
 		switch {
 		case err != nil:
 			code = mapAdapterError(err)
@@ -184,6 +174,25 @@ func sendDraft(ctx context.Context, mail *bridge.Adapter, cfg bridge.ForwardConf
 		return draftSizeError(len(wire))
 	}
 	return submitFrozen(ctx, sendDraftTool, mail, cfg, message, wire, closed, nil, audit)
+}
+
+// checkSendDraft strictly decodes and checks send_draft arguments before any
+// I/O. It returns the message they approve, with no From, files, HTML or
+// Parent yet, and its format.
+func checkSendDraft(args json.RawMessage) (sendDraftInput, forwardPreview, string, string) {
+	var in sendDraftInput
+	decoded := strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in)
+	format, known := normalPlainFormat(in.Format)
+	if !decoded || !exactFields(args, "messageId", "to", "cc", "subject", "text", "attachments", "from", "format", "replyToMessageId") ||
+		!validMessageIdentifier(in.MessageID) || in.To == nil || !validSender(in.From) || !known ||
+		in.ReplyTo != nil && !validMessageIdentifier(*in.ReplyTo) {
+		return in, forwardPreview{}, format, errInvalidArgument
+	}
+	message, code := draftMessage(args, createDraftInput{To: in.To, Cc: in.Cc, Subject: in.Subject, Text: in.Text})
+	if code == "" {
+		code = approvedFiles(args, in.Attachments)
+	}
+	return in, message, format, code
 }
 
 // normalPlainFormat returns the approved format, normal when absent, and

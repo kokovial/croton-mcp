@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"mime"
@@ -45,6 +46,16 @@ func requireLinks(t *testing.T, message, parent string) {
 	}
 }
 
+// requireOneSlot requires the sends so far to have spent one of the two slots
+// peer was given.
+func requireOneSlot(t *testing.T, peer *smtpPeer) {
+	t.Helper()
+	if forwardpolicy.ReserveQuota(t.Context(), peer.config, forwardLogin) != nil ||
+		forwardpolicy.ReserveQuota(t.Context(), peer.config, forwardLogin) != forwardpolicy.ErrLimit {
+		t.Fatal("the send did not spend exactly one of two slots")
+	}
+}
+
 // linkServer serves originals in INBOX and drafts in the localized Drafts
 // mailbox, each from UID 1.
 type linkServer struct {
@@ -69,7 +80,7 @@ func newLinkServer(t *testing.T, originals, drafts []string) *linkServer {
 	}
 	s := &linkServer{peer: newSMTPPeer(t, "", "")}
 	var err error
-	s.Server, err = testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Move: true, UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
+	s.Server, err = testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Move: true, UIDPlus: true, MaxAppendBytes: 4096, RefuseEmptyUIDSearch: true, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX", Messages: seed(originals)},
 		{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100, Messages: seed(drafts)},
 		{Name: "Papierkorb", Attributes: []string{`\Trash`}},
@@ -109,9 +120,15 @@ func newLinkServer(t *testing.T, originals, drafts []string) *linkServer {
 	return s
 }
 
+// commandsAfter returns the commands past the first seen, without the idle
+// checks before a session is reused.
+func (s *linkServer) commandsAfter(seen int) []testkit.Command {
+	return slices.DeleteFunc(s.Commands()[seen:], func(c testkit.Command) bool { return c.Name == "NOOP" || c.Name == "CAPABILITY" })
+}
+
 func TestSendDraftReply(t *testing.T) {
-	// A draft saved and then edited under another subject answers the one of
-	// two same-subject originals that the caller selects.
+	// A draft saved, edited under another subject and reopened answers the one
+	// of two same-subject originals that the caller selects.
 	t.Run("Edited", func(t *testing.T) {
 		original := func(id string) string {
 			return "From: Sender <source@sender.test>\r\nTo: owner@bridge.test\r\nSubject: Status\r\nMessage-ID: " + id + "\r\n" +
@@ -128,16 +145,35 @@ func TestSendDraftReply(t *testing.T) {
 		edit := editReceiptArgs(saved, subject, text)
 		edit["to"], edit["cc"] = to, cc
 		id := requireEditReceipt(t, callTool(t, s.session, editDraftTool, edit), bridge.OutcomeApplied, "")
+		var reopened getMessageResult
+		callJSON(t, s.session, "get_message", map[string]any{"messageId": id}, &reopened)
+		if reopened.Headers.Subject != subject {
+			t.Fatalf("reopened subject = %q", reopened.Headers.Subject)
+		}
 
 		args := sendDraftArgs(id, "", subject, text)
 		args["to"], args["cc"], args["format"] = to, cc, "plain"
-		before := s.Snapshot()
+		before, seen := s.Snapshot(), len(s.Commands())
 		requireRemoteOutcome(t, callTool(t, s.session, sendDraftTool, linked(args, s.originals[1])), "accepted")
+
+		// The original is read last, by its header alone, and nothing changes.
+		var sentCommands []string
+		for _, c := range s.commandsAfter(seen) {
+			_, command, _ := strings.Cut(strings.TrimSpace(c.Raw), " ")
+			sentCommands = append(sentCommands, command)
+		}
+		read := []string{"EXAMINE INBOX", "UID SEARCH UID 2", "UID FETCH 2 (UID BODY.PEEK[HEADER])"}
+		if n := len(sentCommands) - len(read); n < 0 || !slices.Equal(sentCommands[n:], read) || slices.Contains(sentCommands[:n], read[0]) {
+			t.Fatalf("Bridge commands = %q, want them to end with one read %q", sentCommands, read)
+		}
 		if !reflect.DeepEqual(s.Snapshot(), before) {
 			t.Fatal("the send changed a flag, the draft or the original")
 		}
 
 		got := <-s.peer.deliveries
+		if s.peer.connections.Load() != 1 || s.peer.data.Load() != 1 || len(s.peer.deliveries) != 0 {
+			t.Fatal("expected one DATA")
+		}
 		if got.to != rcptLines(slices.Concat(to, cc)...) {
 			t.Fatalf("SMTP envelope %q differs from the approved addresses", got.to)
 		}
@@ -159,7 +195,7 @@ func TestSendDraftReply(t *testing.T) {
 		f, id := partsFixture(t, filePart("report.pdf", "application/pdf", report), filePart("notes.txt", "text/plain", notes))
 		f.locked(func() { f.sourceHeader = replyAllHeader })
 		p := newSMTPPeer(t, "", "")
-		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 3))
 		session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "all.test", "2026-07-28")
 		files := listFingerprints(t, session, id)
 		f.takeLog()
@@ -168,12 +204,16 @@ func TestSendDraftReply(t *testing.T) {
 		requireToolError(t, callTool(t, session, sendDraftTool, linked(sendPartsArgs(id, files[:1]), f.id)), errInvalidArgument)
 		f.requireInspectionReads(t, "1", "2", "3")
 
-		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, linked(sendPartsArgs(id, files), f.id)), "accepted")
-		f.requireNoWrite(t)
-		got := <-p.deliveries
-		requireFiles(t, requireMixedParts(t, got.message, true, forwardTo),
-			[]sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}})
-		requireLinks(t, got.message, replyParent)
+		for _, format := range []string{"normal", "plain"} {
+			args := sendPartsArgs(id, files)
+			args["format"] = format
+			requireRemoteOutcome(t, callTool(t, session, sendDraftTool, linked(args, f.id)), "accepted")
+			f.requireNoWrite(t)
+			got := <-p.deliveries
+			requireFiles(t, requireMixedParts(t, got.message, format == "normal", forwardTo),
+				[]sentFile{{"report.pdf", "application/pdf", report}, {"notes.txt", "text/plain", notes}})
+			requireLinks(t, got.message, replyParent)
+		}
 
 		// The largest file that fits unlinked leaves no room for the links.
 		fields, _ := fileHeaders("large.bin", "application/octet-stream")
@@ -191,10 +231,10 @@ func TestSendDraftReply(t *testing.T) {
 		f.takeLog()
 		requireOversize(t, callTool(t, session, sendDraftTool, linked(args, f.id)), base+base64WireLen(size)+links)
 		f.requireNoWrite(t)
-		if p.connections.Load() != 1 {
+		if p.connections.Load() != 2 {
 			t.Fatal("a message over the limit reached SMTP")
 		}
-		// No refusal spent the last of two slots.
+		// No refusal spent the last of three slots.
 		requireRemoteOutcome(t, callTool(t, session, sendDraftTool, args), "accepted")
 	})
 
@@ -218,14 +258,15 @@ func TestSendDraftReply(t *testing.T) {
 			t.Helper()
 			seen := len(s.Commands())
 			requireToolError(t, callTool(t, s.session, sendDraftTool, args), code)
-			// Idle checks before a session is reused are not the send's.
-			sent := slices.DeleteFunc(s.Commands()[seen:], func(c testkit.Command) bool { return c.Name == "NOOP" || c.Name == "CAPABILITY" })
-			if (len(sent) != 0) != traffic {
+			if sent := s.commandsAfter(seen); (len(sent) != 0) != traffic {
 				t.Fatalf("the refused send reached Bridge with %v", sent)
 			}
 		}
 
-		for _, malformed := range []any{nil, "", 1, strings.Repeat("m", maxMessageIDArgumentBytes+1)} {
+		miscased := maps.Clone(args)
+		miscased["ReplyToMessageId"] = s.originals[0]
+		refuse(miscased, errInvalidArgument, false)
+		for _, malformed := range []any{nil, "", 1, []string{s.originals[0]}, strings.Repeat("m", maxMessageIDArgumentBytes+1)} {
 			refuse(linked(args, malformed), errInvalidArgument, false)
 		}
 		refuse(linked(args, replyParent), errStaleID, false)
@@ -278,39 +319,93 @@ func TestSendDraftReply(t *testing.T) {
 		if s.peer.connections.Load() != 1 {
 			t.Fatal("a refused original reached SMTP")
 		}
+
+		// Bridge refuses a UID SEARCH in the mailbox that its last message left.
+		s = newLinkServer(t, []string{original("Message-ID: " + replyParent + "\r\n")}, []string{draft})
+		requireForwardSetup(t, s.RemoveMessage("INBOX", 1))
+		refuse(linked(sendDraftArgs(s.drafts[0], forwardTo, draftSubject, draftText), s.originals[0]), errStaleID, true)
+		requireNoSMTP(t, s.peer, "an original gone from an emptied mailbox")
 	})
 
-	// Over HTTP the original needs mail.read beside the send grant, before any
-	// Bridge traffic and again once a session is held for it.
+	// Over HTTP the original needs mail.read beside either send grant, before
+	// the write slot and any Bridge traffic, again once a session is held for
+	// it and again before its header is read.
 	t.Run("Access", func(t *testing.T) {
 		f, id := draftSendFixture(t, bridge.BoundsPatch{})
 		f.locked(func() { f.sourceHeader = replyAllHeader })
 		p := newSMTPPeer(t, "", "")
-		// revoked ends the read grant once the draft's text has been read.
-		var revoked atomic.Bool
+		grant := grantAccess(owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true})
+		// revokeAt, when set, ends the read grant while it ends the Bridge
+		// commands so far.
+		var revokeAt atomic.Value
+		revokeAt.Store("")
 		access := func(token string) (owneroauth.BearerAccess, bool) {
 			f.locked(func() {
-				if revoked.Load() && len(f.log) != 0 && strings.Contains(f.log[len(f.log)-1].command, "BODY.PEEK[1]") {
+				if at := revokeAt.Load().(string); at != "" && strings.HasSuffix(strings.Join(commandLines(f.log), "\n"), at) {
 					token = strings.TrimPrefix(token, "mail.read,")
 				}
 			})
-			return grantAccess(owneroauth.Settings{RemoteWrites: true, ExplicitWrites: true, RemoteForward: true})(token)
+			return grant(token)
 		}
 		server := forwardEndpoint(t, f, p.config, nil, access)
 		args := sendDraftArgs(id, forwardTo, draftSubject, draftText)
-		sender, reader := seenClient(t, server, "mail.send", "2026-07-28"), seenClient(t, server, "mail.read,mail.send", "2026-07-28")
-		requireToolError(t, callTool(t, sender, sendDraftTool, linked(args, f.id)), errAccessDenied)
-		f.requireNoBridge(t, "a linked send without mail.read")
+		draftRead := fmt.Sprintf("UID FETCH 1 (UID BODY.PEEK[1]<0.%d>)", len(f.body)+1)
+		scopes := []string{"mail.send", "mail.send.messages"}
+		for index, scope := range scopes {
+			sender, reader := seenClient(t, server, scope, "2026-07-28"), seenClient(t, server, "mail.read,"+scope, "2026-07-28")
+			requireToolError(t, callTool(t, sender, sendDraftTool, linked(args, f.id)), errAccessDenied)
+			f.requireNoBridge(t, "a linked send without mail.read")
 
-		revoked.Store(true)
-		requireToolError(t, callTool(t, reader, sendDraftTool, linked(args, f.id)), errAccessDenied)
-		revoked.Store(false)
-		f.requireDraftReads(t, 1)
-		requireNoSMTP(t, p, "a linked send without mail.read")
+			// Revoked at either point, the original's next command is not sent.
+			for _, last := range []string{draftRead, draftRead + "\nEXAMINE INBOX\nUID SEARCH UID 1"} {
+				revokeAt.Store(last)
+				requireToolError(t, callTool(t, reader, sendDraftTool, linked(args, f.id)), errAccessDenied)
+				revokeAt.Store("")
+				if log, _ := f.takeLog(); !strings.HasSuffix(strings.Join(commandLines(log), "\n"), last) {
+					t.Fatalf("Bridge commands = %q, want them to end with %q", commandLines(log), last)
+				}
+			}
+			if p.connections.Load() != int32(2*index) {
+				t.Fatal("a linked send without mail.read reached SMTP")
+			}
 
-		requireRemoteOutcome(t, callTool(t, sender, sendDraftTool, args), "accepted")
-		f.requireDraftReads(t, 1)
-		requireRemoteOutcome(t, callTool(t, reader, sendDraftTool, linked(args, f.id)), "accepted")
+			requireRemoteOutcome(t, callTool(t, sender, sendDraftTool, args), "accepted")
+			f.requireDraftReads(t, 1)
+			requireRemoteOutcome(t, callTool(t, reader, sendDraftTool, linked(args, f.id)), "accepted")
+			f.requireNoWrite(t)
+			<-p.deliveries
+			requireLinks(t, (<-p.deliveries).message, replyParent)
+		}
+
+		// The refusal does not wait on the write slot, which another send holds
+		// here until SMTP replies.
+		slow := newSMTPPeer(t, "", holdFinalReply)
+		server = forwardEndpoint(t, f, slow.config, nil, grant)
+		holder := seenClient(t, server, "mail.send", "2026-07-28")
+		sent := make(chan *mcp.CallToolResult, 1)
+		go func() {
+			result, _ := holder.CallTool(context.Background(), &mcp.CallToolParams{Name: sendDraftTool, Arguments: args})
+			sent <- result
+		}()
+		waitFor(t, slow.text, "the first send reaching SMTP")
+		f.takeLog()
+		var contended, busy []*mcp.CallToolResult
+		for _, scope := range scopes {
+			sender := seenClient(t, server, scope, "2026-07-28")
+			contended = append(contended, callTool(t, sender, sendDraftTool, linked(args, f.id)))
+			busy = append(busy, callTool(t, sender, sendDraftTool, args))
+		}
+		close(slow.finalReply)
+		result := <-sent
+		for index := range scopes {
+			requireToolError(t, contended[index], errAccessDenied)
+			requireToolError(t, busy[index], errBusy)
+		}
+		f.requireNoBridge(t, "a contended send")
+		if result == nil {
+			t.Fatal("the first send failed")
+		}
+		requireRemoteOutcome(t, result, "accepted")
 	})
 
 	// The original's own addresses never join the envelope or headers, and a
@@ -321,6 +416,7 @@ func TestSendDraftReply(t *testing.T) {
 				f, id := draftSendFixture(t, bridge.BoundsPatch{})
 				f.locked(func() { f.sourceHeader = replyAllHeader })
 				p := newSMTPPeer(t, "", fault)
+				requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 2))
 				var audit auditLog
 				session := seenClient(t, forwardEndpoint(t, f, p.config, audit.Auditor(), authorizeGroupToken), "all.test", "2026-07-28")
 				requireRemoteOutcome(t, callTool(t, session, sendDraftTool, linked(sendDraftArgs(id, forwardTo, draftSubject, draftText), f.id)), outcome)
@@ -330,6 +426,7 @@ func TestSendDraftReply(t *testing.T) {
 				if p.connections.Load() != 1 || p.data.Load() != 1 || len(p.deliveries) != 0 {
 					t.Fatal("expected exactly one SMTP transaction")
 				}
+				requireOneSlot(t, p)
 				if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(forwardTo) {
 					t.Fatalf("SMTP envelope %q, %q differs from the approved draft", got.from, got.to)
 				}

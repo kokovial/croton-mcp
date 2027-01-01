@@ -2393,10 +2393,11 @@ Before a linked send, the client shows the user the original and the exact
 draft together and asks for approval of that send. Croton does not enforce
 this: it cannot tell what the client showed.
 
-Over HTTP the call also needs `mail.read`, checked before any Bridge traffic
-and again before the original is read; without it the call returns
-`access_denied`. A send without `replyToMessageId` needs no `mail.read`.
-Stdio needs nothing more.
+Over HTTP the call also needs `mail.read`, checked before Croton takes the
+write slot or sends any Bridge command, again once a session is held for the
+original, and again right before its header is read; without it the call
+returns `access_denied`, even while another write is in progress. A send
+without `replyToMessageId` needs no `mail.read`. Stdio needs nothing more.
 
 Croton first refuses, before any Bridge traffic, an ID it did not issue, with
 `stale_id`, and the draft itself or any other message in its mailbox, with
@@ -2412,10 +2413,10 @@ quota slot is spent, with only an error code:
 
 | Code | Original |
 | --- | --- |
-| `stale_id` | gone, or its ID is stale or from before the session reopened as another login |
+| `stale_id` | gone, even when that left its mailbox empty, or its ID is stale or from before the session reopened as another login |
 | `unsupported` | in Drafts, or with no `Message-ID`, more than one or a malformed one, or with one that contains `protonmail.internalid`, [Bridge's internal reference](#reply_mail), or with a `Subject` that cannot be decoded |
 | `bounds_exceeded` | with a header over the limits of `reply_mail` |
-| `unavailable` | read on another session than the draft, as after a reconnect or, with `bounds.readSessions` above 1, beside another read, or with a header that could not be read |
+| `unavailable` | read on another session than the draft, as after a reconnect or, with `bounds.readSessions` above 1, beside another read, or in a mailbox that cannot be opened, such as a deleted one, or with a header that could not be read |
 | `timed_out` | not read within `imap.commandTimeoutMs` |
 
 `send_draft` never sends such a draft unlinked instead. For Bridge's internal
