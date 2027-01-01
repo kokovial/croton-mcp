@@ -956,8 +956,6 @@ is empty:
 ```
 
 - `get_messages` takes at most ten IDs per call, so split a longer page.
-- Cursors work in either mode: pass `nextCursor` back with the same mailbox and
-  filters, with or without `idsOnly`.
 - `truncated: true` or `attachmentNamesIncomplete: true` means matches may be
   missing, even when `messageIds` is `[]`.
 - An ID is a private reference to one message, not approval to act on it.
