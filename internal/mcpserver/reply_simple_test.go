@@ -49,11 +49,9 @@ func requireSimpleText(t *testing.T, label, plain, html, text, want string) {
 	}
 }
 
-// TestSimpleReplies sends format simple from every immediate reply over
-// framed stdio and HTTPS, which both offer it: the approved text and its
-// fixed lists and bold lines, alone or before the selected files, under the
-// parent's subject and thread links and with nothing of its body. It refuses
-// a reply that only its HTML pushes over the encoded limit.
+// TestSimpleReplies sends format simple from every immediate reply over both
+// transports, which offer it: the approved text and its fixed lists and bold
+// lines, alone or before the selected files, with nothing of the parent's body.
 func TestSimpleReplies(t *testing.T) {
 	// fixture serves simpleParentBody as the inline HTML section 1 of the
 	// parent, which a read of it would return, before the PDF and the PNG.

@@ -2128,8 +2128,9 @@ default, the text and its literal HTML alternative, with `simple`, the text
 and its rendered HTML alternative, and with `plain`, the text alone, as the
 tool sent every reply before. Before the call, the client shows the user the
 exact text and the format. Croton sends what the call holds without a
-confirmation of its own. Subject, `In-Reply-To`, `References`, the login, the session and their failures are those of `reply_mail`, including
-sending unlinked, with `"threaded":false` in the result, when the selected
+confirmation of its own. Subject, `In-Reply-To`, `References`, the login, the
+session and their failures are those of `reply_mail`, including sending
+unlinked, with `"threaded":false` in the result, when the selected
 `Message-ID` contains `protonmail.internalid`. With
 `partIds`, the header is the same, but the body is instead the
 [`reply_mail_with_attachments`](#reply_mail_with_attachments)
