@@ -166,6 +166,27 @@ func hostsRow(id, linkStatus string, hosts ...string) string {
 	return `{"id":"` + id + `","status":"ok","linkStatus":"` + linkStatus + `","hosts":[` + strings.Join(quoted, ",") + `]}`
 }
 
+// requireExcerpts calls get_messages with term and includeMatchExcerpt and
+// requires exactly these rows and truncated, so no other field of any message.
+func requireExcerpts(t *testing.T, session *mcp.ClientSession, term string, ids []string, truncated bool, rows ...string) {
+	t.Helper()
+	want := fmt.Sprintf(`{"results":[%s],"truncated":%t}`, strings.Join(rows, ","), truncated)
+	called := callTool(t, session, getMessagesTool, map[string]any{"messageIds": ids, "findText": term, "includeMatchExcerpt": true})
+	if got := resultText(t, called); called.IsError || got != want {
+		t.Fatalf("excerpts of %.40q = %.2000s, want %.2000s", term, got, want)
+	}
+}
+
+// excerptRow is the found row includeMatchExcerpt returns for id.
+func excerptRow(id, excerpt string, truncated bool) string {
+	return fmt.Sprintf(`{"id":"%s","status":"ok","textMatch":"found","matchExcerpt":"%s","excerptTruncated":%t}`, id, excerpt, truncated)
+}
+
+// matchRow is the ok row findText returns for id without an excerpt.
+func matchRow(id, match string) string {
+	return `{"id":"` + id + `","status":"ok","textMatch":"` + match + `"}`
+}
+
 // linkedBody is a synthetic HTML message holding body.
 func linkedBody(body string) string {
 	return linkSeed(1, "Content-Type: text/html; charset=utf-8\r\n", body).Body
@@ -926,7 +947,7 @@ func TestGetMessages(t *testing.T) {
 			t.Fatalf("examined %s after the grant was revoked", got)
 		}
 
-		for _, arguments := range []map[string]any{{}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}, {"includeLinks": true}, {"linkHostsOnly": true}, {"headersOnly": true}} {
+		for _, arguments := range []map[string]any{{}, {"findText": "synthetic"}, {"findText": "synthetic", "includeMatchExcerpt": true}, {"findTexts": []string{"synthetic", "absent"}}, {"includeLinks": true}, {"linkHostsOnly": true}, {"headersOnly": true}} {
 			revoked.Store(false)
 			headersOnly.Store(arguments["headersOnly"] == true)
 			arguments["messageIds"] = []string{ids["INBOX/1"]}
@@ -972,32 +993,35 @@ func TestGetMessages(t *testing.T) {
 
 	// Another Bridge connection that logs in as another login during the last
 	// message's read, with no later session to refuse, fails the call without
-	// its rows.
+	// its rows, or a passage from them.
 	t.Run("OtherLogin", func(t *testing.T) {
 		t.Parallel()
 
-		var texts atomic.Int32
-		var f *threadSentFixture
-		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
-		options.BeforeUIDFetch = func() {
-			if fetchedText(f.server) && texts.Add(-1) == 0 {
-				if err := f.login("other@croton.test"); err != nil {
-					panic(err)
-				}
-				if _, err := f.adapter.ListFolders(context.Background()); err != nil {
-					panic(err)
+		for _, arguments := range []map[string]any{{}, {"findText": "synthetic", "includeMatchExcerpt": true}} {
+			var texts atomic.Int32
+			var f *threadSentFixture
+			options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+			options.BeforeUIDFetch = func() {
+				if fetchedText(f.server) && texts.Add(-1) == 0 {
+					if err := f.login("other@croton.test"); err != nil {
+						panic(err)
+					}
+					if _, err := f.adapter.ListFolders(context.Background()); err != nil {
+						panic(err)
+					}
 				}
 			}
-		}
-		f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
-		session := connectTestClient(t, Options{Mail: f.adapter})
-		ids := selectedIDs(t, session)
+			f = newThreadSentFixture(t, options, bridge.BoundsPatch{ReadSessions: bridge.Int(2)}, 0)
+			session := connectTestClient(t, Options{Mail: f.adapter})
+			ids := selectedIDs(t, session)
 
-		before := len(f.server.Commands())
-		texts.Store(2)
-		requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"], ids["Folders/Work/1"]}}), errStaleID)
-		if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX INBOX Folders/Work Folders/Work]" {
-			t.Fatalf("examined %s, want both messages", got)
+			before := len(f.server.Commands())
+			texts.Store(2)
+			arguments["messageIds"] = []string{ids["INBOX/1"], ids["Folders/Work/1"]}
+			requireToolError(t, callTool(t, session, getMessagesTool, arguments), errStaleID)
+			if got := fmt.Sprint(examined(f.server, before)); got != "[INBOX INBOX Folders/Work Folders/Work]" {
+				t.Fatalf("examined %s, want both messages", got)
+			}
 		}
 	})
 
@@ -1410,9 +1434,10 @@ func TestGetMessages(t *testing.T) {
 		}
 	})
 
-	// A malformed headersOnly or linkHostsOnly, or a true one beside another
-	// mode, is refused before any Bridge command. False is the same call as
-	// omission in every mode.
+	// A malformed headersOnly, linkHostsOnly or includeMatchExcerpt, a true
+	// one of the first two beside another mode, or a true includeMatchExcerpt
+	// without findText alone is refused before any Bridge command. False is the
+	// same call as omission in every mode.
 	t.Run("ModeInput", func(t *testing.T) {
 		t.Parallel()
 
@@ -1423,6 +1448,10 @@ func TestGetMessages(t *testing.T) {
 			`"headersOnly":true,"includeLinks":true`, `"headersOnly":true,"findText":"synthetic"`, `"headersOnly":true,"findTexts":["synthetic"]`,
 			`"linkHostsOnly":null`, `"linkHostsOnly":1`, `"LinkHostsOnly":true`, `"linkHostsOnly":true,"includeLinks":true`,
 			`"linkHostsOnly":true,"headersOnly":true`, `"linkHostsOnly":true,"findText":"synthetic"`, `"linkHostsOnly":true,"findTexts":["synthetic"]`,
+			`"includeMatchExcerpt":null,"findText":"synthetic"`, `"includeMatchExcerpt":1,"findText":"synthetic"`, `"IncludeMatchExcerpt":true,"findText":"synthetic"`,
+			`"includeMatchExcerpt":true`, `"includeMatchExcerpt":true,"findTexts":["synthetic"]`,
+			`"includeMatchExcerpt":true,"findText":"synthetic","findTexts":["synthetic"]`, `"includeMatchExcerpt":true,"findText":"synthetic","includeLinks":true`,
+			`"includeMatchExcerpt":true,"findText":"synthetic","headersOnly":true`, `"includeMatchExcerpt":true,"findText":"synthetic","linkHostsOnly":true`,
 		} {
 			requireToolError(t, callTool(t, session, getMessagesTool, json.RawMessage(`{"messageIds":["`+ids[0]+`"],`+field+`}`)), errInvalidArgument)
 		}
@@ -1432,7 +1461,7 @@ func TestGetMessages(t *testing.T) {
 
 		for _, mode := range []map[string]any{{}, {"includeLinks": true}, {"headersOnly": true}, {"linkHostsOnly": true}, {"findText": "synthetic"}, {"findTexts": []string{"synthetic", "absent"}}} {
 			mode["messageIds"] = ids
-			explicit := map[string]any{"headersOnly": false, "linkHostsOnly": false}
+			explicit := map[string]any{"headersOnly": false, "linkHostsOnly": false, "includeMatchExcerpt": false}
 			maps.Copy(explicit, mode)
 			var texts []string
 			var transcripts [][]string
@@ -1474,5 +1503,118 @@ func TestGetMessages(t *testing.T) {
 
 		armed.Store(true)
 		requireToolError(t, callTool(t, session, getMessagesTool, map[string]any{"messageIds": []string{ids["INBOX/1"]}, "headersOnly": true}), errStaleID)
+	})
+
+	// With includeMatchExcerpt true, only a message whose text holds the term
+	// adds its first passage, decoded and in its own case, from the reads and
+	// with the statuses and flags of the same findText call.
+	t.Run("Excerpt", func(t *testing.T) {
+		t.Parallel()
+
+		f, session, ids := findFixture(t, bridge.BoundsPatch{},
+			strings.Replace(selectedBody("Quoted", "Invoice 12: payment d=\r\nue Fri=\r\nday. "+strings.Repeat("n", 100)+" Another bill is DUE FRIDAY too."), "charset=utf-8\r\n", "charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n", 1),
+			selectedBody("Wrapped", "Reminder: it was Due\r\n\tFRIday."),
+			selectedBody("Due Friday", "Synthetic unrelated body"))
+		before := len(f.server.Commands())
+		rows, truncated := findSelected(t, session, "due friday", ids...)
+		plain := fetchTranscript(f.server, before)
+		if rows != "ok:found ok:found ok:not_found" || truncated {
+			t.Fatalf("findText rows = %s, truncated %v", rows, truncated)
+		}
+
+		before = len(f.server.Commands())
+		requireExcerpts(t, session, "due friday", ids, false,
+			excerptRow(ids[0], "Invoice 12: payment due Friday. "+strings.Repeat("n", 100), true),
+			excerptRow(ids[1], "Reminder: it was Due FRIday.", false),
+			matchRow(ids[2], "not_found"))
+		requireWire(t, f.server, before, true)
+		if got := fetchTranscript(f.server, before); len(got) == 0 || !slices.Equal(got, plain) {
+			t.Fatalf("includeMatchExcerpt sent %q, want %q", got, plain)
+		}
+	})
+
+	// The window is 48 code points before the match and 112 from its start,
+	// counted in the text as shown and whole, before any output shrinking. The
+	// Kelvin sign is three bytes that lowercase to one and U+023A two that
+	// lowercase to three, so an offset in folded bytes would be off either way.
+	// A text that exactly fills the window is whole, and one code point more on
+	// either side is not.
+	t.Run("ExcerptBounds", func(t *testing.T) {
+		t.Parallel()
+
+		full := strings.Repeat("b", 47) + " Friday" + strings.Repeat("a", 106)
+		cases := []struct {
+			text, term, excerpt string
+			truncated           bool
+		}{
+			{"\u212Aelvin \t\u00a0 Scale\r\n\r\n" + strings.Repeat("z", 200), "kelvin scale", "\u212Aelvin Scale " + strings.Repeat("z", 99), true},
+			{strings.Repeat("\u212A", 60) + " \r\n\t\u00a0DUE\u2003\u2003Friday\u2003" + strings.Repeat("\u023A", 200), "due \u00a0 friday", strings.Repeat("\u212A", 47) + " DUE Friday " + strings.Repeat("\u023A", 101), true},
+			{strings.Repeat("\u023A", 100) + "\r\n\r\nKelvin", "\u212AELVIN", strings.Repeat("\u023A", 47) + " Kelvin", true},
+			{strings.Repeat("p", maxToolResultBytes) + "  " + strings.Repeat("\u00c9", maxSearchTermBytes/2), strings.Repeat("\u00e9", maxSearchTermBytes/2), strings.Repeat("p", 47) + " " + strings.Repeat("\u00c9", 112), true},
+			{full, "friday", full, false},
+			{"B" + full, "friday", full, true},
+			{full + "a", "friday", full, true},
+		}
+		bodies := make([]string, len(cases))
+		for index, tc := range cases {
+			bodies[index] = selectedBody("Bounds", tc.text)
+		}
+		_, session, ids := findFixture(t, bridge.BoundsPatch{}, bodies...)
+		for index, tc := range cases {
+			requireExcerpts(t, session, tc.term, ids[index:index+1], false, excerptRow(ids[index], tc.excerpt, tc.truncated))
+		}
+	})
+
+	// A hit in a cut text keeps its passage, which goes on past the cut. A
+	// miss there, a stale ID, a timed-out row and a skipped one have none, and
+	// the cut alone still sets truncated.
+	t.Run("ExcerptPartial", func(t *testing.T) {
+		t.Parallel()
+
+		var armed atomic.Bool
+		var server *testkit.Server
+		options := &testkit.StatefulOptions{Mailboxes: selectedMailboxes()}
+		release, _ := holdSlow(options, &server, &armed)
+		f := newThreadSentFixture(t, options, bridge.BoundsPatch{MaxBodyBytes: bridge.Int(2048)}, 0)
+		server = f.server
+		t.Cleanup(release)
+		// Under the 4s item cap, so only the deadline ends the held read.
+		session := connectTestClient(t, Options{Mail: f.adapter, messagesDeadline: 2 * time.Second})
+		ids := selectedIDs(t, session)
+		if err := f.server.ReplaceUIDValidity("Folders/Old", 9103); err != nil {
+			t.Fatal(err)
+		}
+		for uid, text := range map[uint32]string{1: "Synthetic Visible" + strings.Repeat(" ", 4096) + "hidden", 2: strings.Repeat("p", 4096) + " visible"} {
+			if err := f.server.SetMessageBody("INBOX", uid, selectedBody("Cut", text)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		requested := []string{ids["INBOX/1"], ids["INBOX/2"], ids["Folders/Old/1"], ids["Folders/Slow/1"], ids["INBOX/4"]}
+		rows := []string{
+			excerptRow(requested[0], "Synthetic Visible ", true),
+			matchRow(requested[1], "unknown"),
+			`{"id":"` + requested[2] + `","status":"error","code":"stale_id"}`,
+			`{"id":"` + requested[3] + `","status":"error","code":"timed_out"}`,
+			`{"id":"` + requested[4] + `","status":"skipped"}`,
+		}
+		requireExcerpts(t, session, "visible", requested[:3], true, rows[:3]...)
+		armed.Store(true)
+		requireExcerpts(t, session, "visible", requested, true, rows...)
+	})
+
+	// An HTML-only message's passage comes from its converted text. A term
+	// only in a file name or the text section not selected gives none.
+	t.Run("ExcerptSource", func(t *testing.T) {
+		t.Parallel()
+
+		_, session, ids := findFixture(t, bridge.BoundsPatch{},
+			linkedBody(`<p>Synthetic&nbsp;<b>Payment</b></p><p>Due &amp;  Payable</p>`),
+			selectedBody("File", "Synthetic file body", "payment due & payable.pdf"),
+			linkSeed(1, "Content-Type: multipart/alternative; boundary=source\r\n",
+				"--source\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic section body\r\n"+
+					"--source\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Payment due &amp; payable</p>\r\n--source--\r\n").Body)
+		requireExcerpts(t, session, "payment due & payable", ids, false,
+			excerptRow(ids[0], `Synthetic Payment Due \u0026 Payable`, false),
+			matchRow(ids[1], "not_found"), matchRow(ids[2], "not_found"))
 	})
 }
