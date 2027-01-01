@@ -90,8 +90,7 @@ func searchFoldersToolDefinition() toolDefinition {
 // search that timed out before any result or one past its bounds fails its
 // row alone; the call's read deadline or budget running out skips every
 // later row. The caller's cancellation, a login changed or a grant lost
-// before the call returns and any other failure fail the call. countsOnly
-// changes only what is returned of the rows.
+// before the call returns and any other failure fail the call.
 func runSearchFolders(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		Mailboxes []string `json:"mailboxes"`
