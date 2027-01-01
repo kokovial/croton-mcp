@@ -3380,10 +3380,10 @@ such as `.pdf`.
 image in a signature is left out however it is named. It filters the response
 the same call without it would return, after any output shrinking: the kept
 entries hold their order and `partId`, every `truncation` reason and error row
-stays, and a file that response lost is not brought back. So that the added
-`filtered` keys cost no file, every call, filtered or not, is shrunk as if each
-listing had one. `false` is the same as leaving it out. A `partId` promises
-neither permission nor a successful save.
+stays, and a file that response lost is not brought back. If the added
+`filtered` keys would take the result past the output limit, that response is
+shrunk once more first. `false` is the same as leaving it out. A `partId`
+promises neither permission nor a successful save.
 
 An empty list under `selectableOnly` means no listed file, or with
 `attachmentName` no matching one, can be selected, not that the message has no
@@ -3458,8 +3458,7 @@ during the last read also returns `access_denied`, and another Bridge
 connection logging in as another login by then also returns `stale_id`.
 
 `truncated` is always present, and is set when a row was skipped or a listing
-is truncated; an error row alone does not set it. When the result, counting a
-`filtered` key in every listing even if the call has no filter, exceeds
+is truncated; an error row alone does not set it. When the result exceeds
 100 000 bytes, output shrinking halves the longest attachment list by whole
 entries, setting that listing's `truncation.output` and `truncated`, until the
 result fits. If it still does not fit once every list is empty, the listing

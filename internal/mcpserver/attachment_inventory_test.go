@@ -371,7 +371,8 @@ func TestAttachmentInventory(t *testing.T) {
 	})
 
 	// A match past the attachment limit, or one whose name is cut before its
-	// end, leaves an empty list that still says it is incomplete.
+	// end, leaves an empty list that still says it is incomplete, under
+	// selectableOnly too.
 	t.Run("FilterHidden", func(t *testing.T) {
 		t.Parallel()
 
@@ -380,7 +381,9 @@ func TestAttachmentInventory(t *testing.T) {
 		// Each is its batch's only cut listing, before a complete one.
 		for _, hidden := range []string{ids[0], ids[2]} {
 			selected := []string{hidden, ids[1]}
-			result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": selected, "attachmentName": ".pdf"})), selected...)
+			arguments := map[string]any{"messageIds": selected, "attachmentName": ".pdf"}
+			text := resultText(t, callTool(t, session, "list_attachments", arguments))
+			result := requireInventory(t, text, selected...)
 			if inventoryStatuses(result) != "ok ok" || !result.Truncated {
 				t.Fatalf("rows = %s, truncated %v", inventoryStatuses(result), result.Truncated)
 			}
@@ -389,6 +392,10 @@ func TestAttachmentInventory(t *testing.T) {
 				if listing.Attachments == nil || len(listing.Attachments) != 0 || !listing.Filtered || listing.Truncation != want || listing.Truncated != want.any() {
 					t.Fatalf("row %d = %+v, want truncation %+v", index, listing, want)
 				}
+			}
+			arguments["selectableOnly"] = true
+			if got := resultText(t, callTool(t, session, "list_attachments", arguments)); got != text {
+				t.Fatalf("selectableOnly = %s, want %s", got, text)
 			}
 		}
 	})
@@ -510,16 +517,17 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
-	// Near the output limit, where only the added filtered keys would pass it,
-	// selectableOnly still keeps every selectable file the same call without it
-	// keeps, within the limit: both are cut at the same size.
+	// An ordinary result of exactly the output limit is returned whole, and one
+	// byte more is cut. selectableOnly filters either, keeping every selectable
+	// file and truncation reason, as dropping the inline image in each message
+	// makes room for filtered.
 	t.Run("SelectableLimit", func(t *testing.T) {
 		t.Parallel()
 
 		const count = 80
-		marker := len(`"filtered":true,`)
 		f, session, ids := findFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(count)},
 			selectedBody("One", "Synthetic"), selectedBody("Two", "Synthetic"), selectedBody("Three", "Synthetic"))
+		retained := regexp.MustCompile(`"partId":"[^"]+"|"truncation":\{[^}]*\}`)
 		for _, test := range []struct {
 			name      string
 			arguments map[string]any
@@ -546,7 +554,8 @@ func TestAttachmentInventory(t *testing.T) {
 							t.Fatalf("%s needs a %d-byte file name", test.name, len(names[index]))
 						}
 					}
-					if err := f.server.SetMessageBody("INBOX", uint32(message+1), selectedBody("Full", "Synthetic", names...)); err != nil {
+					body := strings.Replace(selectedBody("Full", "Synthetic", names...), "Content-Disposition: attachment", "Content-Disposition: inline", 1)
+					if err := f.server.SetMessageBody("INBOX", uint32(message+1), body); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -556,21 +565,16 @@ func TestAttachmentInventory(t *testing.T) {
 				}
 				return resultText(t, callTool(t, session, "list_attachments", arguments))
 			}
-			partID := regexp.MustCompile(`"partId":"[^"]+"`)
 
 			base := len(list(0, false))
-			room := maxToolResultBytes - marker*test.messages
-			for _, size := range []int{room, room + 1, maxToolResultBytes} {
+			for _, size := range []int{maxToolResultBytes, maxToolResultBytes + 1} {
 				ordinary, selectable := list(size-base, false), list(size-base, true)
-				kept := partID.FindAllString(ordinary, -1)
-				if cut := size > room; len(kept) == 0 || cut != (len(kept) < count*test.messages) || !cut && (len(ordinary) != size || len(selectable) != maxToolResultBytes) {
-					t.Fatalf("%s of %d bytes kept %d files in %d bytes, and %d bytes with selectableOnly", test.name, size, len(kept), len(ordinary), len(selectable))
+				if whole := size == maxToolResultBytes; whole != (len(ordinary) == size) || whole == strings.Contains(ordinary, `"output":true`) || !whole && len(ordinary) > maxToolResultBytes {
+					t.Fatalf("%s of %d bytes returned %d: %.300s", test.name, size, len(ordinary), ordinary)
 				}
-				if got := partID.FindAllString(selectable, -1); !slices.Equal(got, kept) || len(selectable) > maxToolResultBytes {
-					t.Fatalf("%s of %d bytes with selectableOnly kept %d files in %d bytes, want %d", test.name, size, len(got), len(selectable), len(kept))
-				}
-				if got := strings.ReplaceAll(selectable, `"filtered":true,`, ""); got != ordinary {
-					t.Fatalf("%s of %d bytes with selectableOnly differs beyond filtered: %.300s", test.name, size, got)
+				want, got := retained.FindAllString(ordinary, -1), retained.FindAllString(selectable, -1)
+				if !slices.Equal(got, want) || len(selectable) > maxToolResultBytes || strings.Contains(selectable, `"inline"`) || strings.Count(selectable, `"filtered":true`) != test.messages {
+					t.Fatalf("%s of %d bytes with selectableOnly kept %d part IDs and reasons in %d bytes, want %d", test.name, size, len(got), len(selectable), len(want))
 				}
 			}
 		}

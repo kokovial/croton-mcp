@@ -32,49 +32,41 @@ type attachmentInventoryResult struct {
 	Truncated bool                     `json:"truncated"`
 }
 
-// attachmentListings is a listing or inventory as its call returns it. It is
-// cut as if every listing carried filtered, whether or not the call filters, so
-// selectableOnly, which adds filtered, keeps every entry with a partId that the
-// same call without it keeps, and brings back none that it loses.
-type attachmentListings struct {
-	shrinkable
-	selectableOnly bool
-}
+// selectableResult is a listing or inventory under selectableOnly. It shrinks
+// as the whole result does, and once that fits it marshals only the retained
+// entries with a partId, so no entry the whole result loses comes back. If the
+// filtered keys alone then take it past the limit, the whole result is cut once
+// more.
+type selectableResult struct{ shrinkable }
 
-func (result attachmentListings) MarshalJSON() ([]byte, error) {
-	encoded, err := json.Marshal(result.filtered(false))
-	switch {
-	case err != nil || len(encoded) > maxToolResultBytes:
+func (result selectableResult) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(result.shrinkable)
+	if err != nil || len(encoded) > maxToolResultBytes {
 		return encoded, err
-	case result.selectableOnly:
-		return json.Marshal(result.filtered(true))
+	}
+	switch whole := result.shrinkable.(type) {
+	case *listAttachmentsResult:
+		return json.Marshal(whole.selectable())
+	case *attachmentInventoryResult:
+		rows := slices.Clone(whole.Results)
+		for index := range rows {
+			if rows[index].Listing != nil {
+				rows[index].Listing = rows[index].Listing.selectable()
+			}
+		}
+		return json.Marshal(attachmentInventoryResult{Results: rows, Truncated: whole.Truncated})
 	default:
-		return json.Marshal(result.shrinkable)
+		return nil, errors.New("mcpserver: result has no selectable entries")
 	}
 }
 
-// filtered copies the result with every listing marked filtered, and with
-// selectableOnly holding only its entries that have a partId.
-func (result attachmentListings) filtered(selectableOnly bool) any {
-	mark := func(listing *listAttachmentsResult) *listAttachmentsResult {
-		marked := *listing
-		marked.Filtered = true
-		if selectableOnly {
-			marked.Attachments = slices.DeleteFunc(slices.Clone(listing.Attachments), func(entry attachmentResult) bool { return entry.PartID == "" })
-		}
-		return &marked
-	}
-	inventory, ok := result.shrinkable.(*attachmentInventoryResult)
-	if !ok {
-		return mark(result.shrinkable.(*listAttachmentsResult))
-	}
-	rows := slices.Clone(inventory.Results)
-	for index, row := range rows {
-		if row.Listing != nil {
-			rows[index].Listing = mark(row.Listing)
-		}
-	}
-	return attachmentInventoryResult{Results: rows, Truncated: inventory.Truncated}
+// selectable copies the listing with only its entries that have a partId,
+// marked filtered even when that drops none.
+func (result *listAttachmentsResult) selectable() *listAttachmentsResult {
+	listing := *result
+	listing.Filtered = true
+	listing.Attachments = slices.DeleteFunc(slices.Clone(result.Attachments), func(entry attachmentResult) bool { return entry.PartID == "" })
+	return &listing
 }
 
 // runAttachmentInventory lists each selected message's attachments, only those
@@ -126,7 +118,10 @@ func runAttachmentInventory(ctx context.Context, deps Options, identifiers []str
 	if code := recheckSelection(ctx); code != "" {
 		return nil, code
 	}
-	return attachmentListings{result, selectableOnly}, ""
+	if selectableOnly {
+		return selectableResult{result}, ""
+	}
+	return result, ""
 }
 
 // recheckSelection returns the code that fails a call whose reads ran under
