@@ -1256,10 +1256,7 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	if listing == nil {
 		return nil, errUnavailable
 	}
-	if selectableOnly {
-		return selectableResult{listing}, ""
-	}
-	return listing, ""
+	return attachmentListings{listing, selectableOnly}, ""
 }
 
 // listAttachments projects one selected structure read, keeping only the

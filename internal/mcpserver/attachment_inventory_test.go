@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -339,50 +341,31 @@ func TestAttachmentInventory(t *testing.T) {
 	})
 
 	// A file name matches whatever its part is, literally and in any case, in
-	// listing order. An unnamed file never matches. selectableOnly keeps exactly
-	// the files with a partId, with attachmentName too, from the same read, and
-	// false keeps all.
+	// listing order. An unnamed file never matches.
 	t.Run("FilterNames", func(t *testing.T) {
 		t.Parallel()
 
 		part := func(contentType, disposition string) string {
 			return "--names\r\nContent-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + disposition + "\r\n\r\nU3ludGhldGlj\r\n"
 		}
-		f, session, ids := findFixture(t, bridge.BoundsPatch{}, "From: Sender <sender@example.test>\r\nSubject: Names\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n"+
+		_, session, ids := findFixture(t, bridge.BoundsPatch{}, "From: Sender <sender@example.test>\r\nSubject: Names\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n"+
 			"Content-Type: multipart/mixed; boundary=names\r\n\r\n"+part("image/png", `inline; filename="Chart.png"`)+part("application/pdf", "attachment")+
 			part("application/pdf", `attachment; filename="b.pdf"`)+part("application/pdf", `attachment; filename="a.Pdf"`)+"--names--\r\n")
-		before := len(f.server.Commands())
 		var whole listAttachmentsResult
 		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0]}, &whole)
-		read := fetchTranscript(f.server, before)
-		if len(whole.Attachments) != 4 || whole.Attachments[0].PartID != "" || whole.Attachments[1].Filename != "" || whole.Attachments[1].PartID == "" {
-			t.Fatalf("ordinary listing = %+v, want four files, the first inline and the second unnamed", whole.Attachments)
+		if len(whole.Attachments) != 4 || whole.Attachments[1].Filename != "" || whole.Attachments[1].PartID == "" {
+			t.Fatalf("ordinary listing = %+v, want four files, the second unnamed", whole.Attachments)
 		}
 
-		for _, test := range []struct {
-			name       string
-			selectable bool
-			want       []int
-		}{
-			{"cHART", false, []int{0}}, {".PDF", false, []int{2, 3}}, {"*.pdf", false, nil}, {"application", false, nil},
-			{"", false, []int{0, 1, 2, 3}}, {"", true, []int{1, 2, 3}}, {"cHART", true, nil}, {".PDF", true, []int{2, 3}},
-		} {
+		for name, want := range map[string][]int{"cHART": {0}, ".PDF": {2, 3}, "*.pdf": {}, "application": {}} {
 			files := []attachmentResult{}
-			for _, index := range test.want {
+			for _, index := range want {
 				files = append(files, whole.Attachments[index])
 			}
-			arguments := map[string]any{"messageId": ids[0], "selectableOnly": test.selectable}
-			if test.name != "" {
-				arguments["attachmentName"] = test.name
-			}
 			var single listAttachmentsResult
-			before = len(f.server.Commands())
-			callJSON(t, session, "list_attachments", arguments, &single)
-			if got := fetchTranscript(f.server, before); !slices.Equal(got, read) {
-				t.Fatalf("%+v sent %q, want the ordinary read %q", test, got, read)
-			}
-			if single.Filtered != (test.name != "" || test.selectable) || single.Truncated || !reflect.DeepEqual(single.Attachments, files) {
-				t.Fatalf("%+v = %+v, want %+v", test, single, files)
+			callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "attachmentName": name}, &single)
+			if !single.Filtered || single.Truncated || !reflect.DeepEqual(single.Attachments, files) {
+				t.Fatalf("%q = %+v, want %+v", name, single, files)
 			}
 		}
 	})
@@ -410,6 +393,61 @@ func TestAttachmentInventory(t *testing.T) {
 		}
 	})
 
+	// selectableOnly keeps exactly the files with a partId, as the ordinary
+	// listing gives them, from the same structure reads. A named inline image
+	// is left out, with attachmentName too.
+	t.Run("Selectable", func(t *testing.T) {
+		t.Parallel()
+
+		part := func(contentType, disposition, file string) string {
+			return "--files\r\nContent-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: " + disposition + "; filename=\"" + file + "\"\r\n\r\nU3ludGhldGlj\r\n"
+		}
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, "From: Sender <sender@example.test>\r\nSubject: Files\r\nDate: Thu, 01 Jan 2026 00:00:00 +0000\r\n"+
+			"Content-Type: multipart/mixed; boundary=files\r\n\r\n"+part("image/png", "inline", "logo.png")+part("image/png", "attachment", "chart.png")+part("application/pdf", "attachment", "report.pdf")+"--files--\r\n",
+			inventoryFile("Signature", "image/png", "inline", "signature.png", "synthetic signature"))
+		snapshot := f.server.Snapshot()
+
+		before := len(f.server.Commands())
+		ordinary := listInventory(t, session, ids...)
+		reads := fetchTranscript(f.server, before)
+		whole := ordinary.Results[0].Listing.Attachments
+		if len(whole) != 3 || whole[0].Filename != "logo.png" || whole[0].PartID != "" || whole[1].Filename != "chart.png" || whole[1].PartID == "" ||
+			whole[2].Filename != "report.pdf" || whole[2].PartID == "" || len(ordinary.Results[1].Listing.Attachments) != 1 {
+			t.Fatalf("ordinary listings = %+v", ordinary.Results)
+		}
+
+		for name, want := range map[string][]attachmentResult{"": whole[1:], ".png": whole[1:2]} {
+			arguments := map[string]any{"messageIds": ids, "selectableOnly": true}
+			if name != "" {
+				arguments["attachmentName"] = name
+			}
+			before = len(f.server.Commands())
+			result := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", arguments)), ids...)
+			requireWire(t, f.server, before, false)
+			if got := fetchTranscript(f.server, before); !slices.Equal(got, reads) {
+				t.Fatalf("%q batch sent %q, want the ordinary reads %q", name, got, reads)
+			}
+			if inventoryStatuses(result) != "ok ok" || result.Truncated {
+				t.Fatalf("%q rows = %s, truncated %v", name, inventoryStatuses(result), result.Truncated)
+			}
+
+			delete(arguments, "messageIds")
+			for index, files := range [][]attachmentResult{want, {}} {
+				var single listAttachmentsResult
+				arguments["messageId"] = ids[index]
+				before = len(f.server.Commands())
+				callJSON(t, session, "list_attachments", arguments, &single)
+				requireWire(t, f.server, before, false)
+				if !single.Filtered || single.Truncated || !reflect.DeepEqual(single.Attachments, files) || !reflect.DeepEqual(&single, result.Results[index].Listing) {
+					t.Fatalf("%q row %d alone = %+v, in a batch %+v, want %+v", name, index, single, result.Results[index].Listing, files)
+				}
+			}
+		}
+		if !reflect.DeepEqual(f.server.Snapshot(), snapshot) {
+			t.Fatal("selectableOnly changed mailbox state")
+		}
+	})
+
 	// selectableOnly filters what the same call without it returns: its error
 	// rows, cuts and order stay, and a selectable file it lost stays lost, even
 	// when that leaves an empty list with room to spare.
@@ -429,10 +467,21 @@ func TestAttachmentInventory(t *testing.T) {
 			}
 			return body + "--many--\r\n"
 		}
-		f, session, ids := findFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, files(60), selectedBody("Gone", "Synthetic"), files(5))
-		if err := f.server.RemoveMessage("INBOX", 2); err != nil {
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+			{Name: "INBOX", UIDValidity: 8601, Messages: []testkit.MessageSeed{{UID: 1, Body: files(60)}, {UID: 2, Body: selectedBody("Huge", "Synthetic")}, {UID: 3, Body: files(5)}}},
+			{Name: "Folders", Attributes: []string{`\Noselect`}},
+			{Name: "Folders/Old", UIDValidity: 8602, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Old", "Synthetic", "old.pdf")}}},
+		}}, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, 0)
+		session := connectTestClient(t, Options{Mail: f.adapter})
+		found := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX", "Folders/Old")
+		// A file name beyond the 128 KiB structure response budget.
+		if err := f.server.SetMessageBody("INBOX", 2, selectedBody("Huge", "Synthetic", strings.Repeat("f", 140<<10))); err != nil {
 			t.Fatal(err)
 		}
+		if err := f.server.ReplaceUIDValidity("Folders/Old", 9602); err != nil {
+			t.Fatal(err)
+		}
+		ids := []string{found["INBOX"][1], found["Folders/Old"][1], found["INBOX"][3], found["INBOX"][2]}
 
 		// selectable is a cut listing as selectableOnly must return it, without
 		// its first inline entries.
@@ -444,7 +493,7 @@ func TestAttachmentInventory(t *testing.T) {
 			return &listing
 		}
 		want := listInventory(t, session, ids...)
-		if inventoryStatuses(want) != "ok error:not_found ok" || len(want.Results[2].Listing.Attachments) <= 5 {
+		if inventoryStatuses(want) != "ok error:stale_id ok error:bounds_exceeded" || len(want.Results[2].Listing.Attachments) <= 5 {
 			t.Fatalf("equivalent rows = %s, want selectable files in the last", inventoryStatuses(want))
 		}
 		want.Results[0].Listing, want.Results[2].Listing = selectable(*want.Results[0].Listing, 60), selectable(*want.Results[2].Listing, 5)
@@ -459,31 +508,125 @@ func TestAttachmentInventory(t *testing.T) {
 		if len(single.Attachments) != 0 || !reflect.DeepEqual(&single, selectable(whole, 60)) {
 			t.Fatalf("messageId alone kept %d files, truncation %+v", len(single.Attachments), single.Truncation)
 		}
+	})
 
-		// A whole result of exactly the limit has no room for filtered, so it
-		// is cut once more rather than returned over the limit.
-		full := &listAttachmentsResult{ID: "opaque-full", Mailbox: "INBOX", UIDValidity: 3001, UID: 7, Attachments: []attachmentResult{{PartID: "part-1"}, {PartID: "part-2", Filename: "f"}}}
-		encoded, err := json.Marshal(full)
-		if err != nil {
-			t.Fatal(err)
-		}
-		full.Attachments[1].Filename += strings.Repeat("f", maxToolResultBytes-len(encoded))
-		encoded, truncated, err := encodeBounded(selectableResult{full})
-		var kept listAttachmentsResult
-		if err != nil || !truncated || json.Unmarshal(encoded, &kept) != nil || !kept.Filtered || !kept.Truncation.Output || len(kept.Attachments) != 1 || kept.Attachments[0].PartID != "part-1" {
-			t.Fatalf("full selectable listing = %.300s, %v, %v", encoded, truncated, err)
+	// Near the output limit, where only the added filtered keys would pass it,
+	// selectableOnly still keeps every selectable file the same call without it
+	// keeps, within the limit: both are cut at the same size.
+	t.Run("SelectableLimit", func(t *testing.T) {
+		t.Parallel()
+
+		const count = 80
+		marker := len(`"filtered":true,`)
+		f, session, ids := findFixture(t, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(count)},
+			selectedBody("One", "Synthetic"), selectedBody("Two", "Synthetic"), selectedBody("Three", "Synthetic"))
+		for _, test := range []struct {
+			name      string
+			arguments map[string]any
+			messages  int
+			base      string
+		}{
+			{"batch", map[string]any{"messageIds": ids}, 3, "f"},
+			// Each & takes six bytes in the result.
+			{"alone", map[string]any{"messageId": ids[0]}, 1, strings.Repeat("&", 160)},
+		} {
+			// list names the files so that they take padding more bytes than
+			// base alone, and returns the call's text.
+			list := func(padding int, selectableOnly bool) string {
+				files := count * test.messages
+				for message := range test.messages {
+					names := make([]string, count)
+					for index := range names {
+						extra := padding / files
+						if message*count+index < padding%files {
+							extra++
+						}
+						names[index] = test.base + strings.Repeat("f", extra)
+						if len(names[index]) > 255 {
+							t.Fatalf("%s needs a %d-byte file name", test.name, len(names[index]))
+						}
+					}
+					if err := f.server.SetMessageBody("INBOX", uint32(message+1), selectedBody("Full", "Synthetic", names...)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				arguments := maps.Clone(test.arguments)
+				if selectableOnly {
+					arguments["selectableOnly"] = true
+				}
+				return resultText(t, callTool(t, session, "list_attachments", arguments))
+			}
+			partID := regexp.MustCompile(`"partId":"[^"]+"`)
+
+			base := len(list(0, false))
+			room := maxToolResultBytes - marker*test.messages
+			for _, size := range []int{room, room + 1, maxToolResultBytes} {
+				ordinary, selectable := list(size-base, false), list(size-base, true)
+				kept := partID.FindAllString(ordinary, -1)
+				if cut := size > room; len(kept) == 0 || cut != (len(kept) < count*test.messages) || !cut && (len(ordinary) != size || len(selectable) != maxToolResultBytes) {
+					t.Fatalf("%s of %d bytes kept %d files in %d bytes, and %d bytes with selectableOnly", test.name, size, len(kept), len(ordinary), len(selectable))
+				}
+				if got := partID.FindAllString(selectable, -1); !slices.Equal(got, kept) || len(selectable) > maxToolResultBytes {
+					t.Fatalf("%s of %d bytes with selectableOnly kept %d files in %d bytes, want %d", test.name, size, len(got), len(selectable), len(kept))
+				}
+				if got := strings.ReplaceAll(selectable, `"filtered":true,`, ""); got != ordinary {
+					t.Fatalf("%s of %d bytes with selectableOnly differs beyond filtered: %.300s", test.name, size, got)
+				}
+			}
 		}
 	})
 
-	// Every malformed or mixed selection or filter is refused before any Bridge
-	// command. messageId alone still works beside a false
+	// A malformed selectableOnly, or any beside draftFingerprints, is refused
+	// before any Bridge command, and false alone is the call without it.
+	t.Run("SelectableInput", func(t *testing.T) {
+		t.Parallel()
+
+		f, session, ids := findFixture(t, bridge.BoundsPatch{}, inventoryFile("Chart", "image/png", "inline", "chart.png", "synthetic chart"), selectedBody("One", "Synthetic", "one.pdf"))
+		schema, err := json.Marshal(listedTool(t, session, "list_attachments").InputSchema)
+		if err != nil || !strings.Contains(string(schema), `"selectableOnly":{"type":"boolean"}`) {
+			t.Fatalf("schema = %s, %v", schema, err)
+		}
+
+		selections := []string{`"messageId":"` + ids[0] + `"`, `"messageIds":["` + ids[0] + `","` + ids[1] + `"]`}
+		before := len(f.server.Commands())
+		for _, selection := range selections {
+			for _, option := range []string{
+				`"selectableOnly":null`, `"selectableOnly":1`, `"selectableOnly":0`, `"selectableOnly":"true"`,
+				`"SelectableOnly":true`, `"selectableonly":false`, `"selectable":true`, `"selectableOnly":true,"SelectableOnly":true`,
+				`"selectableOnly":true,"draftFingerprints":true`, `"selectableOnly":true,"draftFingerprints":false`,
+				`"selectableOnly":false,"draftFingerprints":true`, `"selectableOnly":false,"draftFingerprints":false`,
+			} {
+				arguments := "{" + selection + "," + option + "}"
+				called := callTool(t, session, "list_attachments", json.RawMessage(arguments))
+				if !called.IsError {
+					t.Fatalf("%s was accepted", arguments)
+				}
+				requireToolError(t, called, errInvalidArgument)
+			}
+		}
+		requireToolError(t, callTool(t, session, "list_attachments", json.RawMessage(`{"selectableOnly":true}`)), errInvalidArgument)
+		if len(f.server.Commands()) != before {
+			t.Fatal("a refused selectableOnly reached Bridge")
+		}
+
+		for _, selection := range append(selections, selections[0]+`,"attachmentName":".png"`) {
+			omitted := callTool(t, session, "list_attachments", json.RawMessage("{"+selection+"}"))
+			called := callTool(t, session, "list_attachments", json.RawMessage("{"+selection+`,"selectableOnly":false}`))
+			if omitted.IsError || called.IsError || resultText(t, called) != resultText(t, omitted) || !strings.Contains(resultText(t, called), "chart.png") {
+				t.Fatalf("%s with false = %s, omitted = %s", selection, resultText(t, called), resultText(t, omitted))
+			}
+		}
+	})
+
+	// Every malformed or mixed selection or attachmentName is refused before
+	// any Bridge command. messageId alone still works beside a false
 	// draftFingerprints, and a name of 255 bytes is accepted.
 	t.Run("Arguments", func(t *testing.T) {
 		t.Parallel()
 
 		f, session, ids := findFixture(t, bridge.BoundsPatch{}, selectedBody("One", "Synthetic", "one.pdf"), selectedBody("Two", "Synthetic"))
 		schema, err := json.Marshal(listedTool(t, session, "list_attachments").InputSchema)
-		if want := `"messageIds":{"items":{"maxLength":1366,"minLength":1,"type":"string","x-maxBytes":1366},"maxItems":5,"minItems":2,"type":"array","uniqueItems":true}`; err != nil || !strings.Contains(string(schema), want) || !strings.Contains(string(schema), `"attachmentName":{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255}`) || !strings.Contains(string(schema), `"selectableOnly":{"type":"boolean"}`) || strings.Contains(string(schema), `"required"`) {
+		if want := `"messageIds":{"items":{"maxLength":1366,"minLength":1,"type":"string","x-maxBytes":1366},"maxItems":5,"minItems":2,"type":"array","uniqueItems":true}`; err != nil || !strings.Contains(string(schema), want) || !strings.Contains(string(schema), `"attachmentName":{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255}`) || strings.Contains(string(schema), `"required"`) {
 			t.Fatalf("schema = %s, %v", schema, err)
 		}
 
@@ -502,7 +645,6 @@ func TestAttachmentInventory(t *testing.T) {
 			`{"messageId":""}`, `{"messageId":null}`, `{"draftFingerprints":true}`, `{"attachmentName":".pdf"}`,
 			`{` + pair + `,"attachmentName":"` + strings.Repeat("n", 256) + `"}`, `{` + one + `,"attachmentName":null}`, `{` + one + `,"attachmentName":""}`,
 			`{` + one + `,"AttachmentName":".pdf"}`, `{` + one + `,"attachmentName":".pdf","draftFingerprints":true}`, `{` + one + `,"attachmentName":".pdf","draftFingerprints":false}`,
-			`{` + one + `,"SelectableOnly":true}`, `{` + one + `,"selectableOnly":true,"draftFingerprints":true}`, `{` + one + `,"selectableOnly":false,"draftFingerprints":false}`,
 		} {
 			called := callTool(t, session, "list_attachments", json.RawMessage(arguments))
 			if !called.IsError {
