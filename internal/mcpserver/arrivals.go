@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 
@@ -159,10 +158,8 @@ func projectArrivals(page bridge.InboxArrivalsPage, limit int, excludeRead bool)
 // ignoring case. The ordinary page is bounded for output first, so NextCursor
 // and Truncated are the ones a call without senderContains returns.
 func filterArrivals(page *inboxArrivalsResult, term string) (any, string) {
-	if _, _, err := encodeBounded(page); errors.Is(err, errOutputExceeded) {
+	if _, _, err := encodeBounded(page); err != nil {
 		return nil, errBoundsExceeded
-	} else if err != nil {
-		return nil, errInternal
 	}
 
 	term = strings.ToLower(term)

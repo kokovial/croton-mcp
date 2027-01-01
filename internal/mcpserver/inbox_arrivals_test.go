@@ -99,7 +99,6 @@ func checkArrivals(t *testing.T, session *mcp.ClientSession, args map[string]any
 // senderCoverageIncomplete too.
 func checkSender(t *testing.T, session *mcp.ClientSession, args map[string]any, term string) (arrivalsPage, string, bool) {
 	t.Helper()
-	args = maps.Clone(args)
 	args["senderContains"] = term
 	result := callTool(t, session, checkInboxArrivalsTool, args)
 	var fields map[string]json.RawMessage
