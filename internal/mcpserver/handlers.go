@@ -231,9 +231,7 @@ type searchMailResult struct {
 	resume []string
 }
 
-// searchMailIDsResult is the idsOnly result: the IDs of the ordinary page, in
-// its order, with that page's own Truncated, NextCursor and
-// AttachmentNamesIncomplete.
+// searchMailIDsResult is the idsOnly result: the ordinary page with only its IDs.
 type searchMailIDsResult struct {
 	MessageIDs                []string `json:"messageIds"`
 	Truncated                 bool     `json:"truncated,omitempty"`
