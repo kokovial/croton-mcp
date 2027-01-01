@@ -113,10 +113,13 @@ func TestSimpleReplies(t *testing.T) {
 
 	// Parent content that the caller's own text repeats, quoted or not, is
 	// rendered as any other caller text by every reply over both transports.
+	// With files, only the PNG is selected, so the PDF is neither read nor sent.
 	t.Run("Repeated", func(t *testing.T) {
-		f, ids, _, _ := fixture(t, replyParent)
+		f, ids, _, positional := fixture(t, replyParent)
 		p := newSMTPPeer(t, "", "")
 		stdio, remote := replySessions(t, f, p)
+		f.takeLog()
+		pngReads := slices.Concat(parentRead, positional.reads[:len(structureRead)+1])
 		repeated := simpleParentSubject + "\r\n" + simpleParentBody
 		text := repeated + "\r\n> " + strings.ReplaceAll(repeated, "\r\n", "\r\n> ")
 		const want = "<ul>\r\n<li>&lt;b&gt;Parent subject&lt;/b&gt; https://parent.test/subject</li>\r\n</ul>\r\n" +
@@ -136,8 +139,11 @@ func TestSimpleReplies(t *testing.T) {
 				msg := reply.requireReplyHeader(t, got, "Re: "+simpleParentSubject, replyParent)
 				var plain, html string
 				if index >= 2 {
+					f.requireReads(t, reply.tool, pngReads)
 					plain, html = leadingAlternative(t, msg)
+					requireNamedDelivery(t, got, positional.files[0])
 				} else {
+					f.requireReads(t, reply.tool, parentRead)
 					plain, html = alternative(t, got.message)
 				}
 				requireReplyText(t, reply.tool, plain, html, text, want)
@@ -145,9 +151,9 @@ func TestSimpleReplies(t *testing.T) {
 		}
 	})
 
-	// A reply to all that swaps the parent's To and first Cc, or keeps To and
-	// reorders Cc, is refused over both transports after the parent's header,
-	// before any file or SMTP.
+	// A reply to all to the parent's From instead of its Reply-To, with To and
+	// the first Cc swapped, or with Cc reordered or short of one, is refused
+	// over both transports after the parent's header, before any file or SMTP.
 	t.Run("Roles", func(t *testing.T) {
 		f, ids, _, _ := fixture(t, replyParent)
 		p := newSMTPPeer(t, "", "")
@@ -159,8 +165,10 @@ func TestSimpleReplies(t *testing.T) {
 					to string
 					cc []string
 				}{
+					{"source@sender.test", replyAllCc},
 					{replyAllCc[0], slices.Concat([]string{replyAllTo}, replyAllCc[1:])},
 					{replyAllTo, slices.Concat(replyAllCc[1:], replyAllCc[:1])},
+					{replyAllTo, replyAllCc[1:]},
 				} {
 					args := reply.args(f.id, ids[0])
 					args["to"], args["cc"], args["format"] = roles.to, roles.cc, "simple"
