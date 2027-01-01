@@ -62,8 +62,14 @@ func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage
 	var input struct {
 		CountsFor     *string  `json:"countsFor"`
 		CountsForMany []string `json:"countsForMany"`
+		NameContains  *string  `json:"nameContains"`
 	}
 	if !decodeArguments(arguments, &input) {
+		return nil, errInvalidArgument
+	}
+	// nameContains takes only its exact spelling and neither count option, not
+	// even an empty one.
+	if input.NameContains != nil && (!exactFields(arguments, "nameContains") || !validFolderNames(arguments, []string{*input.NameContains}, 1)) {
 		return nil, errInvalidArgument
 	}
 	counted := input.CountsForMany
@@ -99,8 +105,17 @@ func runListFolders(ctx context.Context, deps Options, arguments json.RawMessage
 		return nil, mapAdapterError(err)
 	}
 
+	// Only a complete listing is filtered, before output shrinking, so a match
+	// past the ordinary cut is still returned.
+	var term string
+	if input.NameContains != nil {
+		term = strings.ToLower(*input.NameContains)
+	}
 	result := listFoldersResult{Folders: make([]folderResult, 0, len(folders))}
 	for _, folder := range folders {
+		if !strings.Contains(strings.ToLower(folder.Name), term) {
+			continue
+		}
 		result.Folders = append(result.Folders, folderResult{Name: folder.Name, Delimiter: folder.Delimiter, Kind: mailboxKind(folder.Name, folder.Delimiter)})
 	}
 
