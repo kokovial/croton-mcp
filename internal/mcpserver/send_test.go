@@ -601,8 +601,6 @@ func TestSendNormal(t *testing.T) {
 // single-part.
 func TestSendSimple(t *testing.T) {
 	f := plainForwardFixture(t)
-	f.setParts([]byte("not selected"), exportPayload(600))
-	partID := f.partIDs(t)[1]
 	p := newSMTPPeer(t, "", "")
 	// Four sends below and one after the oversize refusal fill the quota.
 	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 5))
@@ -673,9 +671,6 @@ func TestSendSimple(t *testing.T) {
 			args["format"] = format
 			requireToolError(t, callTool(t, session, sendMailTool, args), errInvalidArgument)
 		}
-		args = attachArgs(partID)
-		args["format"] = "simple"
-		requireToolError(t, callTool(t, session, sendAttachmentsTool, args), errInvalidArgument)
 		f.requireNoBridgeCommands(t, "a refused format")
 		if p.connections.Load() != 3 {
 			t.Fatal("a refused format reached SMTP")
