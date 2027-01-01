@@ -70,9 +70,12 @@ func TestSimpleReplies(t *testing.T) {
 
 	// An ordinary parent is linked, and one whose Message-ID Bridge would take
 	// for an internal reference is not.
-	for _, parent := range []struct{ name, id, link, result string }{
-		{"Ordinary", replyParent, replyParent, `{"outcome":"accepted"}`},
-		{"Internal", internalParent, "", `{"outcome":"accepted","threaded":false}`},
+	for _, parent := range []struct {
+		name, id, result string
+		links            []string
+	}{
+		{"Ordinary", replyParent, `{"outcome":"accepted"}`, []string{replyParent}},
+		{"Internal", internalParent, `{"outcome":"accepted","threaded":false}`, nil},
 	} {
 		t.Run(parent.name, func(t *testing.T) {
 			f, ids, named, positional := fixture(t, parent.id)
@@ -115,7 +118,7 @@ func TestSimpleReplies(t *testing.T) {
 						t.Fatalf("%s did not send one SMTP transaction", reply.tool)
 					}
 
-					msg := reply.requireReplyHeader(t, got, "Re: "+simpleParentSubject, parent.link)
+					msg := reply.requireReplyHeader(t, got, "Re: "+simpleParentSubject, parent.links...)
 					var plain, html string
 					if files {
 						plain, html = leadingAlternative(t, msg)

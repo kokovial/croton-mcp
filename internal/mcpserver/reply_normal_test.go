@@ -55,10 +55,9 @@ var (
 
 // requireReplyHeader requires got to be sent from the login to exactly the
 // reply's To, Cc then Bcc, with a header of the login, To, Cc, the reply
-// subject wantSubject, link as the one thread link in each header, or neither
-// header when link is empty, and no Bcc or Reply-To. It returns the message
-// with its body unread.
-func (reply normalReply) requireReplyHeader(t *testing.T, got smtpDelivery, wantSubject, link string) *mail.Message {
+// subject wantSubject, links in each thread header and no Bcc or Reply-To. It
+// returns the message with its body unread.
+func (reply normalReply) requireReplyHeader(t *testing.T, got smtpDelivery, wantSubject string, links ...string) *mail.Message {
 	t.Helper()
 	if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat([]string{reply.to}, reply.cc, reply.bcc)...) {
 		t.Fatalf("%s SMTP envelope = %q, %q, want the login and To, Cc then Bcc in order", reply.tool, got.from, got.to)
@@ -73,10 +72,6 @@ func (reply normalReply) requireReplyHeader(t *testing.T, got smtpDelivery, want
 	}
 	subject, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
 	requireForwardSetup(t, err)
-	var links []string
-	if link != "" {
-		links = []string{link}
-	}
 	_, bcc := msg.Header["Bcc"]
 	if msg.Header.Get("From") != forwardLogin || msg.Header.Get("To") != reply.to || !slices.Equal(cc, reply.cc) || subject != wantSubject ||
 		!slices.Equal(msg.Header["In-Reply-To"], links) || !slices.Equal(msg.Header["References"], links) ||
