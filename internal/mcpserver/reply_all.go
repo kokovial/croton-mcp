@@ -122,12 +122,9 @@ func runPreviewReplyAll(ctx context.Context, options Options, args json.RawMessa
 
 	parent, err := mail.ReadReplyAllParent(ctx, in.MessageID)
 	var code string
-	switch {
-	case err != nil:
+	if err != nil {
 		code = mapAdapterError(err)
-	case !bridge.ValidForwardMailbox(parent.Login):
-		code = errUnsupported
-	default:
+	} else {
 		code = checkRecipients(parent.To, parent.Cc, nil)
 	}
 	// The grant is checked last. One lost by then returns nothing the header
