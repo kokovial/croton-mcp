@@ -58,6 +58,16 @@ func folderSearchMailboxes() []testkit.MailboxSeed {
 	}
 }
 
+// longSubjectMailbox holds UIDs 1 to count, each subject its UID and length
+// more bytes.
+func longSubjectMailbox(name string, uidValidity uint32, count, length int) testkit.MailboxSeed {
+	messages := make([]testkit.MessageSeed, count)
+	for index := range messages {
+		messages[index] = testkit.MessageSeed{UID: uint32(index + 1), Body: selectedBody(fmt.Sprintf("%d %s", index+1, strings.Repeat("s", length)), "Synthetic")}
+	}
+	return testkit.MailboxSeed{Name: name, UIDValidity: uidValidity, Messages: messages}
+}
+
 // searchFolders calls search_folders and requires a bounded result, free of
 // attachment bytes, that always carries incomplete and keeps one row per
 // requested mailbox in order, with results only on a searched row.
@@ -674,14 +684,7 @@ func TestSearchFolders(t *testing.T) {
 	t.Run("CountSize", func(t *testing.T) {
 		t.Parallel()
 
-		mailbox := func(name string, uidValidity uint32, count int) testkit.MailboxSeed {
-			messages := make([]testkit.MessageSeed, count)
-			for index := range messages {
-				messages[index] = testkit.MessageSeed{UID: uint32(index + 1), Body: selectedBody(fmt.Sprintf("%d %s", index+1, strings.Repeat("s", 9000)), "Synthetic")}
-			}
-			return testkit.MailboxSeed{Name: name, UIDValidity: uidValidity, Messages: messages}
-		}
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("INBOX", 8411, 8), mailbox("Archive", 8412, 9)}}, bridge.BoundsPatch{}, 0)
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{longSubjectMailbox("INBOX", 8411, 8, 9000), longSubjectMailbox("Archive", 8412, 9, 9000)}}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		snapshot := f.server.Snapshot()
 
@@ -803,14 +806,7 @@ func TestSearchFolders(t *testing.T) {
 	t.Run("Shrink", func(t *testing.T) {
 		t.Parallel()
 
-		mailbox := func(name string, uidValidity uint32, count int) testkit.MailboxSeed {
-			messages := make([]testkit.MessageSeed, count)
-			for index := range messages {
-				messages[index] = testkit.MessageSeed{UID: uint32(index + 1), Body: selectedBody(fmt.Sprintf("%d %s", index+1, strings.Repeat("s", 7000)), "Synthetic")}
-			}
-			return testkit.MailboxSeed{Name: name, UIDValidity: uidValidity, Messages: messages}
-		}
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{mailbox("INBOX", 8401, 8), mailbox("Archive", 8402, 8), mailbox("Large", 8403, 15)}}, bridge.BoundsPatch{}, 0)
+		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{longSubjectMailbox("INBOX", 8401, 8, 7000), longSubjectMailbox("Archive", 8402, 8, 7000), longSubjectMailbox("Large", 8403, 15, 7000)}}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 
 		shrunk := searchFolders(t, session, map[string]any{"mailboxes": []string{"Archive", "INBOX"}, "limitPerFolder": 8})
