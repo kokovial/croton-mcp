@@ -30,26 +30,21 @@ func threadCounts(t *testing.T, server *testkit.Server, session *mcp.ClientSessi
 
 	result, want := call("includeReadState")
 	var stated struct {
-		Nodes               []wireItem      `json:"nodes"`
-		Truncated           bool            `json:"truncated"`
-		SentStatus          json.RawMessage `json:"sentStatus"`
-		ExtraFolderStatuses json.RawMessage `json:"extraFolderStatuses"`
-		UnavailableMembers  json.RawMessage `json:"unavailableMembers"`
+		Nodes     []wireItem `json:"nodes"`
+		Truncated bool       `json:"truncated"`
 	}
+	var fields map[string]json.RawMessage
 	decodeResult(t, result, &stated)
+	decodeResult(t, result, &fields)
 	tally := map[string]int{}
 	for _, node := range stated.Nodes {
 		tally[node.ReadState]++
 	}
 	counts := fmt.Sprintf(`{"read":%d,"unread":%d,"unknown":%d,"truncated":%t`, tally["read"], tally["unread"], tally["unknown"], stated.Truncated)
-	if stated.SentStatus != nil {
-		counts += `,"sentStatus":` + string(stated.SentStatus)
-	}
-	if stated.ExtraFolderStatuses != nil {
-		counts += `,"extraFolderStatuses":` + string(stated.ExtraFolderStatuses)
-	}
-	if stated.UnavailableMembers != nil {
-		counts += `,"unavailableMembers":` + string(stated.UnavailableMembers)
+	for _, key := range []string{"sentStatus", "extraFolderStatuses", "unavailableMembers"} {
+		if value, ok := fields[key]; ok {
+			counts += fmt.Sprintf(`,%q:%s`, key, value)
+		}
 	}
 	counts += "}"
 
