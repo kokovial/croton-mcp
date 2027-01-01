@@ -217,11 +217,8 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	}
 	// Bounding shrinks result in place as it would the includeLinks answer, so
 	// no host that answer would drop is listed.
-	switch _, _, err := encodeBounded(result); {
-	case errors.Is(err, errOutputExceeded):
+	if _, _, err := encodeBounded(result); err != nil {
 		return nil, errBoundsExceeded
-	case err != nil:
-		return nil, errInternal
 	}
 	return listLinkHosts(result), ""
 }
