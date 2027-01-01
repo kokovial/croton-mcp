@@ -546,11 +546,13 @@ under the same rules, projects the same envelope and returns only three fields:
 
 `to` can differ from the address in `From`, so show the user every address.
 Only the exact login is left out: another address of the account, such as
-`owner+tag@`, stays. The preview never reads `Bcc`, and its result is the same
-whether or not the message has one. It reads no body or file, opens no SMTP
-connection, changes no flag, spends no quota slot and keeps nothing, so its
-result has no handle to pass to another tool. No address appears in an error or
-the audit log.
+`owner+tag@`, stays. The preview takes no address from `Bcc` and never says that
+a message has one. Like any other field, a `Bcc` counts toward
+`bounds.maxHeaderBytes` and the 100-field limit: a header over either returns
+`bounds_exceeded`, as `reply_all_mail` does. The preview reads no body or file,
+opens no SMTP connection, changes no flag, spends no quota slot and keeps
+nothing, so its result has no handle to pass to another tool. No address appears
+in an error or the audit log.
 
 A preview approves nothing. The user must still separately confirm the actual
 reply-all. Croton does not check that they did, or that a preview was made:

@@ -60,6 +60,13 @@ func TestPreviewReplyAll(t *testing.T) {
 		if got.from != "MAIL FROM:<"+preview.From+">\r\n" || got.to != rcptLines(slices.Concat([]string{preview.To}, preview.Cc)...) {
 			t.Fatalf("SMTP envelope %q %q differs from the preview %+v", got.from, got.to, preview)
 		}
+
+		swapped := slices.Clone(preview.Cc)
+		swapped[0], swapped[1] = swapped[1], swapped[0]
+		requireToolError(t, callTool(t, sender, replyAllMailTool, replyAllArgs(f.id, preview.To, swapped, "Thanks")), errInvalidArgument)
+		if p.connections.Load() != 1 || p.data.Load() != 1 {
+			t.Fatal("swapped copies reached SMTP")
+		}
 	})
 
 	t.Run("Access", func(t *testing.T) {
