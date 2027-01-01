@@ -206,7 +206,7 @@ func runPreviewUnsubscribe(ctx context.Context, options Options, args json.RawMe
 // a sender could write a query or free text, so it accepts only an IP address
 // without a zone, or a name of letters, digits, '-', '_' and '.'.
 func previewHost(target *url.URL) (string, bool) {
-	name, port := strings.ToLower(target.Hostname()), target.Port()
+	name := strings.ToLower(target.Hostname())
 	if address, err := netip.ParseAddr(name); err == nil {
 		if address.Zone() != "" {
 			return "", false
@@ -214,10 +214,8 @@ func previewHost(target *url.URL) (string, bool) {
 	} else if len(name) > maxPreviewHostBytes || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-_.") != "" {
 		return "", false
 	}
-	if port != "" {
-		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-			return "", false
-		}
+	if _, err := strconv.ParseUint(cmp.Or(target.Port(), "443"), 10, 16); err != nil {
+		return "", false
 	}
 	// A URL may end its host with a colon and no port.
 	return strings.TrimSuffix(strings.ToLower(target.Host), ":"), true
