@@ -634,7 +634,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `headersOnly` true, `findText` and `findTexts` |
-| `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
+| `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false) |
 | `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false) |
@@ -1156,11 +1156,12 @@ A term matches inside a longer word, so `paid` is also `found` in `unpaid`.
 bytes each; `INBOX` in any case counts as one mailbox. It takes every
 [`search_mail`](#search_mail) filter with the same meaning, applied to each
 mailbox, `limitPerFolder` (1 to 50, default 10, further clamped by
-`bounds.maxSearchResults`) and `cursors`. A missing, null or empty list,
+`bounds.maxSearchResults`), `cursors` and the boolean `countsOnly`, which
+`search_mail` does not take. A missing, null or empty list,
 more than 5 names, a blank, control-character, overlong or duplicate name,
-any filter `search_mail` would refuse, or any other argument, including one
-spelled in another case, fails with `invalid_argument` before any IMAP
-command. So does an empty `cursors` list, or an entry that is not exactly
+a null or non-boolean `countsOnly`, any filter `search_mail` would refuse,
+or any other argument, including one spelled in another case, fails with
+`invalid_argument` before any IMAP command. So does an empty `cursors` list, or an entry that is not exactly
 `{"mailbox", "cursor"}`, names no requested mailbox exactly, repeats a
 mailbox, or holds a cursor that is forged or was issued for another mailbox
 or other filters.
@@ -1252,6 +1253,27 @@ sets that row's `truncated` and a `nextCursor` just below its last retained
 result, so no match is skipped or repeated. Once no row keeps more than one
 result, it halves the longest `subject` and marks that result
 `metadataTruncated`.
+
+With `countsOnly` true, each row is `{"mailbox", "status"}` with no `results`,
+and so no subject, sender or message ID. A `searched` row has `pageCount`
+instead, how many results its page holds, 0 included; any other row has
+neither. Row order, `status`, `incomplete`, `truncated`,
+`attachmentNamesIncomplete` and `nextCursor` keep the meaning they have above.
+Croton still reads the same metadata from Bridge, with the same commands and
+limits. `pageCount` covers only this page of that mailbox, and all of it,
+since output shrinking never shortens it:
+
+- `truncated` true means more matches may remain uncounted, so `pageCount` is
+  not a total.
+- A row without `pageCount` was not counted; do not read it as empty.
+- `attachmentNamesIncomplete` means a match may be missing from the count.
+- One message can count in several mailboxes, so the counts must not be added
+  up.
+- `nextCursor` moves past the counted messages; keep the cursor you passed if
+  you may want their details later. To see them, repeat the call without
+  `countsOnly` and with that original cursor, or with none for a first page.
+
+Cursors are interchangeable between calls with and without `countsOnly`.
 
 ### `prepare_forward` (local stdio)
 
