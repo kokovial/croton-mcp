@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wevial/croton-mcp/bridge"
 	"github.com/wevial/croton-mcp/internal/owneroauth"
 )
 
@@ -166,6 +168,32 @@ func TestPreviewUnsubscribe(t *testing.T) {
 				f.requireHeaderPeek(t, 1)
 			})
 		}
+
+		// The sender sets how long a header takes to parse, so the last check
+		// must follow the parsing. That allocates at least once for each entry
+		// of this offer, so fewer allocations after the check mean none was left.
+		t.Run("checked after parsing", func(t *testing.T) {
+			const entries = 9000
+			f := newForwardFixture(t, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536)})
+			f.set(plainStructure("Hello"), "1", "Hello")
+			f.setHeader(listHeader("List-Unsubscribe: " + strings.Repeat(strings.Repeat("<a:b>,", 100)+"\r\n ", entries/100) + "<mailto:leave@list.test>\r\n"))
+			var armed atomic.Bool
+			var checks atomic.Int32
+			var checked, returned runtime.MemStats
+			session := seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, func(token string) (owneroauth.BearerAccess, bool) {
+				if armed.Load() && checks.Add(1) == 4 {
+					runtime.ReadMemStats(&checked)
+				}
+				return full(token)
+			}), previewer, "2026-07-28")
+			armed.Store(true)
+			result := callTool(t, session, previewUnsubscribeTool, map[string]any{"messageId": f.id})
+			runtime.ReadMemStats(&returned)
+			requireTarget(t, result, "mailto", "list.test")
+			if allocations := returned.Mallocs - checked.Mallocs; checks.Load() != 4 || allocations >= entries {
+				t.Fatalf("%d bearer checks and %d allocations after the last, want 4 checks and the header already parsed", checks.Load(), allocations)
+			}
+		})
 	})
 
 	t.Run("Offline", func(t *testing.T) {
@@ -202,6 +230,20 @@ func TestPreviewUnsubscribe(t *testing.T) {
 				t.Fatalf("audit = %q, want %q", audit.String(), want)
 			}
 		}
+
+		// The PEEK names no size, so only a header over a lowered limit shows
+		// that the configured one applies.
+		const limit = 512
+		narrow := newForwardFixture(t, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(limit)})
+		narrow.set(plainStructure("Hello"), "1", "Hello")
+		narrowSession := seenClient(t, forwardEndpoint(t, narrow, p.config, nil, full), previewer, "2026-07-28")
+		const offer = "List-Unsubscribe: <mailto:leave@list.test>\r\n"
+		padding := strings.Repeat("p", limit-len(narrow.mimeFields["HEADER"]+listHeader(offer, "X-Padding: \r\n")))
+		narrow.setHeader(listHeader(offer, "X-Padding: "+padding+"\r\n"))
+		requireTarget(t, callTool(t, narrowSession, previewUnsubscribeTool, map[string]any{"messageId": narrow.id}), "mailto", "list.test")
+		narrow.setHeader(listHeader(offer, "X-Padding: "+padding+"p\r\n"))
+		requirePreviewError(t, callTool(t, narrowSession, previewUnsubscribeTool, map[string]any{"messageId": narrow.id}), errBoundsExceeded)
+
 		f.locked(func() {
 			if f.seen {
 				t.Fatal("a preview marked the message read")

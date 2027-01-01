@@ -160,8 +160,8 @@ type unsubscribePreview struct {
 	Destination string `json:"destination"`
 }
 
-// runPreviewUnsubscribe reads the list headers and chooses the target as
-// unsubscribe does, refusing the same mailto: commands, and stops there.
+// runPreviewUnsubscribe reads the list headers as unsubscribe does and
+// previews the target they advertise.
 func runPreviewUnsubscribe(ctx context.Context, options Options, args json.RawMessage) (any, string) {
 	var in struct {
 		MessageID string `json:"messageId"`
@@ -175,14 +175,25 @@ func runPreviewUnsubscribe(ctx context.Context, options Options, args json.RawMe
 	}
 
 	offer, err := mail.ReadListUnsubscribe(ctx, in.MessageID)
-	// A grant lost during the read returns nothing the header says, not even
+	var result any
+	var code string
+	if err != nil {
+		code = mapAdapterError(err)
+	} else {
+		result, code = previewTarget(offer)
+	}
+	// The sender sets how long the header takes to parse, so the grant is
+	// checked last. One lost by then returns nothing the header says, not even
 	// a refusal of it.
 	if !bridge.ReadAdmitted(ctx) {
 		return nil, errAccessDenied
 	}
-	if err != nil {
-		return nil, mapAdapterError(err)
-	}
+	return result, code
+}
+
+// previewTarget chooses offer's target as unsubscribe does, refusing the same
+// mailto: commands, and returns its unsubscribePreview.
+func previewTarget(offer bridge.ListUnsubscribe) (any, string) {
 	target, code := unsubscribeTarget(offer)
 	if code != "" {
 		return nil, code
