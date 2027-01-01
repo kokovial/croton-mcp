@@ -760,6 +760,7 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		return nil, errInvalidArgument
 	}
 
+	ctx = bridge.WithLogin(ctx)
 	target, err := deps.Mail.GetMessageHeaders(ctx, input.MessageID)
 	if err != nil {
 		if threadHeaderLocalFailure(err) {
@@ -823,6 +824,9 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		result.Truncated = result.Truncated || truncation.any()
 	}
 
+	if code := recheckSelection(ctx); code != "" {
+		return nil, code
+	}
 	return &result, ""
 }
 
@@ -1320,7 +1324,7 @@ func rankDigestSenders(candidates []messageResult) ([]digestSender, int) {
 
 // runSelectDigestCandidates composes two existing read-only adapter
 // operations — STATUS counters and one bounded structured search — and stays
-// metadata-first: it never fetches message bodies.
+// metadata-first: it never fetches message bodies. Both run under one login.
 func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		Mailbox           string `json:"mailbox"`
@@ -1348,6 +1352,7 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 	now := time.Now().UTC()
 	upperDate := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
 
+	ctx = bridge.WithLogin(ctx)
 	status, err := deps.Mail.Status(ctx, input.Mailbox)
 	if err != nil {
 		return nil, mapAdapterError(err)
@@ -1368,6 +1373,9 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 	candidates, limited, errCode := flatMessageResults(page.Messages, limit)
 	if errCode != "" {
 		return nil, errCode
+	}
+	if code := recheckSelection(ctx); code != "" {
+		return nil, code
 	}
 
 	if input.SenderSummaryOnly {
