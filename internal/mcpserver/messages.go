@@ -46,9 +46,11 @@ const (
 )
 
 // selectedMessageResult is one requested ID's row. Only an ok row carries a
-// message, or in its place with findText a textMatch and with findTexts a
-// textMatches in term order, and only an error row a code. With headersOnly
-// the message is headers, which MarshalJSON writes under the same key.
+// message, or in its place with findText a textMatch, with findTexts a
+// textMatches in term order and with linkHostsOnly a linkStatus and hosts,
+// empty rather than absent when none is listed, and only an error row a code.
+// With headersOnly the message is headers, which MarshalJSON writes under the
+// same key.
 type selectedMessageResult struct {
 	ID          string            `json:"id"`
 	Status      string            `json:"status"`
@@ -56,6 +58,8 @@ type selectedMessageResult struct {
 	Message     *getMessageResult `json:"message,omitempty"`
 	TextMatch   string            `json:"textMatch,omitempty"`
 	TextMatches []string          `json:"textMatches,omitempty"`
+	LinkStatus  string            `json:"linkStatus,omitempty"`
+	Hosts       []string          `json:"hosts,omitzero"`
 
 	headers *messageHeadersResult
 }
@@ -74,22 +78,6 @@ func (row selectedMessageResult) MarshalJSON() ([]byte, error) {
 type getMessagesResult struct {
 	Results   []selectedMessageResult `json:"results"`
 	Truncated bool                    `json:"truncated"`
-}
-
-// linkHostsRow is one requested ID's linkHostsOnly row. Only an ok row has
-// LinkStatus and Hosts, its links' distinct hosts in first appearance order,
-// empty rather than absent when none is listed.
-type linkHostsRow struct {
-	ID         string   `json:"id"`
-	Status     string   `json:"status"`
-	Code       string   `json:"code,omitempty"`
-	LinkStatus string   `json:"linkStatus,omitempty"`
-	Hosts      []string `json:"hosts,omitzero"`
-}
-
-type linkHostsResult struct {
-	Results   []linkHostsRow `json:"results"`
-	Truncated bool           `json:"truncated"`
 }
 
 // getMessagesToolDefinition is get_messages on both transports, a read over
@@ -220,27 +208,26 @@ func runGetMessages(ctx context.Context, deps Options, arguments json.RawMessage
 	if _, _, err := encodeBounded(result); err != nil {
 		return nil, errBoundsExceeded
 	}
-	return listLinkHosts(result), ""
+	listLinkHosts(result)
+	return result, ""
 }
 
-// listLinkHosts keeps each row's place, status and code and replaces an ok
-// row's message with its linkStatus and distinct link hosts.
-func listLinkHosts(result *getMessagesResult) linkHostsResult {
-	listed := linkHostsResult{Results: make([]linkHostsRow, 0, len(result.Results)), Truncated: result.Truncated}
-	for _, row := range result.Results {
-		hosts := linkHostsRow{ID: row.ID, Status: row.Status, Code: row.Code}
-		if row.Message != nil {
-			hosts.LinkStatus = row.Message.LinkStatus
-			hosts.Hosts = make([]string, 0, len(row.Message.Links))
-			for _, link := range row.Message.Links {
-				if !slices.Contains(hosts.Hosts, link.Host) {
-					hosts.Hosts = append(hosts.Hosts, link.Host)
-				}
+// listLinkHosts replaces each ok row's message with its linkStatus and its
+// links' distinct hosts in first appearance order.
+func listLinkHosts(result *getMessagesResult) {
+	for index := range result.Results {
+		row := &result.Results[index]
+		if row.Message == nil {
+			continue
+		}
+		row.LinkStatus, row.Hosts = row.Message.LinkStatus, []string{}
+		for _, link := range row.Message.Links {
+			if !slices.Contains(row.Hosts, link.Host) {
+				row.Hosts = append(row.Hosts, link.Host)
 			}
 		}
-		listed.Results = append(listed.Results, hosts)
+		row.Message = nil
 	}
-	return listed
 }
 
 // matchTexts reports, for each of terms in order, already folded, whether
