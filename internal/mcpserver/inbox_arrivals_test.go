@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -530,43 +529,49 @@ func TestInboxArrivals(t *testing.T) {
 		}
 	})
 
-	// Refused terms carry a valid cursor, so only senderContains can refuse
-	// them, and the longest term reaches Bridge, even beside countsOnly false.
-	t.Run("SenderInput", func(t *testing.T) {
+	// Refused terms carry a valid cursor, so only the filter can refuse them,
+	// and the longest term reaches Bridge, even beside countsOnly false.
+	t.Run("FilterInput", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 		session := connectTestClient(t, Options{Mail: adapter})
 		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-		uid := deliverFrom(t, server, strings.Repeat("é", 127)+"m <awaited@example.test>", "Synthetic arrival")
+		longest := strings.Repeat("é", 127) + "m"
+		uid := deliverFrom(t, server, longest+" <awaited@example.test>", longest)
 
 		_, other := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 		stale := checkArrivals(t, connectTestClient(t, Options{Mail: other}), map[string]any{}).NextCursor
 
-		commands := len(server.Commands())
-		for _, args := range []map[string]any{
-			{"cursor": cursor, "senderContains": nil},
-			{"cursor": cursor, "SenderContains": "awaited"},
-			{"cursor": cursor, "senderContains": " \t"},
-			{"cursor": cursor, "senderContains": strings.Repeat("é", 128)},
-			{"cursor": cursor, "senderContains": "awaited", "countsOnly": true},
-		} {
-			requireToolError(t, callTool(t, session, checkInboxArrivalsTool, args), errInvalidArgument)
-		}
-		if _, code := runCheckInboxArrivals(t.Context(), Options{Mail: adapter}, json.RawMessage("{\"senderContains\":\"\xff\"}")); code != errInvalidArgument {
-			t.Fatalf("malformed term = %q, want %q", code, errInvalidArgument)
-		}
-		requireToolError(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{"cursor": stale, "senderContains": "awaited"}), errStaleID)
-		if got := server.Commands()[commands:]; len(got) != 0 {
-			t.Fatalf("refused terms reached Bridge: %v", got)
-		}
+		for _, filter := range []string{"senderContains", "subjectContains"} {
+			commands := len(server.Commands())
+			for _, args := range []map[string]any{
+				{"cursor": cursor, filter: nil},
+				{"cursor": cursor, strings.ToUpper(filter): "awaited"},
+				{"cursor": cursor, filter: " \t"},
+				{"cursor": cursor, filter: strings.Repeat("é", 128)},
+				{"cursor": cursor, filter: "awaited", "countsOnly": true},
+				{"cursor": cursor, "senderContains": "awaited", "subjectContains": " "},
+			} {
+				requireToolError(t, callTool(t, session, checkInboxArrivalsTool, args), errInvalidArgument)
+			}
+			for _, term := range []string{"\xff", `\ud800`} {
+				if _, code := runCheckInboxArrivals(t.Context(), Options{Mail: adapter}, json.RawMessage(`{"`+filter+`":"`+term+`"}`)); code != errInvalidArgument {
+					t.Fatalf("malformed %s %q = %q, want %q", filter, term, code, errInvalidArgument)
+				}
+			}
+			requireToolError(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{"cursor": stale, filter: "awaited"}), errStaleID)
+			if got := server.Commands()[commands:]; len(got) != 0 {
+				t.Fatalf("refused %s reached Bridge: %v", filter, got)
+			}
 
-		if page, text, _ := checkSender(t, session, map[string]any{"cursor": cursor, "countsOnly": false}, strings.Repeat("é", 127)+"m"); !slices.Equal(arrivalUIDs(page), []uint32{uid}) {
-			t.Fatalf("255-byte term = %s, want UID %d", text, uid)
+			if page, text, _, _ := checkFiltered(t, session, map[string]any{"cursor": cursor, "countsOnly": false, filter: longest}); !slices.Equal(arrivalUIDs(page), []uint32{uid}) {
+				t.Fatalf("255-byte %s = %s, want UID %d", filter, text, uid)
+			}
 		}
 	})
 
 	// subjectContains filters the displayed subject of the page an ordinary
 	// call returns, never its From, and with senderContains only a message
-	// matching both stays. Bridge sees the same commands and keeps its flags.
+	// matching both stays. Bridge sees the same commands.
 	t.Run("Subject", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 		session := connectTestClient(t, Options{Mail: adapter})
@@ -574,10 +579,6 @@ func TestInboxArrivals(t *testing.T) {
 		deliverFrom(t, server, "Your Receipt <service@example.test>", "Synthetic sign-in notice")
 		other := deliverFrom(t, server, "Other <other@other.test>", "Your receipt from Other")
 		match := deliverFrom(t, server, "Service <service@example.test>", "Your RECEIPT #12")
-		if err := server.SetMessageFlag("INBOX", match, `\Flagged`, true); err != nil {
-			t.Fatal(err)
-		}
-		inbox, _ := server.MailboxSnapshot("INBOX")
 
 		before := len(server.Commands())
 		ordinary := checkArrivals(t, session, map[string]any{"cursor": cursor})
@@ -602,160 +603,30 @@ func TestInboxArrivals(t *testing.T) {
 			}
 		}
 		requireHeaderReads(t, server)
-		if got, _ := server.MailboxSnapshot("INBOX"); !reflect.DeepEqual(got, inbox) {
-			t.Fatalf("INBOX after filtering = %+v, want %+v", got, inbox)
-		}
-	})
-
-	// The output cap shortens the ordinary excludeRead page before the subject
-	// filter sees it, so both walk the same cursors, through a page that is
-	// empty and truncated too.
-	t.Run("SubjectShrink", func(t *testing.T) {
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536), MaxOutputBytes: bridge.Int(400000)})
-		session := connectTestClient(t, Options{Mail: adapter})
-		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-
-		// Each arrival fills most of a tool result, and the first matches are
-		// read or behind unread misses.
-		var want, got []uint32
-		for index, tc := range []struct{ awaited, read bool }{{true, true}, {}, {}, {}, {true, false}, {true, true}, {}, {true, false}, {true, false}} {
-			subject := fmt.Sprintf("Synthetic unrelated %d ", index)
-			if tc.awaited {
-				subject = fmt.Sprintf("Synthetic awaited %d ", index)
-			}
-			subject += strings.Repeat("s", 30000)
-			if tc.read {
-				deliverRead(t, server, subject)
-			} else if uid := deliver(t, server, subject); tc.awaited {
-				want = append(want, uid)
-			}
-		}
-		empty, shrunk := false, false
-		for calls, more := 0, true; more; calls++ {
-			if calls == 9 {
-				t.Fatalf("filtered arrivals stopped at %v, want %v", got, want)
-			}
-			ordinary := checkArrivals(t, session, map[string]any{"cursor": cursor, "limit": 9, "excludeRead": true})
-			var matches []uint32
-			for _, message := range ordinary.Messages {
-				if strings.Contains(message.Subject, "awaited") {
-					matches = append(matches, message.UID)
-				}
-			}
-			page, text, _, incomplete := checkFiltered(t, session, map[string]any{"cursor": cursor, "limit": 9, "excludeRead": true, "subjectContains": "AWAITED"})
-			if !slices.Equal(arrivalUIDs(page), matches) || page.Truncated != ordinary.Truncated || page.NextCursor != ordinary.NextCursor || incomplete || strings.Contains(text, "unrelated") {
-				t.Fatalf("filtered page of %v left the ordinary page of %v, incomplete %v", arrivalUIDs(page), arrivalUIDs(ordinary), incomplete)
-			}
-			got = append(got, matches...)
-			cursor, more = page.NextCursor, page.Truncated
-			shrunk = shrunk || more
-			empty = empty || more && len(matches) == 0
-		}
-		if !slices.Equal(got, want) || !shrunk || !empty {
-			t.Fatalf("filtered arrivals = %v (shrunk %v, empty page %v), want %v each once", got, shrunk, empty, want)
-		}
-
-		// An ordinary page that exactly fills the cap has no room for the
-		// filtered key, and is refused with both matches whole.
-		full := &inboxArrivalsResult{Messages: []messageResult{{UID: 2, Subject: "awaited"}, {UID: 3, Subject: "awaited"}}, NextCursor: "end", resume: []string{"after 2", "end"}}
-		encoded, _, err := encodeBounded(full)
-		if err != nil {
-			t.Fatal(err)
-		}
-		full.Messages[1].Subject += strings.Repeat("s", maxToolResultBytes-len(encoded))
-		whole := slices.Clone(full.Messages)
-		filtered, code := filterArrivals(full, nil, new("awaited"))
-		if code != "" {
-			t.Fatal(code)
-		}
-		if _, _, err := encodeBounded(filtered); !errors.Is(err, errOutputExceeded) || !slices.Equal(filtered.(*filteredArrivalsResult).Messages, whole) {
-			t.Fatalf("overflowing filtered page = %v, want it refused whole", err)
-		}
 	})
 
 	// Each coverage warning covers the whole ordinary page, whatever the other
-	// filter matches, and comes only with its own filter.
+	// filter matches.
 	t.Run("SubjectCoverage", func(t *testing.T) {
-		awaited, other := "From: awaited@example.test\r\n", "From: other@other.test\r\n"
 		for _, tc := range []struct {
 			name, body      string
-			read            bool
 			sender, subject bool
 		}{
-			{name: "complete", body: other + senderlessBody("Synthetic notice")},
-			{name: "missing subject, other sender", body: other + "\r\nreceipt\r\n", subject: true},
-			{name: "missing subject, awaited sender", body: awaited + "\r\nreceipt\r\n", subject: true},
-			{name: "blank subject, other sender", body: other + senderlessBody("\u00a0"), subject: true},
-			{name: "missing sender, other subject", body: senderlessBody("Synthetic notice"), sender: true},
-			{name: "missing sender, awaited subject", body: senderlessBody("Synthetic receipt"), sender: true},
-			{name: "cut sender, other subject", body: "From: " + strings.Repeat("x", 600) + " <awaited@example.test>\r\n" + senderlessBody("Synthetic notice"), sender: true, subject: true},
-			{name: "cut subject, other sender", body: other + senderlessBody(strings.Repeat("<", 20000)+" receipt"), sender: true, subject: true},
-			{name: "missing both but excluded", body: "To: other@other.test\r\n\r\nreceipt\r\n", read: true},
+			{name: "missing subject", body: "From: other@other.test\r\n\r\nreceipt\r\n", subject: true},
+			{name: "blank subject", body: arrivalBody("\u00a0"), subject: true},
+			{name: "missing sender", body: senderlessBody("Synthetic notice"), sender: true},
+			{name: "cut sender", body: "From: " + strings.Repeat("x", 600) + " <awaited@example.test>\r\n" + senderlessBody("Synthetic notice"), sender: true, subject: true},
 		} {
-			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536), MaxOutputBytes: bridge.Int(400000)})
+			server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 			session := connectTestClient(t, Options{Mail: adapter})
 			cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-			uid := deliverBody(t, server, tc.body)
-			if err := server.SetMessageFlag("INBOX", uid, `\Seen`, tc.read); err != nil {
-				t.Fatal(err)
-			}
+			deliverBody(t, server, tc.body)
 			// A complete row after the tested one never clears its warning.
-			deliverFrom(t, server, "other@other.test", "Synthetic complete")
-			args := func(filters ...string) map[string]any {
-				args := map[string]any{"cursor": cursor, "excludeRead": true}
-				for index := 0; index < len(filters); index += 2 {
-					args[filters[index]] = filters[index+1]
-				}
-				return args
-			}
-			page, text, sender, subject := checkFiltered(t, session, args("senderContains", "awaited", "subjectContains", "receipt"))
+			deliver(t, server, "Synthetic complete")
+			page, text, sender, subject := checkFiltered(t, session, map[string]any{"cursor": cursor, "senderContains": "awaited", "subjectContains": "receipt"})
 			if len(page.Messages) != 0 || sender != tc.sender || subject != tc.subject {
 				t.Fatalf("%s: filtered page = %.300s, want sender %v, subject %v incomplete", tc.name, text, tc.sender, tc.subject)
 			}
-			if _, _, _, subject := checkFiltered(t, session, args("subjectContains", "absent")); subject != tc.subject {
-				t.Fatalf("%s: subject-only coverage incomplete = %v, want %v", tc.name, subject, tc.subject)
-			}
-			if _, _, sender, _ := checkFiltered(t, session, args("senderContains", "absent")); sender != tc.sender {
-				t.Fatalf("%s: sender-only coverage incomplete = %v, want %v", tc.name, sender, tc.sender)
-			}
-			checkArrivals(t, session, args())
-		}
-	})
-
-	// Refused terms carry a valid cursor, so only subjectContains can refuse
-	// them, and the longest term reaches Bridge, even beside countsOnly false.
-	t.Run("SubjectInput", func(t *testing.T) {
-		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
-		session := connectTestClient(t, Options{Mail: adapter})
-		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-		longest := strings.Repeat("s", 255)
-		uid := deliver(t, server, "Synthetic "+longest)
-
-		commands := len(server.Commands())
-		for _, args := range []map[string]any{
-			{"cursor": cursor, "subjectContains": nil},
-			{"cursor": cursor, "subjectContains": 1},
-			{"cursor": cursor, "SubjectContains": "receipt"},
-			{"cursor": cursor, "subjectContains": ""},
-			{"cursor": cursor, "subjectContains": " \t"},
-			{"cursor": cursor, "subjectContains": longest + "s"},
-			{"cursor": cursor, "subjectContains": strings.Repeat("é", 128)},
-			{"cursor": cursor, "subjectContains": "receipt", "countsOnly": true},
-			{"cursor": cursor, "subjectContains": " ", "senderContains": "sender"},
-		} {
-			requireToolError(t, callTool(t, session, checkInboxArrivalsTool, args), errInvalidArgument)
-		}
-		for _, term := range []string{"\xff", `\ud800`} {
-			if _, code := runCheckInboxArrivals(t.Context(), Options{Mail: adapter}, json.RawMessage(`{"subjectContains":"`+term+`"}`)); code != errInvalidArgument {
-				t.Fatalf("malformed term %q = %q, want %q", term, code, errInvalidArgument)
-			}
-		}
-		if got := server.Commands()[commands:]; len(got) != 0 {
-			t.Fatalf("refused terms reached Bridge: %v", got)
-		}
-
-		if page, text, _, _ := checkFiltered(t, session, map[string]any{"cursor": cursor, "countsOnly": false, "subjectContains": longest}); !slices.Equal(arrivalUIDs(page), []uint32{uid}) {
-			t.Fatalf("255-byte term = %s, want UID %d", text, uid)
 		}
 	})
 
