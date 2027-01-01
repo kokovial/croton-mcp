@@ -3382,8 +3382,9 @@ the same call without it would return, after any output shrinking: the kept
 entries hold their order and `partId`, every `truncation` reason and error row
 stays, and a file that response lost is not brought back. If the added
 `filtered` keys would take the result past the output limit, that response is
-shrunk once more first. `false` is the same as leaving it out. A `partId`
-promises neither permission nor a successful save.
+shrunk once more first, which sets `output` on the cut listing. `false` is the
+same as leaving it out. A `partId` promises neither permission nor a successful
+save.
 
 An empty list under `selectableOnly` means no listed file, or with
 `attachmentName` no matching one, can be selected, not that the message has no
