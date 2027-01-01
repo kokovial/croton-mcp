@@ -25,7 +25,8 @@ func replyAttachArgs(id string, partIDs ...string) map[string]any {
 // requireHTMLOversize replies by tool, with args for the parent and one part,
 // with a PDF under its approved name that fits as plain but not as format,
 // normal or simple. That format is refused with its measured size after the
-// parent and part reads and before the quota or SMTP; plain is then sent.
+// parent and part reads and before the quota or SMTP; plain is then sent and
+// spends the last slot.
 func requireHTMLOversize(t *testing.T, tool, format string, args func(id string, partIDs ...string) map[string]any) {
 	t.Helper()
 	pdf, name := "application/pdf", "report.pdf"
@@ -34,7 +35,7 @@ func requireHTMLOversize(t *testing.T, tool, format string, args func(id string,
 	f.setHeader(replyAllHeader)
 	p := newSMTPPeer(t, "", "")
 	// Two probes and the plain reply fill the quota, so that reply is
-	// accepted only if the refusal spent no slot.
+	// accepted only if the refusal spent no slot, and nothing is after it.
 	requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 3))
 	session := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
 	withFormat := func(partID, format string) map[string]any {
@@ -75,6 +76,10 @@ func requireHTMLOversize(t *testing.T, tool, format string, args func(id string,
 		t.Fatalf("plain reply of %d bytes, want %d", len(got.message), plain)
 	}
 	requireNamedDelivery(t, got, savedFile{pdf, name, content})
+	requireToolError(t, callTool(t, session, tool, withFormat(ids[0], "plain")), "quota_reached")
+	if p.connections.Load() != 3 {
+		t.Fatal("an exhausted quota opened SMTP")
+	}
 }
 
 // parentRead is the Bridge transcript of one reply parent: EXAMINE, the UID
