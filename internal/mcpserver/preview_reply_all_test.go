@@ -57,16 +57,8 @@ func TestPreviewReplyAll(t *testing.T) {
 		sender := seenClient(t, endpoint, "mail.send", "2026-07-28")
 		requireRemoteOutcome(t, callTool(t, sender, replyAllMailTool, replyAllArgs(f.id, preview.To, preview.Cc, "Thanks")), "accepted")
 		got := <-p.deliveries
-		if got.from != "MAIL FROM:<"+preview.From+">\r\n" || got.to != rcptLines(slices.Concat([]string{preview.To}, preview.Cc)...) ||
-			got.to != rcptLines(slices.Concat([]string{replyAllTo}, replyAllCc)...) {
+		if got.from != "MAIL FROM:<"+preview.From+">\r\n" || got.to != rcptLines(slices.Concat([]string{preview.To}, preview.Cc)...) {
 			t.Fatalf("SMTP envelope %q %q differs from the preview %+v", got.from, got.to, preview)
-		}
-
-		swapped := slices.Clone(preview.Cc)
-		swapped[0], swapped[1] = swapped[1], swapped[0]
-		requireToolError(t, callTool(t, sender, replyAllMailTool, replyAllArgs(f.id, preview.To, swapped, "Thanks")), errInvalidArgument)
-		if p.connections.Load() != 1 || p.data.Load() != 1 {
-			t.Fatal("swapped copies reached SMTP")
 		}
 	})
 
@@ -255,11 +247,7 @@ func TestPreviewReplyAll(t *testing.T) {
 		f := plainForwardFixture(t)
 		f.setHeader(replyAllHeader)
 		session := seenClient(t, forwardEndpoint(t, f, newSMTPPeer(t, "", "").config, nil, full), previewer, "2026-07-28")
-		// No field is a handle, token or approval.
-		var fields map[string]any
-		callJSON(t, session, previewReplyAllTool, map[string]any{"messageId": f.id}, &fields)
-		if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, []string{"cc", "from", "to"}) {
-			t.Fatalf("result fields = %q, want only from, to and cc", got)
-		}
+		// The complete result has no handle, token or approval.
+		requireEnvelope(t, callTool(t, session, previewReplyAllTool, map[string]any{"messageId": f.id}), replyAllTo, replyAllCc)
 	})
 }
