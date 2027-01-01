@@ -1284,7 +1284,7 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	}
 	var filters []entryFilter
 	if input.SelectableOnly != nil && *input.SelectableOnly {
-		filters = append(filters, selectableEntry)
+		filters = append(filters, func(entry attachmentResult) bool { return entry.PartID != "" })
 	}
 	if input.AttachmentType != nil {
 		filters = append(filters, declaredType(*input.AttachmentType))

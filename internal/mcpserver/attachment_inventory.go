@@ -41,9 +41,6 @@ type attachmentInventoryResult struct {
 // entryFilter reports whether a listing keeps an entry.
 type entryFilter func(attachmentResult) bool
 
-// selectableEntry keeps the entries with a partId, for selectableOnly.
-func selectableEntry(entry attachmentResult) bool { return entry.PartID != "" }
-
 // declaredType keeps the entries whose whole contentType is attachmentType in
 // any ASCII case. EqualFold also folds longer non-ASCII text onto ASCII, which
 // the length rules out.
