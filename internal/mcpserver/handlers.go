@@ -830,12 +830,10 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		IncludeReadState bool     `json:"includeReadState"`
 		CountsOnly       *bool    `json:"countsOnly"`
 	}
+	// A call with countsOnly, even false, takes only exact spellings.
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) ||
-		input.ExtraFolders != nil && !validFolderNames(arguments, input.ExtraFolders, maxThreadExtraFolders) {
-		return nil, errInvalidArgument
-	}
-	// countsOnly, even false, takes only its exact spelling.
-	if input.CountsOnly != nil && !exactFields(arguments, "messageId", "maxMessages", "includeSent", "extraFolders", "includeReadState", "countsOnly") {
+		input.ExtraFolders != nil && !validFolderNames(arguments, input.ExtraFolders, maxThreadExtraFolders) ||
+		input.CountsOnly != nil && !exactFields(arguments, "messageId", "maxMessages", "includeSent", "extraFolders", "includeReadState", "countsOnly") {
 		return nil, errInvalidArgument
 	}
 	countsOnly := input.CountsOnly != nil && *input.CountsOnly

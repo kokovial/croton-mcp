@@ -63,16 +63,16 @@ func threadCounts(t *testing.T, server *testkit.Server, session *mcp.ClientSessi
 	return counts
 }
 
-// changedHeadersMail lets change alter or refuse each header read.
-type changedHeadersMail struct {
-	Mail
-	change func(*bridge.MessageHeaders) error
-}
+// partialMail reads Gesendet without flags and refuses Folders/Tax as stale.
+type partialMail struct{ Mail }
 
-func (mail changedHeadersMail) GetMessageHeaders(ctx context.Context, id string) (bridge.MessageHeaders, error) {
+func (mail partialMail) GetMessageHeaders(ctx context.Context, id string) (bridge.MessageHeaders, error) {
 	headers, err := mail.Mail.GetMessageHeaders(ctx, id)
-	if err == nil {
-		err = mail.change(&headers)
+	switch headers.Metadata.Mailbox {
+	case "Gesendet":
+		headers.Metadata.ReadState = bridge.ReadStateUnknown
+	case "Folders/Tax":
+		err = &bridge.Error{Code: bridge.CodeStaleMessageID}
 	}
 	return headers, err
 }
@@ -116,15 +116,7 @@ func TestThreadCounts(t *testing.T) {
 		mailboxes := threadExtraMailboxes()
 		mailboxes[0].Messages[0].Flags = seen
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: mailboxes}, bridge.BoundsPatch{}, 0)
-		session := connectTestClient(t, Options{Mail: changedHeadersMail{f.adapter, func(headers *bridge.MessageHeaders) error {
-			switch headers.Metadata.Mailbox {
-			case "Gesendet":
-				headers.Metadata.ReadState = bridge.ReadStateUnknown
-			case "Folders/Tax":
-				return &bridge.Error{Code: bridge.CodeStaleMessageID}
-			}
-			return nil
-		}}})
+		session := connectTestClient(t, Options{Mail: partialMail{f.adapter}})
 
 		// Folders/Tax's second omission is the stranger its search also matches.
 		const want = `{"read":1,"unread":1,"unknown":1,"truncated":true,"sentStatus":"searched","extraFolderStatuses":[{"mailbox":"Archive","status":"searched"},{"mailbox":"Folders/Tax","status":"searched"},{"mailbox":"Missing","status":"unavailable"}],"unavailableMembers":[{"reason":"stale_id"},{"reason":"stale_id"}]}`
@@ -219,13 +211,9 @@ func TestThreadCounts(t *testing.T) {
 		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: threadExtraMailboxes()}, bridge.BoundsPatch{}, 0)
 		session := connectTestClient(t, Options{Mail: f.adapter})
 		anchor := recheckAnchor(t, session)
-		quoted, err := json.Marshal(anchor)
-		if err != nil {
-			t.Fatal(err)
-		}
 		before := len(f.server.Commands())
 		for _, field := range []string{`"countsOnly":null`, `"countsOnly":1`, `"countsOnly":"true"`, `"CountsOnly":true`, `"countsonly":false`, `"countsOnly":true,"IncludeSent":true`} {
-			requireToolError(t, callTool(t, session, "get_thread", json.RawMessage(`{"messageId":`+string(quoted)+`,`+field+`}`)), errInvalidArgument)
+			requireToolError(t, callTool(t, session, "get_thread", json.RawMessage(fmt.Sprintf(`{"messageId":%q,%s}`, anchor, field))), errInvalidArgument)
 		}
 		if commands := f.server.Commands()[before:]; len(commands) != 0 {
 			t.Fatalf("a refused countsOnly reached Bridge: %+v", commands)
