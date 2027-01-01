@@ -53,8 +53,8 @@ type Options struct {
 	Forward *ForwardPreviews
 	// smtp registers the remote send_forward, preview_forward, send_mail,
 	// send_mail_with_attachments, reply_mail, reply_mail_with_attachments,
-	// forward_with_attachments, reply_all_mail, send_draft, unsubscribe and
-	// preview_unsubscribe.
+	// forward_with_attachments, reply_all_mail, preview_reply_all, send_draft,
+	// unsubscribe and preview_unsubscribe.
 	// Only NewHTTP sets it, and Mail then also reads and submits forwards,
 	// composed mail, selected attachments, replies, drafts and unsubscribe
 	// messages.
@@ -259,6 +259,7 @@ func New(options Options) *Server {
 		registerReplyAttachments(sdkServer, options, mail, *options.smtp)
 		registerForwardAttachments(sdkServer, options, mail, *options.smtp)
 		registerReplyAllMail(sdkServer, options, mail, *options.smtp)
+		registerPreviewReplyAll(sdkServer, options)
 		registerSendDraft(sdkServer, options, mail, *options.smtp)
 		registerUnsubscribe(sdkServer, options, mail, *options.smtp)
 		registerPreviewUnsubscribe(sdkServer, options)

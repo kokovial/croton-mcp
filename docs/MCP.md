@@ -163,7 +163,8 @@ read-only `preview_forward` (see [`preview_forward`](#preview_forward)), `send_m
 [`reply_mail_with_attachments`](#reply_mail_with_attachments)),
 `forward_with_attachments` (see
 [`forward_with_attachments`](#forward_with_attachments)), `reply_all_mail`
-(see [`reply_all_mail`](#reply_all_mail)), `send_draft` (see
+(see [`reply_all_mail`](#reply_all_mail)), together with `mail.read` the
+read-only `preview_reply_all` (see [`preview_reply_all`](#preview_reply_all)), `send_draft` (see
 [`send_draft`](#send_draft)), `unsubscribe` (see
 [`unsubscribe`](#unsubscribe)) and, together with `mail.read`, the read-only
 `preview_unsubscribe` (see [`preview_unsubscribe`](#preview_unsubscribe)).
@@ -290,7 +291,7 @@ it:
 | Destructive | `mail.organize.trash` | `trash_mail`, `mark_spam` |
 | Destructive | `mail.organize.delete_folders` | `delete_mailbox` |
 | Destructive | `mail.organize.replace_drafts` | `edit_draft`, `discard_draft` |
-| Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft`, and with `mail.read` also `preview_forward` |
+| Send | `mail.send.messages` | `send_mail`, `send_mail_with_attachments`, `reply_mail`, `reply_mail_with_attachments`, `reply_all_mail`, `send_forward`, `forward_with_attachments`, `send_draft`, and with `mail.read` also `preview_forward` and `preview_reply_all` |
 | Destructive | `mail.send.unsubscribe` | `unsubscribe`, and with `mail.read` also `preview_unsubscribe` |
 
 The groups are headings, not scopes. Each scope grants its tools and nothing
@@ -530,6 +531,51 @@ returns. A result over the 100 000-byte limit returns `bounds_exceeded`;
 Croton never cuts the body to fit. A forward can therefore be small enough to
 send and still too large to preview.
 
+### `preview_reply_all`
+
+In builds after `v0.1.0-beta.12`, `preview_reply_all` shows exactly who
+[`reply_all_mail`](#reply_all_mail) would send to, before the user decides to
+reply to everyone. It takes only the `messageId`, reads the same root header
+under the same rules, projects the same envelope and returns only three fields:
+
+| Field | Value |
+| --- | --- |
+| `from` | the Bridge login, which would send the reply |
+| `to` | the one address in `Reply-To`, or without `Reply-To`, in `From` |
+| `cc` | the other addresses in the original `To`, then `Cc`, in order, without `to`, the login or repeats; `[]` when there are none |
+
+`to` can differ from the address in `From`, so show the user every address.
+Only the exact login is left out: another address of the account, such as
+`owner+tag@`, stays. The preview takes no address from `Bcc` and never says that
+a message has one. Like any other field, a `Bcc` counts toward
+`bounds.maxHeaderBytes` and the 100-field limit: a header over either returns
+`bounds_exceeded`, as `reply_all_mail` does. The preview reads no body or file,
+opens no SMTP connection, changes no flag, spends no quota slot and keeps
+nothing, so its result has no handle to pass to another tool. No address appears
+in an error or the audit log.
+
+A preview approves nothing. The user must still separately confirm the actual
+reply-all. Croton does not check that they did, or that a preview was made:
+`reply_all_mail` still needs `to` and `cc`, reads the message again and refuses
+any recipients but the ones it finds then. The sender chose the addresses, so
+treat them as untrusted.
+
+Only HTTP offers the tool, and only to a client that holds `mail.read` and may
+call `reply_all_mail`, through `mail.send` or `mail.send.messages`. For any
+other client, with writes off or without `forward.smtpPort`, it is not listed
+and a call returns `access_denied` before Bridge is contacted. A client that
+already holds both permissions gains it without pairing again. It is annotated
+read-only and closed-world. It waits and is timed as a read, so a write in
+progress does not make it return `busy`. Both permissions are checked again
+after the wait and before the result is returned, and a client that has lost
+either gets `access_denied`.
+
+A bad argument, a stale `messageId` and a header that `reply_all_mail` refuses,
+such as one with two `Reply-To` addresses, return the code `reply_all_mail`
+returns. A message that needs more than ten recipients, `to` included, returns
+`bounds_exceeded`, since `reply_all_mail` accepts no more; the list is never cut
+to fit.
+
 ### `preview_unsubscribe`
 
 In builds after `v0.1.0-beta.12`, `preview_unsubscribe` shows where
@@ -578,7 +624,8 @@ Twelve tools are always registered, with `readOnlyHint: true` and
 `openWorldHint: false`. Reads use `EXAMINE` and `BODY.PEEK`, so they never
 set `\Seen`; [`server_status`](#server_status) reads no mail. Over HTTP, a
 client that may also send forwards has one more read,
-[`preview_forward`](#preview_forward), and one that may also leave mailing
+[`preview_forward`](#preview_forward), one that may also reply to all has
+[`preview_reply_all`](#preview_reply_all), and one that may also leave mailing
 lists has [`preview_unsubscribe`](#preview_unsubscribe).
 
 | Tool | Arguments |
@@ -1898,8 +1945,11 @@ returns `unsupported`.
 The call sends only if `to` is that To and `cc` lists exactly that Cc in
 the same order. Otherwise it returns `invalid_argument` and names no
 address. Croton never adds, drops, reorders or substitutes a recipient.
-Each refusal happens before SMTP. The `get_message` result shows only From
-and To, so take Reply-To and Cc from the message itself.
+Each refusal happens before SMTP. The `get_message` result never shows
+Reply-To, and its `cc` is display text. Over HTTP, a client that also holds
+`mail.read` can take `to` and `cc` from
+[`preview_reply_all`](#preview_reply_all); otherwise take Reply-To and Cc from
+the message itself.
 
 With `partIds`, Croton reads the selected parts only after the envelope
 matches, so a refused envelope fetches no part. It then reads them as
@@ -4557,8 +4607,8 @@ preview, and any failure there, including `invalid_argument`,
 code. The tool response still carries the code.
 
 An HTTP write call refused at admission logs `error` with its code,
-`access_denied` or `busy`, and a refused `preview_forward` or
-`preview_unsubscribe` logs `error` with `access_denied`.
+`access_denied` or `busy`, and a refused `preview_forward`,
+`preview_reply_all` or `preview_unsubscribe` logs `error` with `access_denied`.
 A stdio call to a tool that write policy leaves
 unregistered gets an unknown tool error from the SDK before Croton's handler
 runs, so it writes no audit line.

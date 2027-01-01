@@ -229,6 +229,8 @@ Croton is licensed under the [Apache License 2.0](LICENSE).
 - `prepare_forward` (local stdio only; previews, sends nothing)
 - `preview_forward` (HTTP only, for a client that may also send forwards; shows
   what would be sent, sends and saves nothing)
+- `preview_reply_all` (HTTP only, for a client that may also reply to all; shows
+  who would receive it, sends nothing)
 - `preview_unsubscribe` (HTTP only, for a client that may also leave mailing
   lists; shows the method and destination domain, contacts no list)
 - `preview_cleanup` (shows which messages a read or star change would alter;

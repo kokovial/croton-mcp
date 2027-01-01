@@ -127,9 +127,9 @@ func TestStoredGrantsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A stored grant to read and send gains preview_forward and
-	// preview_unsubscribe without pairing again.
-	sendReads := append(slices.Clone(readTools), previewForwardTool, previewUnsubscribeTool)
+	// A stored grant to read and send gains preview_forward,
+	// preview_reply_all and preview_unsubscribe without pairing again.
+	sendReads := append(slices.Clone(readTools), previewForwardTool, previewReplyAllTool, previewUnsubscribeTool)
 	tools := map[string][]string{
 		"mail.read mail.organize": slices.Concat(readTools, organizeGroup),
 		"mail.read mail.send":     slices.Concat(sendReads, sendTools),
