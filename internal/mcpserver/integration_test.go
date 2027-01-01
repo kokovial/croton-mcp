@@ -647,9 +647,15 @@ func TestDigestLimit(t *testing.T) {
 func TestDigestExcludeSender(t *testing.T) {
 	t.Parallel()
 
-	inbox := excludeMailbox("INBOX", 9001)
-	for index := range inbox.Messages {
-		inbox.Messages[index].InternalDate = time.Now().UTC()
+	// Four recent unread arrivals: two from a shop whose bodies name the noisy
+	// sender, then two from that sender.
+	inbox := testkit.MailboxSeed{Name: "INBOX", UIDValidity: 9001}
+	for index, from := range []string{"orders@shop.test", "orders@shop.test", "noise@croton.test", "noise@croton.test"} {
+		inbox.Messages = append(inbox.Messages, testkit.MessageSeed{
+			UID:          uint32(index + 1),
+			Body:         "From: " + from + "\r\nSubject: Synthetic digest\r\n\r\nSynthetic note about noise@croton.test.\r\n",
+			InternalDate: time.Now().UTC(),
+		})
 	}
 	var revoked atomic.Bool
 	server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{
@@ -660,50 +666,79 @@ func TestDigestExcludeSender(t *testing.T) {
 	snapshot := server.Snapshot()
 
 	// The exclusion applies before the limit, in the digest's one search, so
-	// the dropped sender takes no place. The counters still cover the whole
-	// mailbox.
-	var digest wireDigest
-	callJSON(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": "noise"}, &digest)
-	if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{3, 1}) || digest.TotalMessages != 3 || digest.UnseenCount != 3 || digest.Truncated {
-		t.Fatalf("digest = UIDs %v of %+v, want [3 1], counters 3/3 and no truncation", got, digest)
-	}
-	if searches := uidSearches(server.Commands()); len(searches) != 1 || !strings.HasSuffix(strings.Join(searches[0], " "), ` UNSEEN NOT (FROM "NOISE")`) {
-		t.Fatalf("searched %q, want one search without the sender", searches)
-	}
+	// the newest messages do not crowd out the other sender.
+	t.Run("Page", func(t *testing.T) {
+		before := len(server.Commands())
+		var digest wireDigest
+		callJSON(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": "noise"}, &digest)
+		if got := resultUIDs(wireSearch{Results: digest.Candidates}); !slices.Equal(got, []uint32{2, 1}) || digest.TotalMessages != 4 || digest.UnseenCount != 4 || digest.Truncated {
+			t.Fatalf("digest = UIDs %v of %+v, want [2 1], counters 4/4 and no truncation", got, digest)
+		}
+		want := regexp.MustCompile(`^UID 1:4 SINCE \S+ BEFORE \S+ UNSEEN NOT \(FROM "NOISE"\)$`)
+		if searches := uidSearches(server.Commands()[before:]); len(searches) != 1 || !want.MatchString(strings.Join(searches[0][3:], " ")) {
+			t.Fatalf("searched %q, want one search matching %s", searches, want)
+		}
+	})
 
-	want := `{"mailbox":"INBOX","totalMessages":3,"unseenCount":3,"sampled":2,"ungrouped":0,"senders":[{"from":"orders@shop.test","count":2}],"truncated":false}`
-	if got := resultText(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": "noise", "senderSummaryOnly": true})); got != want {
-		t.Fatalf("summary = %s, want %s", got, want)
-	}
+	// The counters still cover the whole mailbox, even when the exclusion
+	// leaves nothing to sample.
+	t.Run("Summary", func(t *testing.T) {
+		for exclude, want := range map[string]string{
+			"noise": `{"mailbox":"INBOX","totalMessages":4,"unseenCount":4,"sampled":2,"ungrouped":0,"senders":[{"from":"orders@shop.test","count":2}],"truncated":false}`,
+			".test": `{"mailbox":"INBOX","totalMessages":4,"unseenCount":4,"sampled":0,"ungrouped":0,"senders":[],"truncated":false}`,
+		} {
+			if got := resultText(t, callTool(t, session, "select_digest_candidates", map[string]any{"mailbox": "INBOX", "limit": 2, "excludeSender": exclude, "senderSummaryOnly": true})); got != want {
+				t.Fatalf("summary without %q = %s, want %s", exclude, got, want)
+			}
+		}
+	})
 
 	// The term has the search_mail schema and bounds, and any other shape or
-	// spelling fails before the STATUS. Without it, other arguments keep their
-	// loose spelling.
-	properties := listedTool(t, session, "select_digest_candidates").InputSchema.(map[string]any)["properties"].(map[string]any)
-	schema, err := json.Marshal(properties["excludeSender"])
-	if want := `{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255}`; err != nil || string(schema) != want {
-		t.Fatalf("excludeSender schema = %s (%v), want %s", schema, err, want)
-	}
-	longest := strings.Repeat("n", 255)
-	for _, field := range []string{`"excludeSender":"` + longest + `"`, `"UnreadOnly":true`} {
-		if result := callTool(t, session, "select_digest_candidates", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)); result.IsError {
-			t.Fatalf("%s = %s", field, resultText(t, result))
+	// spelling fails before the STATUS. Without it, nothing is excluded and
+	// other arguments keep their loose spelling.
+	t.Run("Input", func(t *testing.T) {
+		properties := listedTool(t, session, "select_digest_candidates").InputSchema.(map[string]any)["properties"].(map[string]any)
+		schema, err := json.Marshal(properties["excludeSender"])
+		if want := `{"maxLength":255,"minLength":1,"type":"string","x-maxBytes":255}`; err != nil || string(schema) != want {
+			t.Fatalf("excludeSender schema = %s (%v), want %s", schema, err, want)
 		}
-	}
-	before := len(server.Commands())
-	for _, field := range []string{`"excludeSender":" \t"`, `"excludeSender":"n` + longest + `"`, `"ExcludeSender":"noise"`, `"excludeSender":"noise","UnreadOnly":true`} {
-		requireToolError(t, callTool(t, session, "select_digest_candidates", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)), errInvalidArgument)
-	}
-	if commands := server.Commands()[before:]; len(commands) != 0 {
-		t.Fatalf("sent %+v for a refused excludeSender", commands)
-	}
+		longest := strings.Repeat("n", 255)
+		for field, suffix := range map[string]string{
+			`"excludeSender":"` + longest + `"`: ` UNSEEN NOT (FROM "` + strings.ToUpper(longest) + `")`,
+			`"UnreadOnly":true`:                 ` UNSEEN`,
+		} {
+			before := len(server.Commands())
+			if result := callTool(t, session, "select_digest_candidates", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)); result.IsError {
+				t.Fatalf("%s = %s", field, resultText(t, result))
+			}
+			searches := uidSearches(server.Commands()[before:])
+			if len(searches) != 1 {
+				t.Fatalf("%s searched %q, want one search", field, searches)
+			}
+			if search := strings.Join(searches[0], " "); !strings.HasSuffix(search, suffix) || strings.Contains(search, " NOT ") != strings.Contains(suffix, " NOT ") {
+				t.Fatalf("%s searched %q, want it to end with %q and no other NOT", field, search, suffix)
+			}
+		}
+		before := len(server.Commands())
+		for _, field := range []string{
+			`"excludeSender":null`, `"excludeSender":7`, `"excludeSender":" \t"`, `"excludeSender":"n` + longest + `"`,
+			`"ExcludeSender":"noise"`, `"excludeSender":"noise","UnreadOnly":true`,
+		} {
+			requireToolError(t, callTool(t, session, "select_digest_candidates", json.RawMessage(`{"mailbox":"INBOX",`+field+`}`)), errInvalidArgument)
+		}
+		if commands := server.Commands()[before:]; len(commands) != 0 {
+			t.Fatalf("sent %+v for a refused excludeSender", commands)
+		}
+	})
 
 	// A grant revoked during the last read returns no data.
-	revoked.Store(false)
-	ctx := bridge.WithReadAdmission(t.Context(), func() bool { return !revoked.Load() })
-	if result, code := runSelectDigestCandidates(ctx, Options{Mail: adapter}, json.RawMessage(`{"mailbox":"INBOX","excludeSender":"noise"}`)); code != errAccessDenied || result != nil || !revoked.Load() {
-		t.Fatalf("revoked digest = %v, %q", result, code)
-	}
+	t.Run("Recheck", func(t *testing.T) {
+		revoked.Store(false)
+		ctx := bridge.WithReadAdmission(t.Context(), func() bool { return !revoked.Load() })
+		if result, code := runSelectDigestCandidates(ctx, Options{Mail: adapter}, json.RawMessage(`{"mailbox":"INBOX","excludeSender":"noise"}`)); code != errAccessDenied || result != nil || !revoked.Load() {
+			t.Fatalf("revoked digest = %v, %q", result, code)
+		}
+	})
 	requireWire(t, server, 0, false)
 	requireNoWrites(t, server, snapshot)
 }
