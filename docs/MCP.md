@@ -637,7 +637,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
 | `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false), `countsOnly` (default false) |
 | `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes) and `selectableOnly` (default false) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName` or `selectableOnly` |
-| `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSender` (1–255 bytes, not blank) |
+| `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSubject`, `excludeSender` (1–255 bytes each, not blank) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
 | `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true), `senderContains` and `subjectContains` (each 1–255 bytes, not blank; not with `countsOnly` true) |
@@ -3893,15 +3893,30 @@ logins are never combined. The grant and the login are checked again before
 the results are returned: a grant revoked over HTTP by then returns
 `access_denied` and another login returns `stale_id`, with no partial results.
 
-`excludeSender` drops messages whose `From` header contains its one term, with
-the same matching, bounds and refusals as in [`search_mail`](#search_mail). It
-is one `NOT FROM` in the same search, so dropped messages take no place under
-`limit` and mail from other senders can fill the sample, which
-`senderSummaryOnly` then ranks. The term is a substring of a header the sender
-supplies, not a verified address, and applies to this call only.
-`totalMessages` and `unseenCount` still cover the whole mailbox, the excluded
-sender included, so they are not the number of matches. An empty sample does
-not mean the mailbox has no recent mail.
+`excludeSubject` drops messages whose `Subject` header contains its one term,
+and `excludeSender` those whose `From` header contains its one term, each
+matched as in [`search_mail`](#search_mail). They are one `NOT SUBJECT` and one
+`NOT FROM` in the same search, so dropped messages take no place under `limit`
+and other mail can fill the sample, which `senderSummaryOnly` then ranks. With
+both, a message matching either is left out. A message without that header is
+kept, unless the other exclusion matches it. To skip a shop's newsletters but
+keep its order updates:
+
+```json
+{"mailbox": "INBOX", "excludeSubject": "newsletter"}
+```
+
+- Each term is a substring of a header the sender supplies, not an exact
+  subject or a verified address, and applies to this call only. A newsletter
+  whose subject does not contain the term still appears, and an order update
+  whose subject does is dropped.
+- `totalMessages` and `unseenCount` still cover the whole mailbox, excluded
+  mail included, so they are not the number of matches.
+- An empty sample does not mean the mailbox has no recent mail.
+- The result does not name or count what was excluded.
+- An empty, blank or longer term, `null`, or a value that is not a string
+  fails with `invalid_argument` before any Bridge command. So does either
+  field spelled in another case, or beside any argument that is.
 
 With `senderSummaryOnly` true, the same reads answer who sent the sampled
 mail, with no subject, message ID or other per-message field:

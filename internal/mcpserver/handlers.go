@@ -1443,16 +1443,23 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 		Limit             *int    `json:"limit"`
 		UnreadOnly        *bool   `json:"unreadOnly"`
 		SenderSummaryOnly bool    `json:"senderSummaryOnly"`
+		ExcludeSubject    *string `json:"excludeSubject"`
 		ExcludeSender     *string `json:"excludeSender"`
 	}
 	if !decodeArguments(arguments, &input) || !validMailboxArgument(input.Mailbox) {
 		return nil, errInvalidArgument
 	}
 	// As in search_mail, excludeSender takes only its exact spelling and no
-	// blank term.
-	excludeSender, ok := searchTerm(input.ExcludeSender, maxSearchAlternativeBytes)
-	if !ok || input.ExcludeSender != nil && (strings.TrimSpace(excludeSender) == "" ||
-		!exactFields(arguments, "mailbox", "sinceHours", "limit", "unreadOnly", "senderSummaryOnly", "excludeSender")) {
+	// blank term. Here excludeSubject does too.
+	excludeSubject, subjectOK := searchTerm(input.ExcludeSubject, maxSearchAlternativeBytes)
+	excludeSender, senderOK := searchTerm(input.ExcludeSender, maxSearchAlternativeBytes)
+	if !subjectOK || !senderOK ||
+		input.ExcludeSubject != nil && strings.TrimSpace(excludeSubject) == "" ||
+		input.ExcludeSender != nil && strings.TrimSpace(excludeSender) == "" {
+		return nil, errInvalidArgument
+	}
+	if (input.ExcludeSubject != nil || input.ExcludeSender != nil) &&
+		!exactFields(arguments, "mailbox", "sinceHours", "limit", "unreadOnly", "senderSummaryOnly", "excludeSubject", "excludeSender") {
 		return nil, errInvalidArgument
 	}
 	sinceHours, ok := clampLimit(input.SinceHours, defaultDigestHours, maxDigestSinceHours)
@@ -1478,13 +1485,14 @@ func runSelectDigestCandidates(ctx context.Context, deps Options, arguments json
 	}
 
 	page, err := deps.Mail.SearchMailPage(ctx, bridge.SearchQuery{
-		Mailbox:       input.Mailbox,
-		Since:         now.Add(-time.Duration(sinceHours) * time.Hour),
-		Before:        upperDate,
-		ExcludeSender: excludeSender,
-		Unread:        unreadOnly,
-		Limit:         limit,
-		NarrowWindows: true,
+		Mailbox:        input.Mailbox,
+		Since:          now.Add(-time.Duration(sinceHours) * time.Hour),
+		Before:         upperDate,
+		ExcludeSubject: excludeSubject,
+		ExcludeSender:  excludeSender,
+		Unread:         unreadOnly,
+		Limit:          limit,
+		NarrowWindows:  true,
 	})
 	if err != nil {
 		return nil, mapAdapterError(err)
