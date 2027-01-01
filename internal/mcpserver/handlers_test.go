@@ -94,6 +94,26 @@ func TestListFoldersKind(t *testing.T) {
 			t.Fatalf("entry %d altered by truncation: %.40q %q", index, entry["name"], entry["kind"])
 		}
 	}
+
+	// nameContains filters before shrinking, so it returns a label the
+	// ordinary output cuts off.
+	oversize[len(oversize)-1] = bridge.Folder{Name: "Labels/Target", Delimiter: "/"}
+	var found wireFolders
+	decodeResult(t, callTool(t, connectTestClient(t, Options{Mail: &fakeMail{folders: oversize}}), "list_folders", map[string]any{"nameContains": "target"}), &found)
+	if found.Truncated || !slices.EqualFunc(found.Folders, []map[string]string{wireFolder("Labels/Target", "/", "label")}, maps.Equal) {
+		t.Fatalf("nameContains = %+v", found)
+	}
+	// A filter all 900 names match is still cut to a marked prefix.
+	var broad wireFolders
+	decodeResult(t, callTool(t, connectTestClient(t, Options{Mail: &fakeMail{folders: oversize}}), "list_folders", map[string]any{"nameContains": "e"}), &broad)
+	if !broad.Truncated || len(broad.Folders) == 0 || len(broad.Folders) >= len(oversize) {
+		t.Fatalf("broad nameContains kept %d of %d (truncated %v)", len(broad.Folders), len(oversize), broad.Truncated)
+	}
+	for index, entry := range broad.Folders {
+		if entry["name"] != oversize[index].Name {
+			t.Fatalf("broad nameContains entry %d = %.40q, want the listing's prefix", index, entry["name"])
+		}
+	}
 }
 
 // folderCountSeeds holds INBOX with three messages, two unseen, an empty
@@ -201,8 +221,35 @@ func TestFolderCounts(t *testing.T) {
 	if !slices.EqualFunc(listed.Folders, want, maps.Equal) || listed.Truncated {
 		t.Fatalf("list_folders = %+v", listed)
 	}
-	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST"}) {
-		t.Fatalf("list_folders sent %q, want one LIST", commands)
+	// requireOneList checks every command sent from index from on, whatever its
+	// verb, without its tag.
+	requireOneList := func(call string, from int) {
+		t.Helper()
+		var sent []string
+		for _, recorded := range server.Commands()[from:] {
+			_, command, _ := strings.Cut(recorded.Raw, " ")
+			sent = append(sent, command)
+		}
+		if !slices.Equal(sent, []string{`LIST "" "*"`}) {
+			t.Fatalf("%s sent %q, want the ordinary LIST alone", call, sent)
+		}
+	}
+	requireOneList("list_folders", before)
+
+	// nameContains filters that same LIST, sent alone and unchanged, by a
+	// literal substring in any case, without counters. A percent is no
+	// wildcard, and a 512-byte term is valid.
+	for _, tc := range []struct{ term, want string }{
+		{"wOrK", `{"folders":[{"name":"Folders/Work","delimiter":"/","kind":"folder"},{"name":"Labels/Work","delimiter":"/","kind":"label"}]}`},
+		{"%", `{"folders":[]}`},
+		{strings.Repeat("m", 512), `{"folders":[]}`},
+	} {
+		before := len(server.Commands())
+		result := callTool(t, session, "list_folders", map[string]any{"nameContains": tc.term})
+		if text := resultText(t, result); result.IsError || text != tc.want {
+			t.Fatalf("nameContains %.20q = %s, want %s", tc.term, text, tc.want)
+		}
+		requireOneList(fmt.Sprintf("nameContains %.20q", tc.term), before)
 	}
 
 	// A name the complete listing lacks, including a case variant of
@@ -278,6 +325,8 @@ func TestFolderCounts(t *testing.T) {
 	if commands := mailboxCommands(bounded, 0); !slices.Equal(commands, []string{"LIST"}) {
 		t.Fatalf("bounded countsFor sent %q", commands)
 	}
+	// So it is with nameContains, even when a listed name matches.
+	requireToolError(t, callTool(t, connectTestClient(t, Options{Mail: boundedAdapter}), "list_folders", map[string]any{"nameContains": "inbox"}), errBoundsExceeded)
 
 	// Empty, null, overlong or non-string input is refused before Bridge.
 	before = len(server.Commands())
@@ -297,11 +346,21 @@ func TestFolderCounts(t *testing.T) {
 		{"countsForMany": []any{"inbox", "INBOX"}},
 		{"countsForMany": []any{"INBOX", "Folders/Work"}, "countsFor": "INBOX"},
 		{"countsForMany": []any{}, "countsFor": "INBOX"},
+		// nameContains is one nonblank term under its exact key, alone.
+		{"nameContains": nil},
+		{"nameContains": ""},
+		{"nameContains": "  "},
+		{"nameContains": " \t"},
+		{"nameContains": "work\n"},
+		{"nameContains": strings.Repeat("é", 256) + "m"},
+		{"NameContains": "work"},
+		{"nameContains": "work", "countsFor": "INBOX"},
+		{"nameContains": "work", "countsForMany": []any{"INBOX", "Folders/Work"}},
 	} {
 		requireToolError(t, callTool(t, session, "list_folders", arguments), errInvalidArgument)
 	}
 	if sent := server.Commands()[before:]; len(sent) != 0 {
-		t.Fatalf("invalid counts input reached Bridge: %d commands", len(sent))
+		t.Fatalf("invalid input reached Bridge: %d commands", len(sent))
 	}
 
 	// Output shrinking never drops a selected entry.

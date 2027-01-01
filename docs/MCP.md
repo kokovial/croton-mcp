@@ -583,7 +583,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 
 | Tool | Arguments |
 | --- | --- |
-| `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
+| `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox) or `nameContains` (1–512 bytes, not blank); at most one of the three |
 | `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `excludeSender` (1–255 bytes, not blank), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `headersOnly` true, `findText` and `findTexts` |
@@ -676,6 +676,24 @@ options together return `invalid_argument` before any Bridge traffic.
 
 Without `countsFor` or `countsForMany` the result has no counters and no
 `STATUS` is sent.
+
+`nameContains` keeps only the entries whose full `name`, root included,
+contains its text once both are lowercased. `work` finds `Folders/Work` and
+`Labels/Work`, each with its own `kind`. The text is a literal substring, so
+`%` and `*` are ordinary characters, and it is never sent to Bridge: the same
+bounded `LIST` is read and then filtered, keeping its order and spelling. The
+filter searches only a complete listing:
+
+- an empty `folders` means no listed name matched;
+- a listing over `bounds.maxFolderResults` is the same `bounds_exceeded` error
+  as without the filter, even when a listed name matches;
+- `truncated: true` means some matches were left out to fit the output limit;
+  use a longer term.
+
+A match selects nothing for a write. A `nameContains` that is null, blank, over
+512 UTF-8 bytes, malformed UTF-8 or has a control character, is spelled in
+another case, or comes with `countsFor` or `countsForMany` returns
+`invalid_argument` before any Bridge traffic.
 
 ### `search_mail`
 
