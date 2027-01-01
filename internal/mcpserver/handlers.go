@@ -1187,7 +1187,7 @@ func baseSubject(subject string) string {
 }
 
 // listAttachmentsResult is one message's listing. Filtered is true exactly when
-// attachmentName chose its entries, even if it left none.
+// attachmentName or selectableOnly chose its entries, even if it left none.
 type listAttachmentsResult struct {
 	ID          string                   `json:"id"`
 	Mailbox     string                   `json:"mailbox"`
@@ -1217,13 +1217,15 @@ type draftFingerprintResult struct {
 }
 
 // runListAttachments lists one selected message's attachments, or with
-// messageIds those of several, either only the files attachmentName matches.
-// draftFingerprints instead inspects one selected draft whole.
+// messageIds those of several, either only the files attachmentName matches,
+// only those with a partId under selectableOnly, or both. draftFingerprints
+// instead inspects one selected draft whole.
 func runListAttachments(ctx context.Context, deps Options, arguments json.RawMessage) (any, string) {
 	var input struct {
 		MessageID         string   `json:"messageId"`
 		MessageIDs        []string `json:"messageIds"`
 		AttachmentName    *string  `json:"attachmentName"`
+		SelectableOnly    *bool    `json:"selectableOnly"`
 		DraftFingerprints bool     `json:"draftFingerprints"`
 	}
 	if !decodeArguments(arguments, &input) {
@@ -1233,20 +1235,22 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	if !ok {
 		return nil, errInvalidArgument
 	}
+	selectableOnly := input.SelectableOnly != nil && *input.SelectableOnly
 	if input.MessageIDs != nil {
-		// messageIds takes only attachmentName: even an empty messageId or a
+		// messageIds takes only the two filters: even an empty messageId or a
 		// false draftFingerprints cannot be combined with it.
-		if !exactFields(arguments, "messageIds", "attachmentName") || len(input.MessageIDs) < minInventoryMessages || len(input.MessageIDs) > maxInventoryMessages || !validMessageSelection(input.MessageIDs) {
+		if !exactFields(arguments, "messageIds", "attachmentName", "selectableOnly") || len(input.MessageIDs) < minInventoryMessages || len(input.MessageIDs) > maxInventoryMessages || !validMessageSelection(input.MessageIDs) {
 			return nil, errInvalidArgument
 		}
-		return runAttachmentInventory(ctx, deps, input.MessageIDs, attachmentName)
+		return runAttachmentInventory(ctx, deps, input.MessageIDs, attachmentName, selectableOnly)
 	}
 	if !validMessageIdentifier(input.MessageID) {
 		return nil, errInvalidArgument
 	}
 	// A filtered list is never the complete files a draft approval needs, so
-	// even a false draftFingerprints cannot be combined with attachmentName.
-	if attachmentName != "" && !exactFields(arguments, "messageId", "attachmentName") {
+	// even a false draftFingerprints cannot be combined with attachmentName or
+	// selectableOnly, itself even false.
+	if (attachmentName != "" || input.SelectableOnly != nil) && !exactFields(arguments, "messageId", "attachmentName", "selectableOnly") {
 		return nil, errInvalidArgument
 	}
 	if input.DraftFingerprints {
@@ -1259,6 +1263,9 @@ func runListAttachments(ctx context.Context, deps Options, arguments json.RawMes
 	}
 	if listing == nil {
 		return nil, errUnavailable
+	}
+	if selectableOnly {
+		return selectableResult{listing}, ""
 	}
 	return listing, ""
 }
