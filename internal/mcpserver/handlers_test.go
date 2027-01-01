@@ -103,6 +103,17 @@ func TestListFoldersKind(t *testing.T) {
 	if found.Truncated || !slices.EqualFunc(found.Folders, []map[string]string{wireFolder("Labels/Target", "/", "label")}, maps.Equal) {
 		t.Fatalf("nameContains = %+v", found)
 	}
+	// A filter all 900 names match is still cut to a marked prefix.
+	var broad wireFolders
+	decodeResult(t, callTool(t, connectTestClient(t, Options{Mail: &fakeMail{folders: oversize}}), "list_folders", map[string]any{"nameContains": "e"}), &broad)
+	if !broad.Truncated || len(broad.Folders) == 0 || len(broad.Folders) >= len(oversize) {
+		t.Fatalf("broad nameContains kept %d of %d (truncated %v)", len(broad.Folders), len(oversize), broad.Truncated)
+	}
+	for index, entry := range broad.Folders {
+		if entry["name"] != oversize[index].Name {
+			t.Fatalf("broad nameContains entry %d = %.40q, want the listing's prefix", index, entry["name"])
+		}
+	}
 }
 
 // folderCountSeeds holds INBOX with three messages, two unseen, an empty
@@ -213,9 +224,19 @@ func TestFolderCounts(t *testing.T) {
 	if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST"}) {
 		t.Fatalf("list_folders sent %q, want one LIST", commands)
 	}
+	listArguments := func(from int) string {
+		for _, recorded := range server.Commands()[from:] {
+			if _, arguments, ok := strings.Cut(testkit.ParseTranscriptCommand(recorded).Raw, " LIST "); ok {
+				return arguments
+			}
+		}
+		return ""
+	}
+	ordinary := listArguments(before)
 
-	// nameContains filters that same LIST by a literal substring in any case,
-	// without counters. A percent is no wildcard, and a 512-byte term is valid.
+	// nameContains filters that same LIST, its wire arguments unchanged, by a
+	// literal substring in any case, without counters. A percent is no
+	// wildcard, and a 512-byte term is valid.
 	for _, tc := range []struct{ term, want string }{
 		{"wOrK", `{"folders":[{"name":"Folders/Work","delimiter":"/","kind":"folder"},{"name":"Labels/Work","delimiter":"/","kind":"label"}]}`},
 		{"%", `{"folders":[]}`},
@@ -228,6 +249,9 @@ func TestFolderCounts(t *testing.T) {
 		}
 		if commands := mailboxCommands(server, before); !slices.Equal(commands, []string{"LIST"}) {
 			t.Fatalf("nameContains %.20q sent %q, want one LIST", tc.term, commands)
+		}
+		if sent := listArguments(before); ordinary == "" || sent != ordinary {
+			t.Fatalf("nameContains %.20q sent LIST %s, want the ordinary LIST %s", tc.term, sent, ordinary)
 		}
 	}
 
@@ -326,7 +350,9 @@ func TestFolderCounts(t *testing.T) {
 		{"countsForMany": []any{"INBOX", "Folders/Work"}, "countsFor": "INBOX"},
 		{"countsForMany": []any{}, "countsFor": "INBOX"},
 		// nameContains is one nonblank term under its exact key, alone.
+		{"nameContains": nil},
 		{"nameContains": ""},
+		{"nameContains": "  "},
 		{"nameContains": " \t"},
 		{"nameContains": "work\n"},
 		{"nameContains": strings.Repeat("é", 256) + "m"},
