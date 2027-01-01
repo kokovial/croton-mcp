@@ -3440,8 +3440,10 @@ concurrently, each from its `UID BODYSTRUCTURE` alone.
 
 `results` holds one row per requested ID, in request order. `status` is `ok`
 with `listing`, the object `messageId` returns with the same `attachmentName`
-and `selectableOnly`, if any; `error` with `code` for that message alone:
-`stale_id`, `not_found` when the message's mailbox no longer holds its UID or, as in
+and `selectableOnly`, if any, except that all rows share one output limit, so a
+listing can be cut here that is whole alone; `error` with `code` for that
+message alone: `stale_id`, `not_found` when the message's mailbox no longer
+holds its UID or, as in
 [`get_messages`](#get_messages), was renamed or removed, `bounds_exceeded` or
 `timed_out`; or `skipped` once the call's read deadline or budget has run out.
 `messageId` alone still returns `unavailable` for a missing mailbox. The call

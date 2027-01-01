@@ -461,7 +461,8 @@ func TestAttachmentInventory(t *testing.T) {
 
 	// selectableOnly filters what the same call without it returns: its error
 	// rows, cuts and order stay, and a selectable file it lost stays lost, even
-	// when that leaves an empty list with room to spare.
+	// when that leaves an empty list with room to spare, with attachmentName
+	// too. The audit event says the result was cut.
 	t.Run("SelectableCut", func(t *testing.T) {
 		t.Parallel()
 
@@ -476,7 +477,8 @@ func TestAttachmentInventory(t *testing.T) {
 			{Name: "Folders", Attributes: []string{`\Noselect`}},
 			{Name: "Folders/Old", UIDValidity: 8602, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Old", "Synthetic", "old.pdf")}}},
 		}}, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, 0)
-		session := connectTestClient(t, Options{Mail: f.adapter})
+		var audit auditLog
+		session := connectTestClient(t, Options{Mail: f.adapter, Audit: audit.Auditor()})
 		found := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX", "Folders/Old")
 		// A file name beyond the 128 KiB structure response budget.
 		if err := f.server.SetMessageBody("INBOX", 2, selectedBody("Huge", "Synthetic", strings.Repeat("f", 140<<10))); err != nil {
@@ -496,29 +498,48 @@ func TestAttachmentInventory(t *testing.T) {
 			listing.Attachments, listing.Filtered = listing.Attachments[min(inline, len(listing.Attachments)):], true
 			return &listing
 		}
-		want := listInventory(t, session, ids...)
-		if inventoryStatuses(want) != "ok error:stale_id ok error:bounds_exceeded" || len(want.Results[2].Listing.Attachments) <= 5 {
-			t.Fatalf("equivalent rows = %s, want selectable files in the last", inventoryStatuses(want))
+		// filtered adds selectableOnly to arguments and requires a cut audited.
+		filtered := func(arguments map[string]any) string {
+			arguments["selectableOnly"] = true
+			audit.Reset()
+			text := resultText(t, callTool(t, session, "list_attachments", arguments))
+			if got := audit.String(); got != `{"event":"tool_call","tool":"list_attachments","outcome":"ok","truncated":true}`+"\n" {
+				t.Fatalf("cut listing audited %s", got)
+			}
+			return text
 		}
-		want.Results[0].Listing, want.Results[2].Listing = selectable(*want.Results[0].Listing, 60), selectable(*want.Results[2].Listing, 5)
-		text := resultText(t, callTool(t, session, "list_attachments", map[string]any{"messageIds": ids, "selectableOnly": true}))
-		if got := requireInventory(t, text, ids...); len(got.Results[0].Listing.Attachments) != 0 || !reflect.DeepEqual(got, want) {
-			t.Fatalf("batch = %.600s, want %+v", text, want)
-		}
+		for _, name := range []string{"", ".png"} {
+			batch, alone := map[string]any{"messageIds": ids}, map[string]any{"messageId": ids[0]}
+			if name != "" {
+				batch["attachmentName"], alone["attachmentName"] = name, name
+			}
+			want := requireInventory(t, resultText(t, callTool(t, session, "list_attachments", batch)), ids...)
+			if inventoryStatuses(want) != "ok error:stale_id ok error:bounds_exceeded" || len(want.Results[2].Listing.Attachments) <= 5 {
+				t.Fatalf("%q equivalent rows = %s, want selectable files in the last", name, inventoryStatuses(want))
+			}
+			want.Results[0].Listing, want.Results[2].Listing = selectable(*want.Results[0].Listing, 60), selectable(*want.Results[2].Listing, 5)
+			text := filtered(batch)
+			if got := requireInventory(t, text, ids...); len(got.Results[0].Listing.Attachments) != 0 || !reflect.DeepEqual(got, want) {
+				t.Fatalf("%q batch = %.600s, want %+v", name, text, want)
+			}
 
-		var whole, single listAttachmentsResult
-		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0]}, &whole)
-		callJSON(t, session, "list_attachments", map[string]any{"messageId": ids[0], "selectableOnly": true}, &single)
-		if len(single.Attachments) != 0 || !reflect.DeepEqual(&single, selectable(whole, 60)) {
-			t.Fatalf("messageId alone kept %d files, truncation %+v", len(single.Attachments), single.Truncation)
+			var whole, single listAttachmentsResult
+			callJSON(t, session, "list_attachments", alone, &whole)
+			if err := json.Unmarshal([]byte(filtered(alone)), &single); err != nil {
+				t.Fatal(err)
+			}
+			if len(single.Attachments) != 0 || !reflect.DeepEqual(&single, selectable(whole, 60)) {
+				t.Fatalf("%q messageId alone kept %d files, truncation %+v", name, len(single.Attachments), single.Truncation)
+			}
 		}
 	})
 
 	// An ordinary result of exactly the output limit is returned whole, and one
-	// byte more is cut. selectableOnly filters either, keeping every selectable
-	// file and truncation reason, as dropping the inline image in each message
-	// makes room for filtered. With every file selectable, the filtered keys
-	// alone can pass the limit, which cuts the first longest listing once more.
+	// byte more is cut, with selectableOnly omitted or false. True filters
+	// either, keeping every selectable file and truncation reason, as dropping
+	// the inline image in each message makes room for filtered. With every file
+	// selectable, the filtered keys alone can pass the limit, which cuts the
+	// first longest listing once more.
 	t.Run("SelectableLimit", func(t *testing.T) {
 		t.Parallel()
 
@@ -537,8 +558,8 @@ func TestAttachmentInventory(t *testing.T) {
 		} {
 			// list names the files so that they take padding more bytes than
 			// base alone, gives each message's first one the disposition, and
-			// returns the call's text.
-			list := func(disposition string, padding int, selectableOnly bool) string {
+			// returns the call's text, without selectableOnly if it is nil.
+			list := func(disposition string, padding int, selectableOnly any) string {
 				files := count * test.messages
 				for message := range test.messages {
 					names := make([]string, count)
@@ -554,7 +575,10 @@ func TestAttachmentInventory(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				test.arguments["selectableOnly"] = selectableOnly
+				delete(test.arguments, "selectableOnly")
+				if selectableOnly != nil {
+					test.arguments["selectableOnly"] = selectableOnly
+				}
 				return resultText(t, callTool(t, session, "list_attachments", test.arguments))
 			}
 
@@ -578,8 +602,11 @@ func TestAttachmentInventory(t *testing.T) {
 				{"inline", maxToolResultBytes, false, false}, {"inline", maxToolResultBytes + 1, true, false},
 				{"attachment", fits, false, false}, {"attachment", fits + 1, false, true}, {"attachment", maxToolResultBytes, false, true},
 			} {
-				padding := limit.size - len(list(limit.disposition, 0, false))
-				ordinary, selectable := list(limit.disposition, padding, false), list(limit.disposition, padding, true)
+				padding := limit.size - len(list(limit.disposition, 0, nil))
+				ordinary, selectable := list(limit.disposition, padding, nil), list(limit.disposition, padding, true)
+				if off := list(limit.disposition, padding, false); off != ordinary {
+					t.Fatalf("%s %+v returned %d bytes with selectableOnly false, %d without it", test.name, limit, len(off), len(ordinary))
+				}
 				if len(ordinary) > maxToolResultBytes || limit.cut == (len(ordinary) == limit.size) || limit.cut != strings.Contains(ordinary, `"output":true`) {
 					t.Fatalf("%s %+v returned %d bytes: %.300s", test.name, limit, len(ordinary), ordinary)
 				}
