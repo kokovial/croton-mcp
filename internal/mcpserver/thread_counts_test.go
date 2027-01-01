@@ -58,15 +58,17 @@ func threadCounts(t *testing.T, server *testkit.Server, session *mcp.ClientSessi
 	return counts
 }
 
-// partialMail reads Gesendet without flags and refuses Folders/Tax as stale.
+// partialMail reads Gesendet and UIDs 12 and 18 without flags, and refuses
+// Folders/Tax and UID 13 as stale.
 type partialMail struct{ Mail }
 
 func (mail partialMail) GetMessageHeaders(ctx context.Context, id string) (bridge.MessageHeaders, error) {
 	headers, err := mail.Mail.GetMessageHeaders(ctx, id)
-	switch headers.Metadata.Mailbox {
-	case "Gesendet":
+	mailbox, uid := headers.Metadata.Mailbox, headers.Metadata.UID
+	switch {
+	case mailbox == "Gesendet" || uid == 12 || uid == 18:
 		headers.Metadata.ReadState = bridge.ReadStateUnknown
-	case "Folders/Tax":
+	case mailbox == "Folders/Tax" || uid == 13:
 		err = &bridge.Error{Code: bridge.CodeStaleMessageID}
 	}
 	return headers, err
@@ -156,6 +158,14 @@ func TestThreadCounts(t *testing.T) {
 		}
 		if got, want := audit.String(), strings.Repeat(`{"event":"tool_call","tool":"get_thread","outcome":"ok","truncated":true}`+"\n", 2); got != want {
 			t.Fatalf("cut calls audited %s, want %s", got, want)
+		}
+
+		// The cut drops the omission's reason and all but UIDs 7 to 12, which
+		// leaves one of the two unknowns.
+		partial := connectTestClient(t, Options{Mail: partialMail{f.adapter}})
+		const want = `{"read":1,"unread":4,"unknown":1,"truncated":true,"extraFolderStatuses":[{"mailbox":"Missing","status":"unavailable"}]}`
+		if got := threadCounts(t, f.server, partial, map[string]any{"messageId": anchor, "extraFolders": []string{"Missing"}, "maxMessages": 13}); got != want {
+			t.Fatalf("cut partial counts = %s, want %s", got, want)
 		}
 
 		// '<' is escaped to six JSON bytes.
