@@ -863,6 +863,9 @@ func (session *imapSession) UIDSearchWindow(ctx context.Context, query SearchQue
 	if query.Unread {
 		criteria.NotFlag = append(criteria.NotFlag, imap.FlagSeen)
 	}
+	if query.Seen {
+		criteria.Flag = append(criteria.Flag, imap.FlagSeen)
+	}
 	if query.Starred != nil {
 		if *query.Starred {
 			criteria.Flag = append(criteria.Flag, imap.FlagFlagged)

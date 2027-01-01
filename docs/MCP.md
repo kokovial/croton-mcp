@@ -537,7 +537,7 @@ client that may also send forwards has one more read,
 | Tool | Arguments |
 | --- | --- |
 | `list_folders` | `countsFor` (one mailbox name of 1–512 bytes) or `countsForMany` (2–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), not both |
-| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly` (default false), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
+| `search_mail` | `mailbox` (required), `since`, `before` (RFC 3339), `sender`, `subject` (≤ 1024 bytes), `senderAny`, `subjectAny` (2–4 terms of 1–255 bytes each), `excludeSubject` (1–255 bytes), `text`, `to`, `cc` (1–1024 bytes), `toOrCc` (1–1024 bytes, not blank; not with `to` or `cc`), `unreadOnly`, `seenOnly` (default false; not both true), `starred`, `largerThanBytes`, `smallerThanBytes` (1–2147483647), `hasAttachments`, `attachmentName` (1–255 bytes), `limit` (1–250, default 50), `cursor` |
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms); at most one of `includeLinks` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox) |
@@ -753,6 +753,15 @@ which `invoice.pdf.zip` also does. Read the bodies of the results with
 }
 ```
 
+`seenOnly: true` keeps only messages already marked read, through `SEEN` in
+each window's `UID SEARCH`, and `unreadOnly: true` only unread ones, through
+`UNSEEN`; false or omitted, neither adds a condition. Flags can change between
+the search and the metadata `FETCH`, so a result's `readState` still reports
+what that `FETCH` saw. A read mark does not prove a person saw the message.
+Both true, or a `seenOnly` that is `null` or not a boolean, fails with
+`invalid_argument` before any Bridge command. So does `seenOnly`, even false,
+spelled in another case, or beside any argument that is.
+
 `starred: true` keeps only messages with `\Flagged` set, through `FLAGGED`,
 and `starred: false` only those without it, through `UNFLAGGED`; omitted, a
 message matches either way. `largerThanBytes` and `smallerThanBytes` keep
@@ -777,9 +786,9 @@ UID range was not examined.
 
 `nextCursor` is present exactly when `truncated` is. Pass it back as `cursor`
 with the same `mailbox`, `since`, `before`, `sender`, `senderAny` (in the
-same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
+same order), `subject`, `subjectAny` (in the same order), `excludeSubject`, `text`, `to`, `cc`, `toOrCc`, `unreadOnly`, `seenOnly`, `starred`, `largerThanBytes`, `smallerThanBytes`,
 `hasAttachments` and `attachmentName`, each given or omitted as before, to get the next older
-page; `limit` may change between pages. Each match appears on exactly one page. The
+page; an omitted `seenOnly` and false are the same filter; `limit` may change between pages. Each match appears on exactly one page. The
 cursor is opaque and HMAC-bound to the mailbox, UIDVALIDITY, the filters,
 the page's exclusive upper UID and the Bridge login generation that issued it.
 A cursor reused with another mailbox or other filters, or a forged one, fails

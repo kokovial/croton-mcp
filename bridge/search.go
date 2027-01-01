@@ -89,6 +89,8 @@ type messageIDPayload struct {
 // Cc match those headers, and ToOrCc either of them. SenderAny keeps messages
 // whose From header contains any of its terms, SubjectAny those whose Subject
 // header does, and ExcludeSubject drops those whose Subject contains it.
+// Unread keeps only messages without \Seen and Seen only those with it, so the
+// two together are refused.
 // A non-nil Starred keeps only messages with \Flagged set when true and only
 // those without it when false. LargerThan and
 // SmallerThan, when positive, keep only messages whose RFC822.SIZE is
@@ -122,6 +124,7 @@ type SearchQuery struct {
 	Cc             string
 	ToOrCc         string
 	Unread         bool
+	Seen           bool
 	Starred        *bool
 	LargerThan     int64
 	SmallerThan    int64
@@ -559,9 +562,9 @@ func (adapter *Adapter) SearchMailPage(ctx context.Context, query SearchQuery) (
 
 // CheckSearch refuses, without any IMAP command, a query SearchMailPage
 // would refuse before its first: a missing mailbox, an oversized term, an
-// empty sender or subject alternative, or a cursor that is forged or was issued for
-// another mailbox or other filters. A cursor's login and generation are
-// checked only once a session holds the mailbox.
+// empty sender or subject alternative, both Unread and Seen, or a cursor that
+// is forged or was issued for another mailbox or other filters. A cursor's
+// login and generation are checked only once a session holds the mailbox.
 func (adapter *Adapter) CheckSearch(query SearchQuery) error {
 	_, _, err := adapter.checkSearch(query)
 	return err
@@ -581,6 +584,10 @@ func (adapter *Adapter) checkSearch(query SearchQuery) ([]byte, messageIDPayload
 	}
 	// An empty alternative would match every sender or subject.
 	if slices.Contains(query.SenderAny, "") || slices.Contains(query.SubjectAny, "") {
+		return nil, messageIDPayload{}, errorCode(CodeInvalidRequest)
+	}
+	// No message is both unread and read.
+	if query.Unread && query.Seen {
 		return nil, messageIDPayload{}, errorCode(CodeInvalidRequest)
 	}
 
@@ -633,9 +640,9 @@ func selectHighestUIDs(uids []uint32, window uidWindow, budget int) ([]uint32, e
 }
 
 // searchFilterHash binds a cursor to every filter except Mailbox, which the
-// sealed payload carries. SubjectAny, a list, and ToOrCc, a string, are each
-// added only when present, so cursors issued without them keep their encoding
-// and neither passes for the other.
+// sealed payload carries. SubjectAny, a list, ToOrCc, a string, and Seen, true,
+// are each added only when present, so cursors issued without them keep their
+// encoding and none passes for another.
 func searchFilterHash(query SearchQuery) ([]byte, error) {
 	fields := []any{query.Since, query.Before, query.Sender, query.Subject, query.Text, query.To, query.Cc, query.Unread, query.Starred, query.LargerThan, query.SmallerThan, query.HasAttachments, query.AttachmentName, query.SenderAny, query.ExcludeSubject}
 	if len(query.SubjectAny) > 0 {
@@ -643,6 +650,9 @@ func searchFilterHash(query SearchQuery) ([]byte, error) {
 	}
 	if query.ToOrCc != "" {
 		fields = append(fields, query.ToOrCc)
+	}
+	if query.Seen {
+		fields = append(fields, true)
 	}
 	encoded, err := json.Marshal(fields)
 	if err != nil {
