@@ -95,22 +95,21 @@ func composeMail(args json.RawMessage) (forwardPreview, string) {
 	if !strictjson.DecodeObject(args, stdioframe.MaxFrameBytes, &in) {
 		return forwardPreview{}, errInvalidArgument
 	}
-	format := "normal"
-	if in.Format != nil {
-		format = *in.Format
-	}
-	if format != "normal" && format != "plain" && format != "simple" {
+	format, known := immediateFormat(in.Format)
+	if !known {
 		return forwardPreview{}, errInvalidArgument
 	}
-	message, code := composeFields(args, in.sendMailInput)
-	switch {
-	case code != "":
-	case format == "normal":
-		message.HTML = normalHTML(message.Body)
-	case format == "simple":
-		message.HTML = simpleHTML(message.Body)
+	return composeFields(args, in.sendMailInput, format)
+}
+
+// immediateFormat returns the approved format, normal when absent, and
+// whether it is normal, plain or simple, the formats a new message sent
+// without a draft takes.
+func immediateFormat(format *string) (string, bool) {
+	if format == nil {
+		return "normal", true
 	}
-	return message, code
+	return *format, *format == "normal" || *format == "plain" || *format == "simple"
 }
 
 // normalHTML renders body, with CRLF line ends, as escaped literal lines
@@ -160,7 +159,9 @@ func simpleHTML(body string) string {
 	return out.String()
 }
 
-func composeFields(args json.RawMessage, in sendMailInput) (forwardPreview, string) {
+// composeFields checks the shared compose fields and, for format normal or
+// simple, renders the HTML alternative from the checked text.
+func composeFields(args json.RawMessage, in sendMailInput, format string) (forwardPreview, string) {
 	if in.Subject == "" || in.Text == "" {
 		return forwardPreview{}, errInvalidArgument
 	}
@@ -176,6 +177,12 @@ func composeFields(args json.RawMessage, in sendMailInput) (forwardPreview, stri
 	}
 	message, code := authoredMessage(args, in.Subject, in.Text)
 	message.To, message.AlsoTo, message.Cc, message.Bcc = to[0], to[1:], in.Cc, in.Bcc
+	switch format {
+	case "normal":
+		message.HTML = normalHTML(message.Body)
+	case "simple":
+		message.HTML = simpleHTML(message.Body)
+	}
 	return message, code
 }
 

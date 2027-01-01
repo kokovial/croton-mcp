@@ -379,7 +379,9 @@ func TestComposeWithAttachments(t *testing.T) {
 			{withArgs(func(args map[string]any) { args["url"] = "https://sender.test/x" }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["to"] = forwardTo + "\r\nBcc: trap@sender.test" }), errInvalidArgument},
 			{withArgs(func(args map[string]any) { args["text"] = "" }), errInvalidArgument},
-			{withArgs(func(args map[string]any) { args["format"] = "simple" }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["format"] = nil }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["format"] = "Simple" }), errInvalidArgument},
+			{withArgs(func(args map[string]any) { args["format"] = "html" }), errInvalidArgument},
 		} {
 			requireToolError(t, callTool(t, session, sendAttachmentsTool, tc.args), tc.want)
 		}
@@ -587,6 +589,26 @@ func TestComposeWithAttachments(t *testing.T) {
 	})
 }
 
+// leadingAlternative requires msg to be multipart/mixed whose first part is
+// one multipart/alternative under its own boundary, and returns its decoded
+// text and HTML.
+func leadingAlternative(t *testing.T, msg *mail.Message) (string, string) {
+	t.Helper()
+	kind, mixed, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/mixed" || len(mixed) != 1 || mixed["boundary"] == "" {
+		t.Fatalf("Content-Type = %q, want multipart/mixed with only a boundary", msg.Header.Get("Content-Type"))
+	}
+	first, err := multipart.NewReader(msg.Body, mixed["boundary"]).NextRawPart()
+	requireForwardSetup(t, err)
+	body, err := io.ReadAll(first)
+	requireForwardSetup(t, err)
+	kind, params, err := mime.ParseMediaType(first.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/alternative" || len(first.Header) != 1 || len(params) != 1 || params["boundary"] == "" || params["boundary"] == mixed["boundary"] {
+		t.Fatalf("first part header = %v, want one alternative under its own boundary", first.Header)
+	}
+	return alternative(t, "Content-Type: "+first.Header.Get("Content-Type")+"\r\n\r\n"+string(body))
+}
+
 // TestNormalSendFiles sends an omitted or normal format over both
 // transports as one multipart/mixed message: the text and its escaped
 // literal HTML alternative first, under a boundary of their own, then the
@@ -667,19 +689,7 @@ func TestNormalSendFiles(t *testing.T) {
 				t.Fatalf("format %v MIME header differs from the approved sender, ordered To, Cc and subject, or reveals the Bcc", tc.format)
 			}
 
-			kind, mixed, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
-			if err != nil || kind != "multipart/mixed" || len(mixed) != 1 || mixed["boundary"] == "" {
-				t.Fatalf("Content-Type = %q, want multipart/mixed with only a boundary", msg.Header.Get("Content-Type"))
-			}
-			first, err := multipart.NewReader(msg.Body, mixed["boundary"]).NextRawPart()
-			requireForwardSetup(t, err)
-			body, err := io.ReadAll(first)
-			requireForwardSetup(t, err)
-			kind, params, err := mime.ParseMediaType(first.Header.Get("Content-Type"))
-			if err != nil || kind != "multipart/alternative" || len(first.Header) != 1 || len(params) != 1 || params["boundary"] == "" || params["boundary"] == mixed["boundary"] {
-				t.Fatalf("format %v first part header = %v, want one alternative under its own boundary", tc.format, first.Header)
-			}
-			plain, html := alternative(t, "Content-Type: "+first.Header.Get("Content-Type")+"\r\n\r\n"+string(body))
+			plain, html := leadingAlternative(t, msg)
 			if plain != wantText || html != wantHTML {
 				t.Fatalf("format %v sent %q and %q, want %q and %q", tc.format, plain, html, wantText, wantHTML)
 			}
@@ -730,6 +740,130 @@ func TestNormalSendFiles(t *testing.T) {
 			t.Fatalf("plain message of %d bytes, want %d", len(got.message), plain)
 		}
 		requireNamedDelivery(t, got, savedFile{pdf, name, content})
+	})
+}
+
+// TestSimpleSendFiles sends format simple over both transports as one
+// multipart/mixed message: the text and its fixed lists and bold lines
+// first, then the selected files. It refuses a message that only its HTML
+// pushes over the encoded limit.
+func TestSimpleSendFiles(t *testing.T) {
+	pdf, name := "application/pdf", "report.pdf"
+
+	t.Run("Wire", func(t *testing.T) {
+		report, chart := append([]byte("%PDF-1.4\n"), exportPayload(3000)...), append([]byte("\x89PNG\r\n\x1a\n"), exportPayload(900)...)
+		f, drafted, sources := sourcesFixture(t, []sourceFile{namedFile(pdf, name, report)},
+			[]sourceFile{namedFile("image/png", "chart.png", chart)}, encodeParts(chart))
+		pdfPeek, pngPeek := sectionPeek("2", len(wrappedBase64(report))), sectionPeek("2", len(wrappedBase64(chart)))
+		p := newSMTPPeer(t, "", "")
+		send := bridge.WriteGroups{bridge.WriteGroupSend}
+		store := NewForwardPreviews(f.store.adapter)
+		store.Submission = p.config
+		stdio := connectTestClient(t, Options{Mail: store.adapter, Forward: store, Writes: true, WriteGroups: &send})
+		remote := seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+
+		text := "**Zoë's list ✓**\n- Café <b>déjà vu</b>\r\n- Milk & eggs\n\n\n" +
+			"<script>alert(1)</script>\n<img src=\"https://remote.test/x.png\" onerror=alert(1)>\n<a href='https://remote.test/'>link</a>\n" +
+			"[Markdown](https://remote.test/m)\nhttps://remote.test/?a=1&b=2\n**a** and **b**\n- 東京\n**Done**\n"
+		const wantHTML = "<strong>Zoë&#39;s list ✓</strong><br>\r\n<ul>\r\n<li>Café &lt;b&gt;déjà vu&lt;/b&gt;</li>\r\n<li>Milk &amp; eggs</li>\r\n</ul>\r\n<br>\r\n<br>\r\n" +
+			"&lt;script&gt;alert(1)&lt;/script&gt;<br>\r\n&lt;img src=&#34;https://remote.test/x.png&#34; onerror=alert(1)&gt;<br>\r\n" +
+			"&lt;a href=&#39;https://remote.test/&#39;&gt;link&lt;/a&gt;<br>\r\n[Markdown](https://remote.test/m)<br>\r\nhttps://remote.test/?a=1&amp;b=2<br>\r\n" +
+			"**a** and **b**<br>\r\n<ul>\r\n<li>東京</li>\r\n</ul>\r\n<strong>Done</strong><br>\r\n"
+		wantText := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", "\r\n")
+		// Neither recipient list is sorted, so each keeps the caller's order.
+		to, cc, bcc := []string{"zed@recipient.test", forwardTo}, []string{"yolanda@copy.test", "abe@copy.test"}, []string{"hidden@blind.test"}
+
+		// The INBOX PNG is selected before the Drafts PDF, and only one of
+		// them is named, so the other keeps its positional default and its
+		// MIME header is not read.
+		for index, tc := range []struct {
+			session *mcp.ClientSession
+			named   attachmentResult
+			reads   []string
+			want    []savedFile
+		}{
+			{stdio, drafted[0], slices.Concat(filesRead(pngPeek), draftsRead(mimeRead("2"), pdfPeek)),
+				[]savedFile{{"application/octet-stream", "attachment-1.bin", chart}, {pdf, name, report}}},
+			{remote, sources[0], slices.Concat(filesRead(mimeRead("2"), pngPeek), draftsRead(pdfPeek)),
+				[]savedFile{{"image/png", "chart.png", chart}, {"application/octet-stream", "attachment-2.bin", report}}},
+		} {
+			args := map[string]any{"to": to, "cc": cc, "bcc": bcc, "subject": "Files ✓", "text": text, "format": "simple",
+				"partIds": []string{sources[0].PartID, drafted[0].PartID}, "partMetadata": []map[string]any{listedName(tc.named)}}
+			requireRemoteOutcome(t, callTool(t, tc.session, sendAttachmentsTool, args), "accepted")
+			f.requireReads(t, "a simple selection", tc.reads)
+			got := <-p.deliveries
+			if n := int32(index + 1); p.connections.Load() != n || p.mail.Load() != n || p.data.Load() != n {
+				t.Fatal("format simple did not send one SMTP transaction")
+			}
+
+			if got.from != "MAIL FROM:<"+forwardLogin+">\r\n" || got.to != rcptLines(slices.Concat(to, cc, bcc)...) {
+				t.Fatalf("SMTP envelope = %q, %q, want the login and To, Cc then Bcc in order", got.from, got.to)
+			}
+			msg, err := mail.ReadMessage(strings.NewReader(got.message))
+			requireForwardSetup(t, err)
+			if msg.Header.Get("To") != strings.Join(to, ", ") || msg.Header.Get("Cc") != strings.Join(cc, ", ") ||
+				len(msg.Header["Bcc"]) != 0 || strings.Contains(got.message, "blind.test") {
+				t.Fatal("MIME header differs from the ordered To and Cc, or reveals the Bcc")
+			}
+			if plain, html := leadingAlternative(t, msg); plain != wantText || html != wantHTML {
+				t.Fatalf("sent %q and %q, want %q and %q", plain, html, wantText, wantHTML)
+			}
+			requireNamedDelivery(t, got, tc.want...)
+		}
+	})
+
+	// One that fits as plain but not as simple is refused with its measured
+	// size after the reads and before the quota or SMTP, so a separately
+	// approved plain call still finds the one slot.
+	t.Run("Encoded", func(t *testing.T) {
+		f := plainForwardFixture(t)
+		connect := func(p *smtpPeer) *mcp.ClientSession {
+			return seenClient(t, forwardEndpoint(t, f, p.config, nil, authorizeGroupToken), "send.test", "2026-07-28")
+		}
+		withFormat := func(partID, format string) map[string]any {
+			args := namedArgs([]map[string]any{partName(partID, name, pdf)}, partID)
+			args["text"], args["format"] = "**Pack**\n- Milk\n- Eggs", format
+			return args
+		}
+
+		// A peer with its own quota measures each format around a small file.
+		small := exportPayload(57)
+		_, ids := f.setFiles(t, namedFile(pdf, name, small))
+		probe := newSMTPPeer(t, "", "")
+		probed, base := connect(probe), map[string]int{}
+		for _, format := range []string{"plain", "simple"} {
+			requireRemoteOutcome(t, callTool(t, probed, sendAttachmentsTool, withFormat(ids[0], format)), "accepted")
+			base[format] = len((<-probe.deliveries).message) - base64WireLen(len(small))
+		}
+		f.takeLog()
+		size := (bridge.MaxDraftMIMEBytes - base["plain"]) / 78 * 57
+		for base["plain"]+base64WireLen(size+1) <= bridge.MaxDraftMIMEBytes {
+			size++
+		}
+		plain, simple := base["plain"]+base64WireLen(size), base["simple"]+base64WireLen(size)
+		if plain > bridge.MaxDraftMIMEBytes || simple <= bridge.MaxDraftMIMEBytes {
+			t.Fatal("setup: the file does not fit only as plain")
+		}
+
+		content := exportPayload(size)
+		encoded, ids := f.setFiles(t, namedFile(pdf, name, content))
+		p := newSMTPPeer(t, "", "")
+		requireForwardSetup(t, forwardpolicy.SetLimit(p.config, forwardLogin, 1))
+		session := connect(p)
+		requireOversize(t, callTool(t, session, sendAttachmentsTool, withFormat(ids[0], "simple")), simple)
+		f.requireReads(t, "an oversize simple message", filesRead(mimeRead("2"), sectionPeek("2", len(encoded[0]))))
+		requireNoSMTP(t, p, "an oversize simple message")
+
+		requireRemoteOutcome(t, callTool(t, session, sendAttachmentsTool, withFormat(ids[0], "plain")), "accepted")
+		got := <-p.deliveries
+		if len(got.message) != plain {
+			t.Fatalf("plain message of %d bytes, want %d", len(got.message), plain)
+		}
+		requireNamedDelivery(t, got, savedFile{pdf, name, content})
+		requireToolError(t, callTool(t, session, sendAttachmentsTool, withFormat(ids[0], "plain")), "quota_reached")
+		if p.connections.Load() != 1 {
+			t.Fatal("an exhausted quota opened SMTP")
+		}
 	})
 }
 

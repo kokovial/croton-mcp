@@ -1555,9 +1555,9 @@ narrower scopes, so an existing grant loses them: a bearer left with no scope is
 `mail.read`, gets `access_denied` when it calls the writer.
 
 It takes the `send_mail` arguments, `to`, `cc`, `bcc`, `subject` and `text`,
-under the same rules, and `format` (optional), `normal`, the default, or
-`plain`. Any other `format`, including `simple`, `null` or a different
-letter case such as `Plain`, returns `invalid_argument`. It also takes `partIds` (required): a list of
+under the same rules, and `format` (optional), `normal`, the default,
+`plain` or `simple`. Any other `format`, including `html`, `null` or a
+different letter case such as `Simple`, returns `invalid_argument`. It also takes `partIds` (required): a list of
 one to ten distinct `partId` values from [`list_attachments`](#list_attachments), each
 at most 1366 bytes, and `partMetadata` (optional). Field names are
 case-sensitive, and any other field, such as a path, URL, file name or
@@ -1623,12 +1623,35 @@ alternative of the same text, rendered as for `send_mail` `normal`: every
 line stays literal text, including `- ` and `**` markers and any HTML, which
 is escaped, on its own line, with no links, images, styles, fonts or
 scripts. This changes the default: the tool used to send plain text only.
-To keep that, set `plain`, and Croton sends the text alone. Croton never
-sends `plain` instead to make a `normal` message fit.
+To keep that, set `plain`, and Croton sends the text alone.
+
+With `simple`, Croton sends the same text and an HTML alternative that it
+renders from it as for `send_mail` `simple`: consecutive lines that start
+with `- ` followed by some text become one bulleted list, a whole line of the
+form `**Note**` outside a list becomes one bold line, and every other line,
+including a blank line, stays literal text on its own line. HTML tags,
+Markdown links and URLs in the text show as written, and the HTML has only
+lists, list items, bold and line breaks, with no attributes, links, images,
+styles or scripts. For example, to send a checklist with one file under a
+generated name:
+
+```json
+{
+  "to": "reviewer@recipient.test",
+  "subject": "Packing list",
+  "text": "**To pack**\n- Passport\n- Tickets\n\nThe booking is attached.",
+  "format": "simple",
+  "partIds": ["PART-ID"]
+}
+```
+
+Before the call, the client shows the user the exact text and the format.
+Croton sends what the call holds without a confirmation of its own, and never
+sends another format instead to make a message fit.
 
 Within the call, Croton fixes the envelope and the complete MIME before SMTP:
 the `send_mail` header with a `multipart/mixed` body whose first part is,
-with `normal`, one `multipart/alternative` under its own boundary of the
+with `normal` or `simple`, one `multipart/alternative` under its own boundary of the
 text as quoted-printable `text/plain; charset=UTF-8` and then its HTML as
 quoted-printable `text/html; charset=UTF-8`, or, with `plain`, the text
 alone as quoted-printable `text/plain; charset=UTF-8`, then each attachment in order as
