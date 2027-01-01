@@ -77,6 +77,37 @@ func inventoryStatuses(result attachmentInventoryResult) string {
 	return strings.Join(statuses, " ")
 }
 
+// cutInventory returns the IDs of a message of body first, a stale one, one of
+// body third and an oversized one. cut calls list_attachments and requires its
+// result audited as cut.
+func cutInventory(t *testing.T, first, third string) (session *mcp.ClientSession, ids []string, cut func(arguments map[string]any) string) {
+	t.Helper()
+	f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+		{Name: "INBOX", UIDValidity: 8601, Messages: []testkit.MessageSeed{{UID: 1, Body: first}, {UID: 2, Body: selectedBody("Huge", "Synthetic")}, {UID: 3, Body: third}}},
+		{Name: "Folders", Attributes: []string{`\Noselect`}},
+		{Name: "Folders/Old", UIDValidity: 8602, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Old", "Synthetic", "old.pdf")}}},
+	}}, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, 0)
+	var audit auditLog
+	session = connectTestClient(t, Options{Mail: f.adapter, Audit: audit.Auditor()})
+	found := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX", "Folders/Old")
+	// A file name beyond the 128 KiB structure response budget.
+	if err := f.server.SetMessageBody("INBOX", 2, selectedBody("Huge", "Synthetic", strings.Repeat("f", 140<<10))); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.server.ReplaceUIDValidity("Folders/Old", 9602); err != nil {
+		t.Fatal(err)
+	}
+	return session, []string{found["INBOX"][1], found["Folders/Old"][1], found["INBOX"][3], found["INBOX"][2]}, func(arguments map[string]any) string {
+		t.Helper()
+		audit.Reset()
+		text := resultText(t, callTool(t, session, "list_attachments", arguments))
+		if got := audit.String(); got != `{"event":"tool_call","tool":"list_attachments","outcome":"ok","truncated":true}`+"\n" {
+			t.Fatalf("cut listing audited %s", got)
+		}
+		return text
+	}
+}
+
 func TestAttachmentInventory(t *testing.T) {
 	t.Parallel()
 
@@ -473,22 +504,7 @@ func TestAttachmentInventory(t *testing.T) {
 			name := `; filename="` + strings.Repeat("&", 200) + `.png"`
 			return partsBody(append(slices.Repeat([][2]string{{"image/png", "inline" + name}}, inline), slices.Repeat([][2]string{{"image/png", "attachment" + name}}, 100-inline)...))
 		}
-		f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-			{Name: "INBOX", UIDValidity: 8601, Messages: []testkit.MessageSeed{{UID: 1, Body: files(60)}, {UID: 2, Body: selectedBody("Huge", "Synthetic")}, {UID: 3, Body: files(5)}}},
-			{Name: "Folders", Attributes: []string{`\Noselect`}},
-			{Name: "Folders/Old", UIDValidity: 8602, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Old", "Synthetic", "old.pdf")}}},
-		}}, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, 0)
-		var audit auditLog
-		session := connectTestClient(t, Options{Mail: f.adapter, Audit: audit.Auditor()})
-		found := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX", "Folders/Old")
-		// A file name beyond the 128 KiB structure response budget.
-		if err := f.server.SetMessageBody("INBOX", 2, selectedBody("Huge", "Synthetic", strings.Repeat("f", 140<<10))); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.server.ReplaceUIDValidity("Folders/Old", 9602); err != nil {
-			t.Fatal(err)
-		}
-		ids := []string{found["INBOX"][1], found["Folders/Old"][1], found["INBOX"][3], found["INBOX"][2]}
+		session, ids, cut := cutInventory(t, files(60), files(5))
 
 		// selectable is a cut listing as selectableOnly must return it, without
 		// its first inline entries.
@@ -498,16 +514,6 @@ func TestAttachmentInventory(t *testing.T) {
 			}
 			listing.Attachments, listing.Filtered = listing.Attachments[min(inline, len(listing.Attachments)):], true
 			return &listing
-		}
-		// filtered adds selectableOnly to arguments and requires a cut audited.
-		filtered := func(arguments map[string]any) string {
-			arguments["selectableOnly"] = true
-			audit.Reset()
-			text := resultText(t, callTool(t, session, "list_attachments", arguments))
-			if got := audit.String(); got != `{"event":"tool_call","tool":"list_attachments","outcome":"ok","truncated":true}`+"\n" {
-				t.Fatalf("cut listing audited %s", got)
-			}
-			return text
 		}
 		for _, name := range []string{"", ".png"} {
 			batch, alone := map[string]any{"messageIds": ids}, map[string]any{"messageId": ids[0]}
@@ -519,14 +525,16 @@ func TestAttachmentInventory(t *testing.T) {
 				t.Fatalf("%q equivalent rows = %s, want selectable files in the last", name, inventoryStatuses(want))
 			}
 			want.Results[0].Listing, want.Results[2].Listing = selectable(*want.Results[0].Listing, 60), selectable(*want.Results[2].Listing, 5)
-			text := filtered(batch)
+			batch["selectableOnly"] = true
+			text := cut(batch)
 			if got := requireInventory(t, text, ids...); len(got.Results[0].Listing.Attachments) != 0 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("%q batch = %.600s, want %+v", name, text, want)
 			}
 
 			var whole, single listAttachmentsResult
 			callJSON(t, session, "list_attachments", alone, &whole)
-			if err := json.Unmarshal([]byte(filtered(alone)), &single); err != nil {
+			alone["selectableOnly"] = true
+			if err := json.Unmarshal([]byte(cut(alone)), &single); err != nil {
 				t.Fatal(err)
 			}
 			if len(single.Attachments) != 0 || !reflect.DeepEqual(&single, selectable(whole, 60)) {
@@ -749,22 +757,7 @@ func TestAttachmentInventory(t *testing.T) {
 			}
 			last := append(slices.Repeat([][2]string{file("image/png", "attachment")}, 99), file("application/pdf", "attachment"))
 			mixed := slices.Repeat([][2]string{file("application/pdf", "inline"), file("application/pdf", "attachment"), file("image/png", "attachment"), file("image/png", "inline")}, 25)
-			f := newThreadSentFixture(t, &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-				{Name: "INBOX", UIDValidity: 8701, Messages: []testkit.MessageSeed{{UID: 1, Body: partsBody(last)}, {UID: 2, Body: selectedBody("Huge", "Synthetic")}, {UID: 3, Body: partsBody(mixed)}}},
-				{Name: "Folders", Attributes: []string{`\Noselect`}},
-				{Name: "Folders/Old", UIDValidity: 8702, Messages: []testkit.MessageSeed{{UID: 1, Body: selectedBody("Old", "Synthetic", "old.pdf")}}},
-			}}, bridge.BoundsPatch{MaxMimeParts: bridge.Int(120), MaxAttachmentCount: bridge.Int(100)}, 0)
-			var audit auditLog
-			session := connectTestClient(t, Options{Mail: f.adapter, Audit: audit.Auditor()})
-			found := threadSentIDs(t, func(name string, arguments map[string]any, target any) { callJSON(t, session, name, arguments, target) }, "INBOX", "Folders/Old")
-			// A file name beyond the 128 KiB structure response budget.
-			if err := f.server.SetMessageBody("INBOX", 2, selectedBody("Huge", "Synthetic", strings.Repeat("f", 140<<10))); err != nil {
-				t.Fatal(err)
-			}
-			if err := f.server.ReplaceUIDValidity("Folders/Old", 9702); err != nil {
-				t.Fatal(err)
-			}
-			ids := []string{found["INBOX"][1], found["Folders/Old"][1], found["INBOX"][3], found["INBOX"][2]}
+			session, ids, cut := cutInventory(t, partsBody(last), partsBody(mixed))
 
 			// pdfs is a cut listing as attachmentType must return it.
 			pdfs := func(listing listAttachmentsResult) *listAttachmentsResult {
@@ -780,16 +773,6 @@ func TestAttachmentInventory(t *testing.T) {
 				listing.Attachments, listing.Filtered = files, true
 				return &listing
 			}
-			// typed adds attachmentType to arguments and requires a cut audited.
-			typed := func(arguments map[string]any) string {
-				arguments["attachmentType"] = "application/pdf"
-				audit.Reset()
-				text := resultText(t, callTool(t, session, "list_attachments", arguments))
-				if got := audit.String(); got != `{"event":"tool_call","tool":"list_attachments","outcome":"ok","truncated":true}`+"\n" {
-					t.Fatalf("cut listing audited %s", got)
-				}
-				return text
-			}
 			for _, filters := range []map[string]any{{}, {"attachmentName": ".bin"}, {"selectableOnly": true}, {"attachmentName": ".bin", "selectableOnly": true}} {
 				batch, alone := maps.Clone(filters), maps.Clone(filters)
 				batch["messageIds"], alone["messageId"] = ids, ids[0]
@@ -798,14 +781,16 @@ func TestAttachmentInventory(t *testing.T) {
 					t.Fatalf("%v equivalent rows = %s", filters, inventoryStatuses(want))
 				}
 				want.Results[0].Listing, want.Results[2].Listing = pdfs(*want.Results[0].Listing), pdfs(*want.Results[2].Listing)
-				text := typed(batch)
+				batch["attachmentType"] = "application/pdf"
+				text := cut(batch)
 				if got := requireInventory(t, text, ids...); len(got.Results[0].Listing.Attachments) != 0 || len(got.Results[2].Listing.Attachments) == 0 || !reflect.DeepEqual(got, want) {
 					t.Fatalf("%v batch = %.600s, want %+v", filters, text, want)
 				}
 
 				var whole, single listAttachmentsResult
 				callJSON(t, session, "list_attachments", alone, &whole)
-				if err := json.Unmarshal([]byte(typed(alone)), &single); err != nil {
+				alone["attachmentType"] = "application/pdf"
+				if err := json.Unmarshal([]byte(cut(alone)), &single); err != nil {
 					t.Fatal(err)
 				}
 				if len(single.Attachments) != 0 || !reflect.DeepEqual(&single, pdfs(whole)) {
