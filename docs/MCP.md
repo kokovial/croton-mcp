@@ -640,7 +640,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSender` (1–255 bytes, not blank) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
-| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true), `senderContains` (1–255 bytes, not blank; not with `countsOnly` true) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true), `senderContains` and `subjectContains` (each 1–255 bytes, not blank; not with `countsOnly` true) |
 | `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
@@ -3915,10 +3915,11 @@ It is a read, listed wherever the reads are: on stdio always, even with
 writes off, and over HTTP to a grant with `mail.read`.
 
 It takes `cursor`, a `nextCursor` from an earlier call, `limit`, the booleans
-`excludeRead` and `countsOnly`, and the text `senderContains`, all optional;
-the arguments object may be omitted. An empty, null or unknown value, a zero
-`limit`, a non-boolean `excludeRead` or `countsOnly`, both of them true, a
-`senderContains` that is blank, over 255 UTF-8 bytes, malformed UTF-8 or beside
+`excludeRead` and `countsOnly`, and the texts `senderContains` and
+`subjectContains`, all optional; the arguments object may be omitted. An empty,
+null or unknown value, a zero `limit`, a non-boolean `excludeRead` or
+`countsOnly`, both of them true, a `senderContains` or `subjectContains` that is
+not a string, is blank, over 255 UTF-8 bytes, malformed UTF-8 or beside
 `countsOnly` true, or an argument spelled in another case fails with
 `invalid_argument` before any IMAP command.
 
@@ -3982,26 +3983,36 @@ refused with `excludeRead` true, because `unread` and `unknown` would be the
 same either way and `read` would be 0 even when read mail arrived.
 
 `senderContains` asks about one sender, for example someone whose reply is
-awaited, without returning other arrivals. It keeps only the messages whose
-displayed `from` contains its text once both are lowercased. The text is a
-literal substring, never compared with a subject and never sent to Bridge: the
-call sends the same commands. The ordinary page is built first, `limit`,
-`excludeRead` and output shrinking included, and then filtered, so `truncated`
-and `nextCursor` are those of the same call without `senderContains`. The
-result also has `senderCoverageIncomplete`, which no other call returns: true
-when a message of that ordinary page has no usable `from` or is marked
-`metadataTruncated`, so a match may be missing.
+awaited, and `subjectContains` about one subject, for example an expected
+receipt, without returning other arrivals. They keep only the messages whose
+displayed `from`, or displayed `subject`, contains the text once both are
+lowercased. With both, a message must match both. Each text is a literal
+substring, compared only with its own field and never sent to Bridge: the call
+sends the same commands. A `subject` that is returned still encoded, as
+`=?utf-8?Q?...?=`, is compared in that form, so its readable text may not match.
+The ordinary page is built first, `limit`, `excludeRead` and output shrinking
+included, and then filtered, so `truncated` and `nextCursor` are those of the
+same call without either filter.
 
-- An empty page covers only the arrivals it examined. With `truncated` true or
-  `senderCoverageIncomplete` true, or with `excludeRead` leaving out read mail,
-  it does not mean this sender wrote nothing.
+With `senderContains` the result also has `senderCoverageIncomplete`, true when
+a message of that ordinary page has no usable `from` or is marked
+`metadataTruncated`, so a match may be missing. With `subjectContains` it also
+has `subjectCoverageIncomplete`, true when one has a missing or blank `subject`,
+even if it was sent without one, or is marked `metadataTruncated`. Each covers
+every message of that page, including those that fail the other filter, and no
+call without its filter returns it.
+
+- An empty page covers only the arrivals it examined. With `truncated`,
+  `senderCoverageIncomplete` or `subjectCoverageIncomplete` true, or with
+  `excludeRead` leaving out read mail, it does not mean no such message arrived.
 - `nextCursor` passes unmatched arrivals too, and a later call with it does not
-  return them. Keep a separate cursor for each sender or other interest.
-- The displayed `from` is supplied by the sender and can be forged, so a match
-  does not verify who wrote.
+  return them. Keep a separate cursor for each sender, subject or other
+  interest.
+- The displayed `from` and `subject` are supplied by the sender and can be
+  forged, so a match proves neither who wrote nor that the content is genuine.
 - A filtered result that does not fit the output limit fails with
   `bounds_exceeded` instead of dropping a match; use a smaller `limit`, or omit
-  `senderContains`.
+  the filters.
 
 The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
 unchecked UID and the Bridge login generation. One from another Croton run,
