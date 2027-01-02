@@ -635,7 +635,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `get_message` | `messageId` (required), `includeLinks` (default false), `headersOnly` (default false); not both true |
 | `get_messages` | `messageIds` (required, 1–10 distinct IDs of 1–1366 bytes), `includeLinks` (default false), `linkHostsOnly` (default false), `headersOnly` (default false), `findText` (1–1024 bytes, not blank) or `findTexts` (1–5 such terms), `includeMatchExcerpt` (default false; true only with `findText`); at most one of `includeLinks` true, `linkHostsOnly` true, `headersOnly` true, `findText` and `findTexts` |
 | `search_folders` | `mailboxes` (required, 1–5 distinct mailbox names of 1–512 bytes; `INBOX` in any case is one mailbox), the `search_mail` filters, `limitPerFolder` (1–50, default 10), `cursors` (1–5 entries `{"mailbox", "cursor"}`, each naming a requested mailbox exactly, at most one per mailbox), `countsOnly` (default false) |
-| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false), `countsOnly` (default false) |
+| `get_thread` | `messageId` (required), `maxMessages` (1–20, default 10), `includeSent` (default false), `extraFolders` (1–3 distinct mailbox names, 1–512 bytes each), `includeReadState` (default false), `countsOnly` (default false), `idsOnly` (default false; not true with `countsOnly` or `includeReadState` true) |
 | `list_attachments` | `messageId` or `messageIds` (2–5 distinct IDs of 1–1366 bytes), exactly one of the two; `attachmentName` (1–255 bytes), `selectableOnly` (default false) and `attachmentType` (`type/subtype`, 1–127 ASCII characters each) with either; `draftFingerprints` (default false) only with `messageId` and without `attachmentName`, `selectableOnly` or `attachmentType` |
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSubject`, `excludeSender` (1–255 bytes each, not blank) |
 | `server_status` | none |
@@ -967,8 +967,9 @@ is empty:
 Omitted or false, the result is unchanged. An `idsOnly` that is `null` or not a
 boolean fails with `invalid_argument` before any Bridge command. So does
 `idsOnly`, even false, spelled in another case; it does not change how any
-other argument's spelling is treated. Of the other tools, only
-[`check_inbox_arrivals`](#check_inbox_arrivals) has an `idsOnly`.
+other argument's spelling is treated. [`get_thread`](#get_thread) and
+[`check_inbox_arrivals`](#check_inbox_arrivals) each have an `idsOnly` of their
+own; no other tool takes one.
 
 ### `get_message`
 
@@ -3989,6 +3990,43 @@ case, returns `invalid_argument` before any Bridge read.
   target's own folder are counted, some of which may be unrelated.
 - A message stored in several searched folders counts once in each.
 - Omitted members are not counted, not even in `unknown`.
+
+With `idsOnly: true`, the result holds only message IDs, for the same messages
+the call without it lists: `{"messageIds": [...], "truncated"}`, plus
+`sentStatus`, `extraFolderStatuses` and `unavailableMembers` when they apply.
+`messageIds` holds each node's opaque `key`, never its RFC `Message-ID`, in the
+same order, so no sender, subject or other message field is returned.
+`truncated` is always present, `false` included. To check a conversation for
+follow-up without returning its headers, ask for its IDs:
+
+```json
+{"messageId": "MESSAGE-ID", "includeSent": true, "idsOnly": true}
+```
+
+Then pass the IDs unchanged to a tool that takes them, such as
+[`list_attachments`](#list_attachments), which takes one as `messageId` or 2 to
+5 as `messageIds`.
+
+- An ID is a private reference to one message, not approval to act on it.
+- The target's own ID is normally among them, so one ID alone is not a reply.
+- `idsOnly` true cannot be combined with `countsOnly` true, which asks for a
+  different result, or with `includeReadState` true, whose hidden states could
+  still shorten the answer. Either returns `invalid_argument`.
+- Without `includeSent` or `extraFolders`, the IDs are of same-subject messages
+  in the target's own folder. Some may be unrelated, and none is proof of a
+  reply.
+- Linked searches are bounded. When `truncated` is true or a folder was not
+  searched, a missing ID does not show that no reply exists.
+- A message stored in several searched folders has one ID for each copy.
+- The answer is cut to the output limit as the ordinary one is, before its other
+  fields are dropped, so it can hold fewer IDs than would fit, and a thread the
+  ordinary call refuses is refused. Croton sends Bridge the same commands.
+- `parentKey`, `depth` and each node's `truncation` are not shown; a header cut
+  shows only as `truncated` true.
+
+Omitted or false, the result is unchanged. A null or non-boolean `idsOnly`, or
+with `idsOnly`, even false, any argument spelled in another case, returns
+`invalid_argument` before any Bridge read.
 
 A sibling that is stale, lacks a positive tuple or has a malformed RFC 2047
 header is omitted and reported only as `{"reason": "stale_id" |
