@@ -299,6 +299,25 @@ func TestRichLinks(t *testing.T) {
 				t.Errorf("keepLinks %t: HTML = %q, %v", keepLinks, formatted, err)
 			}
 		}
+
+		// The search for a link's anchor among the open elements counts too, but
+		// not at the link's own end tag.
+		divs, tags := strings.Repeat("<div>", 480), strings.Repeat("</x>", 50_000)
+		for _, source := range []string{
+			divs + `<table><tr><td><a href="https://link.test/a">Shop</td>` + tags,
+			`<a href="https://link.test/a">` + strings.Repeat("<b>", 480) + "Shop" + tags,
+		} {
+			if _, err := formattedHTML(t.Context(), source, false); err != nil {
+				t.Errorf("%.40q without keepLinks: %v", source, err)
+			}
+			if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != CodeBoundsExceeded {
+				t.Errorf("%.40q: %d bytes, %v, want bounds_exceeded", source, len(formatted), err)
+			}
+		}
+		links := strings.Repeat(`<a href="https://link.test/a">Shop</a>`, 3000)
+		if formatted, err := formattedHTML(t.Context(), divs+links, true); err != nil || strings.Count(formatted, "<a ") != 3000 {
+			t.Errorf("nested links: %d bytes, %v", len(formatted), err)
+		}
 	})
 
 	// A caption with no visible text, or with any other element, is all that

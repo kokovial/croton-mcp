@@ -84,8 +84,9 @@ func (reader *parseReader) parse() (*html.Node, error) {
 	return document, nil
 }
 
-// maxParseWork limits the elements and attributes that the parser may copy.
-// Ordinary mail leaves few elements open and stays far below it.
+// maxParseWork limits the elements and attributes that the parser may copy and
+// the open elements that followLinks may go through. Ordinary mail leaves few
+// elements open and stays far below it.
 const maxParseWork = 1 << 19
 
 // parseReader gives the parser its source one tag at a time and stops it when
@@ -173,16 +174,16 @@ func (reader *parseReader) followLinks() {
 	anchorTag := (started || kind == html.EndTagToken) && token.FieldByName("Data").String() == "a"
 	open := reader.parser.FieldByName("oe")
 
-	if reader.link != nil {
+	if reader.link != nil && anchorTag && !started {
+		reader.links[reader.link] = true
+		reader.link = nil
+	} else if reader.link != nil {
 		i, around := open.Len()-1, false
 		for ; i >= 0 && openNode(open, i) != reader.link; i-- {
+			reader.work++
 			around = around || !boldOrItalic(openNode(open, i))
 		}
-		switch closed := i < 0; {
-		case anchorTag && !started:
-			reader.links[reader.link] = true
-			reader.link = nil
-		case closed && (started || reader.contentNext()), !closed && around:
+		if closed := i < 0; closed && (started || reader.contentNext()) || !closed && around {
 			reader.link = nil
 		}
 	}

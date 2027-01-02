@@ -3167,7 +3167,9 @@ When the message also has a plain version, the line is instead:
 - HTML repeats a formatting element left open, such as `b` or `font`, in
   every later block. HTML whose parsing could copy more than 524,288 elements
   and attributes that way, counting those of `html` and `body` at every tag,
-  returns `bounds_exceeded` before any `APPEND`.
+  returns `bounds_exceeded` before any `APPEND`. With `keepLinks`, the open
+  elements gone through to tell whether a link is broken up count towards the
+  same limit.
 
 #### Links in a formatted draft
 
