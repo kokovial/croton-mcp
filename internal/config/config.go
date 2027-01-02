@@ -31,9 +31,6 @@ func Load(path string) (bridge.Config, error) {
 	return loaded, nil
 }
 
-// hookKeyBytes is the decoded length of a webhook signing key.
-const hookKeyBytes = 32
-
 // Hook is the owner's signed webhook: the loopback port of its receiver and
 // the key that signs events.
 type Hook struct {
@@ -55,7 +52,7 @@ func LoadHook(path string) (Hook, error) {
 	// Decoding skips line breaks and ignores stray trailing bits, so only a
 	// key that encodes back to the same text is canonical.
 	key, err := base64.StdEncoding.DecodeString(file.Key)
-	if err != nil || len(key) != hookKeyBytes || base64.StdEncoding.EncodeToString(key) != file.Key ||
+	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != file.Key ||
 		file.Port < 1024 || file.Port > 65535 {
 		return Hook{}, ErrConfigInvalid
 	}
