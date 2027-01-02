@@ -35,8 +35,7 @@ func (f watchFixture) startHook(t *testing.T, receiver *hookReceiver) *inboxWatc
 // TestInboxHook is not parallel: it signals this process, replaces the client's
 // transport and redirects standard error.
 func TestInboxHook(t *testing.T) {
-	logged := log.Writer()
-	defer log.SetOutput(logged)
+	defer log.SetOutput(log.Writer())
 	noContent := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 
 	t.Run("Delivery", func(t *testing.T) {

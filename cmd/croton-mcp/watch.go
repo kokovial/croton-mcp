@@ -29,11 +29,7 @@ const (
 	watchRetry        = 50 * time.Millisecond
 )
 
-var (
-	errWatchBackground = errors.New("watch-inbox runs only in the terminal's foreground; run it there to count from then on")
-	errHookRefused     = errors.New("watch-inbox stopped: the receiver refused an event, which is not sent again; run it again to count from then on")
-	errHookFailed      = errors.New("watch-inbox stopped: three attempts to deliver an event failed, and it is not sent again; run it again to count from then on")
-)
+var errWatchBackground = errors.New("watch-inbox runs only in the terminal's foreground; run it there to count from then on")
 
 // runWatchInbox counts new Inbox entries on the owner's terminal until it is
 // stopped or loses the foreground, over its own adapter and Bridge connection.
@@ -225,7 +221,7 @@ func deliverCount(ctx context.Context, hook config.Hook, count int, foreground f
 			return nil
 		}
 		if status != 0 && status != http.StatusTooManyRequests && (status < 500 || status > 599) {
-			return errHookRefused
+			return errors.New("watch-inbox stopped: the receiver refused an event, which is not sent again; run it again to count from then on")
 		}
 		if wait == 0 {
 			break
@@ -235,7 +231,7 @@ func deliverCount(ctx context.Context, hook config.Hook, count int, foreground f
 		case <-after(wait):
 		}
 	}
-	return errHookFailed
+	return errors.New("watch-inbox stopped: three attempts to deliver an event failed, and it is not sent again; run it again to count from then on")
 }
 
 // watchInbox records where the Inbox ends, then prints the count of each page
