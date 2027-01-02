@@ -40,6 +40,9 @@ const (
 	formattedNotice   = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown."
 	linkedNotice      = "[Formatted from HTML. Styling and images were left out; hidden text may be shown. Full link addresses are shown: apps that can read Drafts can see them, and an address can open a private page. Other links keep only their caption."
 	plainUnusedNotice = " The separate plain-text version was not used."
+
+	// embeddedNotice replaces the word images in either when a picture is kept.
+	embeddedNotice = "images, except one embedded picture,"
 )
 
 type forwardInput struct {
@@ -49,10 +52,12 @@ type forwardInput struct {
 	TextOnly  bool   `json:"text_only"`
 	// ConvertHTML renders an HTML-only source as text, and PreserveHTML the
 	// HTML of a source as formatted HTML beside its text, where KeepLinks also
-	// keeps links with their addresses. Only create_forward_draft sets any.
+	// keeps links with their addresses and KeepInline its one embedded picture.
+	// Only create_forward_draft sets any.
 	ConvertHTML  bool `json:"-"`
 	PreserveHTML bool `json:"-"`
 	KeepLinks    bool `json:"-"`
+	KeepInline   bool `json:"-"`
 }
 
 type forwardPreview struct {
@@ -77,6 +82,9 @@ type forwardPreview struct {
 	// reply_all_mail, for normal or simple, set it. create_forward_draft, for
 	// preserveHtml, sets one whose quote Body was rendered from instead.
 	HTML string `json:"-"`
+	// Picture is the one picture that HTML shows, which goes beside it in a
+	// multipart/related. Only create_forward_draft, for keepInline, sets it.
+	Picture *bridge.ForwardPicture `json:"-"`
 	// Cc and Bcc follow To in the envelope. send_mail and reply_mail set
 	// them; create_draft, create_forward_draft, edit_draft and send_draft
 	// set only Cc. The MIME never carries Bcc.
@@ -216,7 +224,7 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 
-	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, in.ConvertHTML, in.PreserveHTML, in.KeepLinks, partIDs, approved)
+	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, in.ConvertHTML, in.PreserveHTML, in.KeepLinks, in.KeepInline, partIDs, approved)
 	if err != nil {
 		return forwardPreview{}, nil, mapAdapterError(err)
 	}
@@ -232,6 +240,9 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		notice := formattedNotice
 		if in.KeepLinks {
 			notice = linkedNotice
+		}
+		if in.KeepInline {
+			notice = strings.Replace(notice, "images", embeddedNotice, 1)
 		}
 		if source.PlainUnused {
 			notice += plainUnusedNotice
@@ -249,7 +260,7 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 
 	return forwardPreview{
 		From: source.Login, To: in.To, Subject: strings.TrimSpace("Fwd: " + strings.Join(strings.Fields(source.Subject), " ")),
-		Body: quote + strings.ReplaceAll(source.Text, "\n", "\r\n"), HTML: formatted, Omissions: source.Omissions, Attachments: source.Attachments,
+		Body: quote + strings.ReplaceAll(source.Text, "\n", "\r\n"), HTML: formatted, Picture: source.Picture, Omissions: source.Omissions, Attachments: source.Attachments,
 	}, source.ConnectionClosed, ""
 }
 
@@ -610,8 +621,8 @@ func (store *ForwardPreviews) reserve(ctx context.Context, cfg bridge.ForwardCon
 }
 
 // serializeForward freezes the variable headers, boundaries and text once,
-// then sizes the one final buffer before encoding each file into it, so a
-// write holds a single copy of the encoded files.
+// then sizes the one final buffer before encoding any picture and each file
+// into it, so a write holds a single copy of them encoded.
 func serializeForward(preview forwardPreview, now time.Time) string {
 	var head strings.Builder
 	fmt.Fprintf(&head, "From: %s\r\n", preview.From)
@@ -645,8 +656,9 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	head.WriteString("\r\nMIME-Version: 1.0\r\n")
 	// Quoted-printable never writes "=_" and base64 never writes "-", so no
 	// part can contain a delimiter. With files, the alternative is the first
-	// part of the mixed message under its own distinct boundary.
-	var boundary, alternative string
+	// part of the mixed message under its own distinct boundary, and so is a
+	// picture with its HTML as the second part of the alternative.
+	var boundary, alternative, related string
 	if len(preview.Attachments) > 0 {
 		boundary = "=_" + rand.Text()
 		fmt.Fprintf(&head, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\n", boundary, boundary)
@@ -661,13 +673,20 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	_, _ = qp.Write([]byte(preview.Body))
 	_ = qp.Close()
 	if preview.HTML != "" {
-		fmt.Fprintf(&head, "\r\n--%s\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", alternative)
+		fmt.Fprintf(&head, "\r\n--%s\r\n", alternative)
+		if preview.Picture != nil {
+			related = "=_" + rand.Text()
+			fmt.Fprintf(&head, "Content-Type: multipart/related; type=\"text/html\";\r\n boundary=\"%s\"\r\n\r\n--%s\r\n", related, related)
+		}
+		head.WriteString("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 		qp = quotedprintable.NewWriter(&head)
 		_, _ = qp.Write([]byte(preview.HTML))
 		_ = qp.Close()
-		fmt.Fprintf(&head, "\r\n--%s--\r\n", alternative)
+		if preview.Picture == nil {
+			fmt.Fprintf(&head, "\r\n--%s--\r\n", alternative)
+		}
 	}
-	if len(preview.Attachments) == 0 {
+	if len(preview.Attachments) == 0 && preview.Picture == nil {
 		// End SMTP DATA on a line boundary without adding a decoded body newline.
 		if !strings.HasSuffix(head.String(), "\r\n") {
 			head.WriteString("=\r\n")
@@ -676,22 +695,41 @@ func serializeForward(preview forwardPreview, now time.Time) string {
 	}
 
 	// Each delimiter's leading CRLF belongs to the delimiter, not the part.
-	parts := make([]string, len(preview.Attachments))
-	closing := "\r\n--" + boundary + "--\r\n"
-	size := head.Len() + len(closing)
+	// closing ends every multipart that is still open.
+	var contents [][]byte
+	var parts []string
+	closing := ""
+	if picture := preview.Picture; picture != nil {
+		name := "image-1.png"
+		if picture.MediaType == "image/jpeg" {
+			name = "image-1.jpg"
+		}
+		contents = append(contents, picture.Content)
+		parts = append(parts, fmt.Sprintf("\r\n--%s\r\nContent-Type: %s\r\nContent-Disposition: inline; filename=\"%s\"\r\nContent-ID: <%s>\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+			related, picture.MediaType, name, picture.ContentID))
+		closing = "\r\n--" + related + "--\r\n\r\n--" + alternative + "--\r\n"
+	}
 	for index, content := range preview.Attachments {
 		fields := fmt.Sprintf("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"attachment-%d.bin\"\r\n", index+1)
 		if preview.FileHeaders != nil {
 			fields = preview.FileHeaders[index]
 		}
-		parts[index] = "\r\n--" + boundary + "\r\n" + fields + "Content-Transfer-Encoding: base64\r\n\r\n"
+		contents = append(contents, content)
+		parts = append(parts, closing+"\r\n--"+boundary+"\r\n"+fields+"Content-Transfer-Encoding: base64\r\n\r\n")
+		closing = ""
+	}
+	if boundary != "" {
+		closing += "\r\n--" + boundary + "--\r\n"
+	}
+	size := head.Len() + len(closing)
+	for index, content := range contents {
 		size += len(parts[index]) + base64WireLen(len(content))
 	}
 
 	var wire strings.Builder
 	wire.Grow(size)
 	wire.WriteString(head.String())
-	for index, content := range preview.Attachments {
+	for index, content := range contents {
 		wire.WriteString(parts[index])
 		writeBase64(&wire, content)
 	}

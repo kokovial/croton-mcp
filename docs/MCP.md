@@ -3018,15 +3018,16 @@ settings. It never changes the source message.
 | `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); without it or `preserveHtml`, such a message is refused, with [`html_only`](#html_only) when only the conversion is missing; the two cannot both be `true` |
 | `preserveHtml` (optional) | `true` to save the HTML version of a message, also when it has a plain version too, with [its tables and basic formatting kept](#formatted-receipts); it cannot be `true` together with `convertHtml`, and omitting it or giving `false` changes nothing |
 | `keepLinks` (optional) | `true`, only together with `preserveHtml: true`, to [keep links clickable with their full addresses shown](#links-in-a-formatted-draft) in this one draft, after the user has seen the warning there and approved; omitting it or giving `false` keeps only link captions |
+| `keepInline` (optional) | `true`, only together with `preserveHtml: true`, to [keep the one PNG or JPEG already inside the message](#an-embedded-picture), such as a logo; it never loads a picture from the web; without it, `preserveHtml` refuses such a message |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
 parts return `bounds_exceeded`, both before any Bridge command. This
 includes a missing `messageId`, an empty `partIds`, the `to`, `cc` and
 `from` refusals of `create_draft`, a `convertHtml`, `preserveHtml`,
-`keepLinks` or `returnId` that is not a boolean, such as null or a string,
-`convertHtml` and `preserveHtml` both `true`, `keepLinks` `true` without
-`preserveHtml` `true`, and any other field such as `subject`, `bcc`,
+`keepLinks`, `keepInline` or `returnId` that is not a boolean, such as null or
+a string, `convertHtml` and `preserveHtml` both `true`, `keepLinks` or
+`keepInline` `true` without `preserveHtml` `true`, and any other field such as `subject`, `bcc`,
 `uploadId` or `text_only`. Field names are case-sensitive. A part ID of
 another message, or the same part named twice, returns
 `invalid_argument`, and a message ID used as a part ID, or an ID this Croton
@@ -3125,15 +3126,16 @@ one:
 Any other message returns `unsupported` and is never saved as plain text
 instead. That includes an alternative in the reverse order, with two HTML
 parts or with a third part such as a calendar, inline text after the
-alternative, and `multipart/related`. The consent, `partIds`, size, header,
+alternative, and, without [`keepInline`](#an-embedded-picture),
+`multipart/related`. The consent, `partIds`, size, header,
 decoding, nesting, control-character and no-text rules of `convertHtml`
 apply, and nothing the HTML names is fetched or run. Here characters with no
 visible form, such as zero-width spaces, also count as no text, and a
 selected file that is too large, or a message with too many MIME parts,
 returns `bounds_exceeded` only once the HTML itself is accepted.
 
-Without [`keepLinks`](#links-in-a-formatted-draft), this line stands above the
-forwarded-message header in both versions:
+Without [`keepLinks`](#links-in-a-formatted-draft) or `keepInline`, this line
+stands above the forwarded-message header in both versions:
 
 ```text
 [Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]
@@ -3149,16 +3151,16 @@ When the message also has a plain version, the line is instead:
   to `h6`, `p`, `div`, `br`, `ul`, `ol`, `li`, `pre`, `strong`, `b`, `em` and
   `i`. The only attributes are `colspan` and `rowspan` on `td` and `th`, each
   a whole number from 2 to 20; any other value is left out. `keepLinks` adds
-  only `a` with its `href`.
+  only `a` with its `href`, and `keepInline` only one `img`.
 - `head`, `script`, `style`, `template`, `noscript`, `iframe`, `noembed`,
   `noframes`, `textarea`, `select`, `object`, `svg` and `math` are left out
-  with their content, and so are images.
+  with their content, and so are images, but for the one `keepInline` keeps.
 - Every other element, such as `a` without `keepLinks`, is removed and its
   text stays, with nothing put in its place, so the text of two neighbouring
   elements such as `section` can run together. The text of a `caption` stands
   before its table.
-- Colors, widths, borders, alignment and images are lost, and so are link
-  addresses without `keepLinks`. An address the sender typed as visible text
+- Colors, widths, borders, alignment and, without `keepInline`, images are
+  lost, and so are link addresses without `keepLinks`. An address the sender typed as visible text
   stays either way, and text hidden with CSS is shown.
 - The plain version is the new HTML converted by the `convertHtml` rules, so
   both show the same text. With its notice and quote it must fit the limit of
@@ -3221,8 +3223,8 @@ opens, checks, rates, rewrites or shortens it, and a kept link is no sign of
 safety. The added addresses count towards both size limits above, and a draft
 over either returns `bounds_exceeded` before any `APPEND`.
 
-With `keepLinks` the line above the forwarded-message header is instead, even
-when no link could be kept:
+With `keepLinks` and without `keepInline`, the line above the
+forwarded-message header is instead, even when no link could be kept:
 
 ```text
 [Formatted from HTML. Styling and images were left out; hidden text may be shown. Full link addresses are shown: apps that can read Drafts can see them, and an address can open a private page. Other links keep only their caption.]
@@ -3232,6 +3234,72 @@ When the message also has a plain version, it is:
 
 ```text
 [Formatted from HTML. Styling and images were left out; hidden text may be shown. Full link addresses are shown: apps that can read Drafts can see them, and an address can open a private page. Other links keep only their caption. The separate plain-text version was not used.]
+```
+
+#### An embedded picture
+
+With `keepInline: true` beside `preserveHtml: true`, the draft also keeps one
+PNG or JPEG that is already inside the message, such as a receipt's logo.
+**It never loads a picture from the web.** It applies to one draft only, and
+`preserveHtml` never implies it.
+
+The HTML must be the first of exactly two parts of a `multipart/related`, and
+the picture the second. That related body can be:
+
+- the whole message;
+- the second part of a `multipart/alternative` of exactly two parts, after
+  `text/plain`; or
+- either of those as the first part of a top-level `multipart/mixed` body,
+  alone in it or followed only by files.
+
+A `start` parameter must name the HTML part, and a `type` parameter must be
+`text/html`. The picture must be `image/png` or `image/jpeg`, encoded as
+`base64`, `quoted-printable` or `binary`, with its own Content-ID in angle
+brackets, and the disposition `inline` or none. It may have a file name. Croton
+checks the MIME headers of the related body and both its parts against
+`BODYSTRUCTURE`, dispositions included, before it reads either.
+
+The HTML must show the picture exactly once, as an `img` whose `src` is `cid:`
+and that Content-ID, read as a URL, so a `%` or `#` in the ID must be
+percent-encoded. It needs no visible text beside the picture. These return
+`unsupported`, and the draft is never saved without the picture instead:
+
+- a message without such a picture, or with a second one or any other related
+  part;
+- a picture without a Content-ID, with the same one as the HTML, whatever
+  comments or quotes either field has, or with an `attachment` disposition;
+- HTML that does not show the picture, shows it only in an element that is
+  left out, or refers to it a second time, such as in another `img`, a link,
+  CSS that loads it or the page in an `iframe`'s `srcdoc`. The same characters
+  are no reference in visible text, a comment, alternative text, a title, a
+  CSS selector or the longer address of a remote image. An address
+  that is the whole value of an attribute Croton does not know does count;
+- GIF, WebP, SVG and every other type, and an animated PNG;
+- data that is broken or not of the declared type.
+
+The picture may have at most 2,097,152 bytes once its transfer encoding is
+decoded, and at most 4,000,000 pixels, its width times its height. A larger one
+returns `bounds_exceeded` before its pixels are decoded and before any
+`APPEND`. It shares the 24,000,000-octet section read budget with the selected
+files.
+
+- Croton decodes the picture and encodes it again in the same format, without
+  its metadata. A PNG keeps its pixels. A JPEG is compressed again, and a
+  rotation held only in its metadata is lost.
+- The new `img` has only a `src` with a new Content-ID and the alternative
+  text `Image`. The size the sender showed it at is lost, and so is a link
+  around it, even with `keepLinks`. Every other image is left out.
+- The plain version shows `[Image]` in its place.
+- The picture is not one of the message's files: `omissions.files` does not
+  count it, it needs no `omitUnselected`, and a part ID that names it returns
+  `unsupported`.
+
+In each line that can stand above the forwarded-message header, the word
+`images` becomes `images, except one embedded picture,`. Without `keepLinks`
+it is, for a message that has no plain version:
+
+```text
+[Formatted from HTML. Styling, images, except one embedded picture, and link addresses were left out; hidden text may be shown.]
 ```
 
 #### Saving the forward
@@ -3244,16 +3312,18 @@ the address that the owner approved for that login in
 one To field only when `to` is given, one Cc field only when `cc` is
 nonempty, Date, a fresh `Message-ID`, the encoded subject and the
 quoted-printable text, which with `preserveHtml` is a `multipart/alternative`
-of the plain and HTML versions. With `partIds`, that text is the first part of a
+of the plain and HTML versions. With `keepInline`, the second of these is a
+`multipart/related` of the HTML and the picture, which is `inline` and named
+`image-1.png` or `image-1.jpg`. With `partIds`, that text is the first part of a
 `multipart/mixed` body, followed by each file in order under a generated
 file name, `attachment-1.bin` to `attachment-10.bin`, as for `create_draft`.
 The sender's file names, types and other part headers are never copied,
-logged or returned. The complete encoded draft may be at most 24,000,000
-bytes, inclusive; a larger one returns
-`{"error":{"code":"bounds_exceeded","encodedBytes":N}}` before any `APPEND`.
-Croton then sends one fresh `LIST` and one `APPEND`, with only the `\Draft`
-flag and no date, to the `\Drafts` mailbox under the `create_draft` target
-rules, on the session that read the message. If the login changes, or that
+logged or returned; a kept picture is only marked as PNG or JPEG again. The
+complete encoded draft may be at most 24,000,000 bytes, inclusive; a larger
+one returns `{"error":{"code":"bounds_exceeded","encodedBytes":N}}` before any
+`APPEND`. Croton then sends one fresh `LIST` and one `APPEND`, with only the
+`\Draft` flag and no date, to the `\Drafts` mailbox under the `create_draft`
+target rules, on the session that read the message. If the login changes, or that
 session closes before Croton begins writing the message's final byte, the
 call returns `unavailable` and appends nothing.
 

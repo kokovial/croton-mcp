@@ -57,12 +57,12 @@ func TestRichReceipt(t *testing.T) {
 			{"open formatting", "<p><b class=x><u>a</p><p>b</u></b>c</p>", "<p><b>a</b></p><p><b>b</b>c</p>", "a\nbc"},
 			{"left out", `a<iframe>1</iframe><noembed>2</noembed><noframes>3</noframes><textarea>4</textarea><select><option>5</select><object>6</object><svg><text>7</text></svg><math><mi>8</mi></math><template>9</template><noscript>0</noscript>b`, "ab", "ab"},
 		} {
-			formatted, err := formattedHTML(t.Context(), tc.source, false)
+			formatted, err := formattedHTML(t.Context(), tc.source, false, "", "")
 			if err != nil || formatted != tc.html {
 				t.Errorf("%s: HTML = %q, %v, want %q", tc.name, formatted, err, tc.html)
 				continue
 			}
-			if text, err := forwardHTML(t.Context(), formatted); err != nil || text != tc.text {
+			if text, err := forwardHTML(t.Context(), formatted, false); err != nil || text != tc.text {
 				t.Errorf("%s: text = %q, %v, want %q", tc.name, text, err, tc.text)
 			}
 		}
@@ -85,7 +85,7 @@ func TestRichReceipt(t *testing.T) {
 			"body attributes": "<body" + attributes.String() + ">" + strings.Repeat("<body b>", 2000) + "a",
 			"html attributes": "<html" + attributes.String() + ">" + strings.Repeat("<html b>", 2000) + "a",
 		} {
-			if formatted, err := formattedHTML(t.Context(), source, false); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
+			if formatted, err := formattedHTML(t.Context(), source, false, "", ""); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
 				t.Errorf("%s: %d bytes, %v, want %s", name, len(formatted), err, CodeBoundsExceeded)
 			}
 		}
@@ -93,14 +93,14 @@ func TestRichReceipt(t *testing.T) {
 		font := `<font face="Arial" size="2" color="#333333" style="margin:0">`
 		source := strings.Repeat("<table><tr><td>"+font+"<b>", 12) + "<table>" +
 			strings.Repeat("<tr><td>"+font+`Item</font><td><b>5</b>`, 2000) + "</table>"
-		if formatted, err := formattedHTML(t.Context(), source, false); err != nil || strings.Count(formatted, "<td>Item</td><td><b>5</b></td>") != 2000 {
+		if formatted, err := formattedHTML(t.Context(), source, false, "", ""); err != nil || strings.Count(formatted, "<td>Item</td><td><b>5</b></td>") != 2000 {
 			t.Errorf("ordinary mail: %d bytes, %v", len(formatted), err)
 		}
 	})
 
 	t.Run("Canceled", func(t *testing.T) {
 		ctx := &endingContext{Context: t.Context(), checks: 3, err: context.Canceled}
-		if formatted, err := formattedHTML(ctx, "a<p>b<p>c<p>d<p>e", false); CodeOf(err) != CodeOperationCanceled || formatted != "" {
+		if formatted, err := formattedHTML(ctx, "a<p>b<p>c<p>d<p>e", false, "", ""); CodeOf(err) != CodeOperationCanceled || formatted != "" {
 			t.Errorf("HTML = %q, %v, want %s", formatted, err, CodeOperationCanceled)
 		}
 	})
@@ -109,11 +109,11 @@ func TestRichReceipt(t *testing.T) {
 	// the text converter adds a list marker, but any visible one is.
 	t.Run("Visible", func(t *testing.T) {
 		for _, source := range []string{"<p>&#8203;</p>", `<img src="x">&zwnj;&nbsp;&#847;&shy;&#65279;`, "<ul><li>&#8203;</ul>", "<pre>&#8205;</pre>", "&#12644;&#65039;&#10240;", "&#8203;<textarea>a</textarea>", `<svg><font data-note="face=x">a</font></svg>`} {
-			if formatted, err := formattedHTML(t.Context(), source, false); CodeOf(err) != CodeUnsupported || formatted != "" {
+			if formatted, err := formattedHTML(t.Context(), source, false, "", ""); CodeOf(err) != CodeUnsupported || formatted != "" {
 				t.Errorf("%q: HTML = %q, %v, want %s", source, formatted, err, CodeUnsupported)
 			}
 		}
-		if formatted, err := formattedHTML(t.Context(), "<p>&#8203;€</p>", false); err != nil || formatted != "<p>\u200b€</p>" {
+		if formatted, err := formattedHTML(t.Context(), "<p>&#8203;€</p>", false, "", ""); err != nil || formatted != "<p>\u200b€</p>" {
 			t.Errorf("visible text: HTML = %q, %v", formatted, err)
 		}
 	})
@@ -122,14 +122,14 @@ func TestRichReceipt(t *testing.T) {
 	// misnested source can make far larger than the source.
 	t.Run("Limit", func(t *testing.T) {
 		fits := strings.Repeat("a", MaxForwardMIMEBytes)
-		if formatted, err := formattedHTML(t.Context(), fits, false); err != nil || formatted != fits {
+		if formatted, err := formattedHTML(t.Context(), fits, false, "", ""); err != nil || formatted != fits {
 			t.Errorf("HTML at the limit: %d bytes, %v", len(formatted), err)
 		}
 		for name, source := range map[string]string{
 			"one byte over": fits + "a",
 			"end tags":      strings.Repeat("<p>", MaxForwardMIMEBytes/7+1) + "a",
 		} {
-			if formatted, err := formattedHTML(t.Context(), source, false); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
+			if formatted, err := formattedHTML(t.Context(), source, false, "", ""); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
 				t.Errorf("%s: %d bytes, %v, want %s", name, len(formatted), err, CodeBoundsExceeded)
 			}
 		}
@@ -159,12 +159,12 @@ func TestRichLinks(t *testing.T) {
 			{"in a refused link", `<a href="https://link.test/a"><table><tr><td><a href="https://link.test/b">Shop</a></table></a>`,
 				`<table><tbody><tr><td><a href="https://link.test/b">Shop</a> [https://link.test/b]</td></tr></tbody></table>`, "Shop [https://link.test/b]"},
 		} {
-			formatted, err := formattedHTML(t.Context(), tc.source, true)
+			formatted, err := formattedHTML(t.Context(), tc.source, true, "", "")
 			if err != nil || formatted != tc.html {
 				t.Errorf("%s: HTML = %q, %v, want %q", tc.name, formatted, err, tc.html)
 				continue
 			}
-			if text, err := forwardHTML(t.Context(), formatted); err != nil || text != tc.text {
+			if text, err := forwardHTML(t.Context(), formatted, false); err != nil || text != tc.text {
 				t.Errorf("%s: text = %q, %v, want %q", tc.name, text, err, tc.text)
 			}
 		}
@@ -194,7 +194,7 @@ func TestRichLinks(t *testing.T) {
 			"id=1 HREF=" + address + " title='a>b' hReF",
 			"title='" + strings.Repeat(">", 9000) + "' href=" + address + "\n/\thref =\"\"/",
 		} {
-			if formatted, err := formattedHTML(t.Context(), "<a "+attributes+">Shop</a>", true); err != nil || formatted != "Shop" {
+			if formatted, err := formattedHTML(t.Context(), "<a "+attributes+">Shop</a>", true, "", ""); err != nil || formatted != "Shop" {
 				t.Errorf("%.80q: HTML = %q, %v", attributes, formatted, err)
 			}
 		}
@@ -204,7 +204,7 @@ func TestRichLinks(t *testing.T) {
 		} {
 			source := "<a href=x href=y>1</a><a " + attributes + ">Shop</a><a href=x href=y>2</a>"
 			want := `1<a href="` + address + `">Shop</a> [` + address + `]2`
-			if formatted, err := formattedHTML(t.Context(), source, true); err != nil || formatted != want {
+			if formatted, err := formattedHTML(t.Context(), source, true, "", ""); err != nil || formatted != want {
 				t.Errorf("%q: HTML = %q, %v, want %q", attributes, formatted, err, want)
 			}
 		}
@@ -248,7 +248,7 @@ func TestRichLinks(t *testing.T) {
 			{"<font>" + link + "Order</font></a>", link + "Order</a> [https://link.test/a]"},
 			{"<p><font>" + link + "Order</font> </p></a>", "<p>" + link + "Order</a> [https://link.test/a] </p>"},
 		} {
-			if formatted, err := formattedHTML(t.Context(), tc.source, true); err != nil || formatted != tc.html {
+			if formatted, err := formattedHTML(t.Context(), tc.source, true, "", ""); err != nil || formatted != tc.html {
 				t.Errorf("%q: HTML = %q, %v, want %q", tc.source, formatted, err, tc.html)
 			}
 		}
@@ -261,7 +261,7 @@ func TestRichLinks(t *testing.T) {
 				`title=a href="https://link.test/a` + control + `b"`,
 				`href="https://link.test/a" title='>'href = '` + control + `' / HREF="x` + control + `y"href`,
 			} {
-				if formatted, err := formattedHTML(t.Context(), "<p><a "+attributes+">Shop</a></p>", true); err != nil || formatted != "<p>Shop</p>" {
+				if formatted, err := formattedHTML(t.Context(), "<p><a "+attributes+">Shop</a></p>", true, "", ""); err != nil || formatted != "<p>Shop</p>" {
 					t.Errorf("%q: HTML = %q, %v", attributes, formatted, err)
 				}
 			}
@@ -272,7 +272,7 @@ func TestRichLinks(t *testing.T) {
 				`<p title="` + control + `">Shop</p>`,
 				"<!--<a href=" + control + ">-->Shop",
 			} {
-				if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != CodeUnsupported {
+				if formatted, err := formattedHTML(t.Context(), source, true, "", ""); CodeOf(err) != CodeUnsupported {
 					t.Errorf("%q: HTML = %q, %v, want unsupported", source, formatted, err)
 				}
 			}
@@ -288,7 +288,7 @@ func TestRichLinks(t *testing.T) {
 			false: "Your " + controls + "bank.test\u202e" + controls,
 			true:  `Your <a href="https://link.test/a">bank.test</a> [https://link.test/a]`,
 		} {
-			if formatted, err := formattedHTML(t.Context(), source, keepLinks); err != nil || formatted != want {
+			if formatted, err := formattedHTML(t.Context(), source, keepLinks, "", ""); err != nil || formatted != want {
 				t.Errorf("keepLinks %t: HTML = %q, %v, want %q", keepLinks, formatted, err, want)
 			}
 		}
@@ -303,7 +303,7 @@ func TestRichLinks(t *testing.T) {
 		}
 		source += strings.Repeat("</x>", maxParseWork/62-50)
 		for _, keepLinks := range []bool{false, true} {
-			if formatted, err := formattedHTML(t.Context(), source, keepLinks); err != nil || formatted != "Shop" {
+			if formatted, err := formattedHTML(t.Context(), source, keepLinks, "", ""); err != nil || formatted != "Shop" {
 				t.Errorf("keepLinks %t: HTML = %q, %v", keepLinks, formatted, err)
 			}
 		}
@@ -315,10 +315,10 @@ func TestRichLinks(t *testing.T) {
 			divs + `<table><tr><td><a href="https://link.test/a">Shop</td>` + tags,
 			`<a href="https://link.test/a">` + strings.Repeat("<b>", 480) + "Shop" + tags,
 		} {
-			if _, err := formattedHTML(t.Context(), source, false); err != nil {
+			if _, err := formattedHTML(t.Context(), source, false, "", ""); err != nil {
 				t.Errorf("%.40q without keepLinks: %v", source, err)
 			}
-			if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != CodeBoundsExceeded {
+			if formatted, err := formattedHTML(t.Context(), source, true, "", ""); CodeOf(err) != CodeBoundsExceeded {
 				t.Errorf("%.40q: %d bytes, %v, want bounds_exceeded", source, len(formatted), err)
 			}
 		}
@@ -327,12 +327,12 @@ func TestRichLinks(t *testing.T) {
 		last := (maxParseWork - 2) / 485
 		for tags, code := range map[int]string{last - 1: "", last: CodeBoundsExceeded} {
 			source := divs + `<table><tr><td><a href="https://link.test/a">Shop</td>` + strings.Repeat("</x>", tags)
-			if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != code {
+			if formatted, err := formattedHTML(t.Context(), source, true, "", ""); CodeOf(err) != code {
 				t.Errorf("%d end tags: %d bytes, %v, want code %q", tags, len(formatted), err, code)
 			}
 		}
 		links := strings.Repeat(`<a href="https://link.test/a">Shop</a>`, 3000)
-		if formatted, err := formattedHTML(t.Context(), divs+links, true); err != nil || strings.Count(formatted, "<a ") != 3000 {
+		if formatted, err := formattedHTML(t.Context(), divs+links, true, "", ""); err != nil || strings.Count(formatted, "<a ") != 3000 {
 			t.Errorf("nested links: %d bytes, %v", len(formatted), err)
 		}
 	})
@@ -353,7 +353,7 @@ func TestRichLinks(t *testing.T) {
 			{"Shop<svg><text>a</text></svg>", "Shop"},
 			{"Shop<style>a{}</style>", "Shop"},
 		} {
-			formatted, err := formattedHTML(t.Context(), `1<a href="https://link.test/a">`+tc.caption+"</a>", true)
+			formatted, err := formattedHTML(t.Context(), `1<a href="https://link.test/a">`+tc.caption+"</a>", true, "", "")
 			if err != nil || formatted != "1"+tc.html {
 				t.Errorf("%q: HTML = %q, %v, want %q", tc.caption, formatted, err, "1"+tc.html)
 			}
@@ -438,7 +438,7 @@ func TestHTMLParseLimit(t *testing.T) {
 			}
 
 			ctx = &endingContext{Context: t.Context(), checks: 100, err: end}
-			if text, err := forwardHTML(ctx, heavy(15_000)); CodeOf(err) != code || text != "" {
+			if text, err := forwardHTML(ctx, heavy(15_000), false); CodeOf(err) != code || text != "" {
 				t.Errorf("conversion: %d bytes, %v, want %s", len(text), err, code)
 			}
 		}

@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
 	"math"
 	"mime"
 	"net/mail"
@@ -40,9 +45,18 @@ type ForwardSource struct {
 	HTML string
 	// PlainUnused reports that preserveHTML took the HTML of a message that
 	// also has a plain version, which was not read.
-	PlainUnused      bool
+	PlainUnused bool
+	// Picture is the one picture that HTML shows. Only keepInline sets it.
+	Picture          *ForwardPicture
 	Omissions        ForwardOmissions
 	ConnectionClosed <-chan struct{}
+}
+
+// ForwardPicture is a picture of the message, encoded again under a new
+// Content-ID, which is given without its angle brackets.
+type ForwardPicture struct {
+	ContentID, MediaType string
+	Content              []byte
 }
 
 // ForwardOmissions counts excluded entities without reading their content.
@@ -84,7 +98,13 @@ type ForwardOmissions struct {
 // plain section is never fetched. formattedHTML rebuilds the HTML, and Text is
 // rendered from the rebuilt HTML. Only then does keepLinks matter: it keeps the
 // links that formattedHTML allows, each with its full address in both.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML, keepLinks bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
+//
+// With keepInline, which needs preserveHTML, the HTML must instead come from a
+// multipart/related of it and one PNG or JPEG, in the place of either HTML body
+// above, where the multipart/mixed needs no file, and show that picture exactly
+// once. Picture then holds the picture, read within the shared section budget,
+// and no part ID may name it.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML, keepLinks, keepInline bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -115,9 +135,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return err
 		}
 
-		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, preserveHTML, sections, approved)
+		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, preserveHTML, keepInline, sections, approved)
 		if !convertHTML && !preserveHTML && CodeOf(err) == CodeUnsupported {
-			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, false, sections, approved); convertErr == nil {
+			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, false, false, sections, approved); convertErr == nil {
 				return errorCode(CodeHTMLOnly)
 			}
 		}
@@ -155,13 +175,17 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		}
 		converted := section.source == TextSourceHTML
 		var formatted string
+		var draftID string
+		if plan.picture != nil {
+			draftID = rand.Text() + "@croton.invalid"
+		}
 		if converted {
 			if preserveHTML {
-				formatted, err = formattedHTML(ctx, body, keepLinks)
+				formatted, err = formattedHTML(ctx, body, keepLinks, plan.pictureID, draftID)
 				body = formatted
 			}
 			if err == nil {
-				body, err = forwardHTML(ctx, body)
+				body, err = forwardHTML(ctx, body, keepInline)
 			}
 			// The section is already read, so the session stays usable.
 			if CodeOf(err) == CodeBoundsExceeded {
@@ -183,6 +207,18 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		if err := approvedHeaders(ctx, session, id.UID, leaves, approved, bounds.MaxHeaderBytes, budget); err != nil {
 			return err
 		}
+		var picture *ForwardPicture
+		if plan.picture != nil {
+			content, err := readPicture(ctx, session, id.UID, plan.picture, budget)
+			if err != nil {
+				return err
+			}
+			content, err = encodePicture(ctx, content, plan.picture.mediaType)
+			if err != nil {
+				return err
+			}
+			picture = &ForwardPicture{ContentID: draftID, MediaType: plan.picture.mediaType, Content: content}
+		}
 		var attachments [][]byte
 		for _, leaf := range leaves {
 			content, err := leaf.read(ctx, session, id.UID, budget, MaxDraftMIMEBytes)
@@ -197,7 +233,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			closed = first
 		}
 		source = ForwardSource{Login: worker.login, ConnectionClosed: closed,
-			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted, HTML: formatted, PlainUnused: plan.plain != nil,
+			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted, HTML: formatted, PlainUnused: plan.plain != nil, Picture: picture,
 			Attachments: attachments, Omissions: plan.omissions}
 		return nil
 	})
@@ -210,15 +246,16 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 // With preserveHTML, what is wrong with the layout or the HTML is reported
 // before a limit: every part is visited, no leaf is sized, and a structure
 // over the part limit leaves plan.remaining negative and no leaf selected.
-func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML, preserveHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
-	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML, preserveHTML: preserveHTML}
+// With keepInline, a layout without the one picture is refused.
+func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML, preserveHTML, keepInline bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
+	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML, preserveHTML: preserveHTML, keepInline: keepInline}
 	limit := MaxDraftMIMEBytes
 	if preserveHTML {
 		plan.remaining, limit = math.MaxInt, math.MaxInt
 	}
 	err := plan.visit(structure, nil, "")
 	if preserveHTML {
-		if err != nil || plan.section == nil || plan.section.source != TextSourceHTML {
+		if err != nil || plan.section == nil || plan.section.source != TextSourceHTML || keepInline != (plan.picture != nil) {
 			return nil, nil, errorCode(CodeUnsupported)
 		}
 		if plan.remaining -= math.MaxInt - bounds.MaxMimeParts; plan.remaining < 0 {
@@ -287,7 +324,12 @@ func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds
 type inlineEntity struct {
 	part      []int
 	mediaType string
-	rootID    string // Related container's start parameter or its HTML root's Content-ID.
+	rootID    string // Related container's start parameter or its child's Content-ID.
+	// embedded marks the related body that keepInline takes and both its parts.
+	// Their headers must also declare disposition, "" for none.
+	embedded    bool
+	disposition string
+	encoding    string // The picture's transfer encoding, in lower case.
 }
 
 type forwardSelection struct {
@@ -302,6 +344,11 @@ type forwardSelection struct {
 	preserveHTML bool
 	pairHTML     []int
 	plain        *textSection
+	// keepInline takes that HTML from a related body that also holds picture,
+	// whose Content-ID is pictureID without its angle brackets.
+	keepInline bool
+	picture    *attachmentLeaf
+	pictureID  string
 	// files are the dotted sections of the entities counted as files.
 	files []string
 }
@@ -379,9 +426,9 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 	// Only inline entities need original declaration checks. File and nested
 	// message contents stay opaque, even with text-only consent.
 	if entity.mediaType == mixed || entity.mediaType == alternative || strings.HasPrefix(entity.mediaType, "text/") {
-		inline := inlineEntity{part: path, mediaType: entity.mediaType}
+		inline := inlineEntity{part: path, mediaType: entity.mediaType, disposition: entity.disposition}
 		if parent == "multipart/related" {
-			inline.rootID = structure.(*singlePartStructure).ID
+			inline.rootID, inline.embedded = structure.(*singlePartStructure).ID, plan.keepInline
 		}
 		plan.inline = append(plan.inline, inline)
 	}
@@ -391,9 +438,13 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 
 	switch entity.mediaType {
 	case "multipart/related":
-		if parent != alternative || !forwardParameter(params, entity.parameters, "type") ||
-			!forwardParameter(params, entity.parameters, "start") {
+		taken := opening || (plan.section != nil && slices.Equal(path, plan.pairHTML))
+		if (plan.keepInline && !taken) || (!plan.keepInline && parent != alternative) ||
+			!forwardParameter(params, entity.parameters, "type") || !forwardParameter(params, entity.parameters, "start") {
 			return errorCode(CodeUnsupported)
+		}
+		if plan.keepInline {
+			return plan.visitEmbedded(entity, path)
 		}
 
 		return plan.visitRelatedHTML(entity, path)
@@ -402,7 +453,8 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 			return errorCode(CodeUnsupported)
 		}
 		if plan.preserveHTML && opening && entity.mediaType == alternative && len(entity.children) == 2 &&
-			entity.children[0].MediaType() == "text/plain" && entity.children[1].MediaType() == "text/html" {
+			entity.children[0].MediaType() == "text/plain" &&
+			(entity.children[1].MediaType() == "text/html" || (plan.keepInline && entity.children[1].MediaType() == "multipart/related")) {
 			plan.pairHTML = append(slices.Clone(path), 2)
 		}
 
@@ -414,8 +466,10 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		if plan.section == nil {
 			return errorCode(CodeUnsupported)
 		}
-		// A converted body may be followed only by files, and by at least one.
-		if entity.mediaType == mixed && plan.section.source == TextSourceHTML && (len(plan.files) == 0 || plan.omissions.AttachedMessages > 0) {
+		// A converted body may be followed only by files, and by at least one
+		// unless it holds the picture: a message with no other attachment can
+		// still be a mixed body then.
+		if entity.mediaType == mixed && plan.section.source == TextSourceHTML && ((len(plan.files) == 0 && plan.picture == nil) || plan.omissions.AttachedMessages > 0) {
 			return errorCode(CodeUnsupported)
 		}
 	case "text/plain":
@@ -428,7 +482,7 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		}
 		plan.selectText(entity, structure.(*singlePartStructure), path, TextSourcePlain)
 	case "text/html":
-		paired := plan.section != nil && slices.Equal(path, plan.pairHTML)
+		paired := (plan.section != nil || plan.picture != nil) && slices.Equal(path, plan.pairHTML)
 		if paired || (plan.convertHTML && opening) {
 			if !forwardParameter(params, entity.parameters, "charset") {
 				return errorCode(CodeUnsupported)
@@ -496,6 +550,46 @@ func (plan *forwardSelection) visitRelatedHTML(entity projectedEntity, path []in
 	plan.remaining -= len(entity.children) - 1
 
 	return plan.visit(entity.children[root], append(slices.Clone(path), root+1), entity.mediaType)
+}
+
+// visitEmbedded takes, for keepInline, a related body of exactly one HTML part
+// and then one picture, which HTML can tell apart by their Content-IDs. A file
+// name does not make the picture a file.
+func (plan *forwardSelection) visitEmbedded(entity projectedEntity, path []int) error {
+	if len(entity.children) != 2 {
+		return errorCode(CodeUnsupported)
+	}
+	root, rootOK := entity.children[0].(*singlePartStructure)
+	picture, pictureOK := entity.children[1].(*singlePartStructure)
+	kind, start := entity.parameters["type"], entity.parameters["start"]
+	if !rootOK || !pictureOK || root.MediaType() != "text/html" ||
+		(kind != "" && !strings.EqualFold(kind, "text/html")) || (start != "" && start != root.ID) {
+		return errorCode(CodeUnsupported)
+	}
+	child, err := structureEntity(picture)
+	// PNG and JPEG data is never valid 7bit or 8bit.
+	encoding := strings.ToLower(picture.Encoding)
+	id, opened := strings.CutPrefix(picture.ID, "<")
+	id, closed := strings.CutSuffix(id, ">")
+	if err != nil || (child.mediaType != "image/png" && child.mediaType != "image/jpeg") ||
+		(child.disposition != "" && child.disposition != "inline") ||
+		(encoding != "base64" && encoding != "quoted-printable" && encoding != "binary") ||
+		!opened || !closed || id == "" || strings.EqualFold(plainID(picture.ID), plainID(root.ID)) ||
+		strings.ContainsFunc(id, func(r rune) bool { return r <= ' ' || r >= 127 || r == '<' || r == '>' }) {
+		return errorCode(CodeUnsupported)
+	}
+
+	rootPath, picturePath := append(slices.Clone(path), 1), append(slices.Clone(path), 2)
+	plan.pairHTML, plan.pictureID = rootPath, id
+	plan.picture = &attachmentLeaf{part: picturePath, encoding: encoding, size: picture.Size, mediaType: child.mediaType}
+	plan.inline = append(plan.inline, inlineEntity{part: path, mediaType: entity.mediaType, rootID: start, embedded: true, disposition: entity.disposition})
+	if err := plan.visit(root, rootPath, entity.mediaType); err != nil {
+		return err
+	}
+	plan.remaining--
+	plan.inline = append(plan.inline, inlineEntity{part: picturePath, mediaType: child.mediaType, rootID: picture.ID,
+		embedded: true, disposition: child.disposition, encoding: encoding})
+	return nil
 }
 
 // BODYSTRUCTURE can normalize conflicting parameters or omit a malformed
@@ -610,30 +704,46 @@ func (entity inlineEntity) validHeader(header mail.Header, section *textSection)
 			if name != key || len(fields) != 1 || fields[0] == "" {
 				return false
 			}
+		case "content-id":
+			if entity.embedded && name != key {
+				return false
+			}
 		}
 	}
 
-	if disposition := header.Get("Content-Disposition"); disposition != "" {
+	// inlineMediaType still returns the type of a part with a file name, which
+	// only the picture may have.
+	picture := strings.HasPrefix(entity.mediaType, "image/")
+	disposition := header.Get("Content-Disposition")
+	if disposition != "" {
 		kind, _, ok := inlineMediaType(disposition, "filename")
-		if !ok || kind != "inline" {
+		if (!ok && !picture) || kind != "inline" {
 			return false
 		}
+		disposition = kind
+	}
+	if entity.embedded && disposition != entity.disposition {
+		return false
 	}
 
 	kind, params, ok := inlineMediaType(cmp.Or(header.Get("Content-Type"), "text/plain"), "name")
-	if !ok || kind != entity.mediaType {
+	if (!ok && !picture) || kind != entity.mediaType {
 		return false
 	}
-	if kind == "multipart/related" && (!strings.EqualFold(params["type"], "text/html") ||
+	if kind == "multipart/related" && ((!strings.EqualFold(params["type"], "text/html") && (params["type"] != "" || !entity.embedded)) ||
 		params["start"] != entity.rootID) {
 		return false
 	}
-	if kind == "text/html" && entity.rootID != "" && (len(header["Content-Id"]) != 1 || header.Get("Content-ID") != entity.rootID) {
+	if kind != "multipart/related" && (entity.embedded || entity.rootID != "") &&
+		(len(header["Content-Id"]) > 1 || header.Get("Content-ID") != entity.rootID) {
 		return false
 	}
 	transfer := cmp.Or(header.Get("Content-Transfer-Encoding"), "7bit")
 	if strings.HasPrefix(kind, "multipart/") {
 		return strings.EqualFold(transfer, "7bit") || strings.EqualFold(transfer, "8bit") || strings.EqualFold(transfer, "binary")
+	}
+	if picture {
+		return strings.EqualFold(transfer, entity.encoding)
 	}
 	// HTML beside a selected plain section is never read.
 	if kind != "text/plain" && (kind != "text/html" || section.source != TextSourceHTML) {
@@ -707,6 +817,128 @@ func forwardFileParam(params map[string]string, name string) bool {
 		}
 	}
 	return false
+}
+
+// plainID returns the ID in a Content-ID field without the comments, spaces,
+// quotes and angle brackets that are not part of it.
+func plainID(field string) string {
+	var id strings.Builder
+	comments, quoted := 0, false
+	for i := 0; i < len(field); i++ {
+		octet := field[i]
+		switch {
+		case octet == '\\' && (quoted || comments > 0) && i+1 < len(field):
+			i++
+			if comments == 0 {
+				id.WriteByte(field[i])
+			}
+		case octet == '"' && comments == 0:
+			quoted = !quoted
+		case quoted:
+			id.WriteByte(octet)
+		case octet == '(':
+			comments++
+		case octet == ')' && comments > 0:
+			comments--
+		case comments == 0 && octet > ' ' && octet != '<' && octet != '>':
+			id.WriteByte(octet)
+		}
+	}
+	return id.String()
+}
+
+// Limits on a picture, both checked before any of its pixels are decoded.
+const (
+	maxPictureBytes  = 2 << 20
+	maxPicturePixels = 4_000_000
+)
+
+// readPicture reads the picture's exact section, charged to budget, and decodes
+// it from its transfer encoding to at most maxPictureBytes.
+func readPicture(ctx context.Context, session bridgeSession, uid uint32, leaf *attachmentLeaf, budget *sectionBudget) ([]byte, error) {
+	if leaf.encoding == "base64" {
+		return leaf.read(ctx, session, uid, budget, maxPictureBytes)
+	}
+	content, err := session.fetchExactBody(ctx, uid, leaf.part, int(leaf.size), budget)
+	if err != nil {
+		return nil, err
+	}
+	if len(content) != int(leaf.size) {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	if leaf.encoding == "quoted-printable" {
+		if content, err = decodeForwardQP(content); err != nil {
+			return nil, err
+		}
+	}
+	if len(content) > maxPictureBytes {
+		return nil, errPreflightBounds
+	}
+	return content, nil
+}
+
+// encodePicture decodes content, which must be of mediaType, and encodes its
+// pixels again in the same format, so nothing else of it remains. An animated
+// PNG is refused, since the decoder would take its still picture alone.
+func encodePicture(ctx context.Context, content []byte, mediaType string) ([]byte, error) {
+	config, decode, encode := png.DecodeConfig, png.Decode, png.Encode
+	if mediaType == "image/jpeg" {
+		config, decode = jpeg.DecodeConfig, jpeg.Decode
+		encode = func(out io.Writer, picture image.Image) error {
+			return jpeg.Encode(out, picture, &jpeg.Options{Quality: 90})
+		}
+	}
+
+	size, err := config(bytes.NewReader(content))
+	if err != nil || size.Width <= 0 || size.Height <= 0 {
+		return nil, errorCode(CodeUnsupported)
+	}
+	if int64(size.Width)*int64(size.Height) > maxPicturePixels {
+		return nil, errPreflightBounds
+	}
+	if mediaType == "image/png" && animatedPNG(content) {
+		return nil, errorCode(CodeUnsupported)
+	}
+	picture, err := decode(&pictureReader{ctx: ctx, content: bytes.NewReader(content)})
+	if ctx.Err() != nil {
+		return nil, mapIMAPError(ctx, ctx.Err())
+	}
+	var out bytes.Buffer
+	if err != nil || encode(&out, picture) != nil {
+		return nil, errorCode(CodeUnsupported)
+	}
+	return out.Bytes(), nil
+}
+
+// animatedPNG reports whether content, which has a valid PNG header, holds the
+// acTL chunk that declares an animation.
+func animatedPNG(content []byte) bool {
+	// Each chunk is its data's size, its type, the data and a checksum.
+	for rest := content[8:]; len(rest) >= 12; {
+		size, kind := binary.BigEndian.Uint32(rest), string(rest[4:8])
+		if kind == "acTL" {
+			return true
+		}
+		if kind == "IEND" || uint64(size) > uint64(len(rest)-12) {
+			return false
+		}
+		rest = rest[12+int(size):]
+	}
+	return false
+}
+
+// pictureReader stops a decoder when ctx ends: each of the many scans that a
+// small JPEG can hold goes through the whole picture again.
+type pictureReader struct {
+	ctx     context.Context
+	content io.Reader
+}
+
+func (reader *pictureReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return reader.content.Read(buffer)
 }
 
 func decodeForwardText(raw []byte, part *textSection) (string, error) {

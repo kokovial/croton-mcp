@@ -1,7 +1,9 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
@@ -19,13 +21,14 @@ import (
 // forwardHTML renders the complete decoded HTML source as text, offline and
 // without truncation. It keeps text that CSS would hide, but no attribute, so
 // no link address, image source or alternative text. Source that parseHTML
-// refuses or that shows no text at all is refused.
-func forwardHTML(ctx context.Context, source string) (string, error) {
+// refuses or that shows no text at all is refused. With images, an img shows as
+// "[Image]".
+func forwardHTML(ctx context.Context, source string, images bool) (string, error) {
 	document, err := parseHTML(ctx, strings.TrimPrefix(source, "\ufeff"))
 	if err != nil {
 		return "", err
 	}
-	var out forwardRenderer
+	out := forwardRenderer{images: images}
 	out.render(document, false)
 	if !out.visible {
 		return "", errorCode(CodeUnsupported)
@@ -41,8 +44,12 @@ func forwardHTML(ctx context.Context, source string) (string, error) {
 // href of an anchor is refused, and text loses its directionControls, which
 // could show an address reversed. Like forwardHTML, it keeps text that CSS
 // would hide. More than MaxForwardMIMEBytes is refused, and so are source that
-// parse refuses and a result whose text has no visible character.
-func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, error) {
+// parse refuses and a result with neither a visible character nor a picture.
+//
+// A nonempty pictureID is the Content-ID of the one picture to keep. The source
+// must then refer to it exactly once, as the src of an img that stays, and that
+// img names draftID instead. Every other img is left out.
+func formattedHTML(ctx context.Context, source string, keepLinks bool, pictureID, draftID string) (string, error) {
 	reader := &parseReader{ctx: ctx, source: strings.TrimPrefix(source, "\ufeff")}
 	if keepLinks {
 		reader.links = map[*html.Node]bool{}
@@ -54,15 +61,333 @@ func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, 
 	if keepLinks && countControls(reader.source) != reader.controls {
 		return "", errorCode(CodeUnsupported)
 	}
-	out := forwardFormatter{links: reader.links}
+	out := forwardFormatter{links: reader.links, pictureID: pictureID, draftID: draftID}
 	formatNode(&out, document, false)
 	if out.Len() > MaxForwardMIMEBytes {
 		return "", errorCode(CodeBoundsExceeded)
 	}
-	if !out.visible {
+	if !out.visible || (pictureID != "" && out.pictures != 1) {
 		return "", errorCode(CodeUnsupported)
 	}
+	for _, scripting := range []bool{true, false} {
+		if pictureID == "" {
+			break
+		}
+		references, err := (&pictureCounter{id: pictureID, scripting: scripting}).page(ctx, reader.source)
+		if err != nil {
+			return "", err
+		}
+		if references > 1 {
+			return "", errorCode(CodeUnsupported)
+		}
+	}
 	return out.String(), nil
+}
+
+// pictureCounter counts the places in HTML that name id by its cid address.
+// Scripting decides whether a noscript holds text or elements. All the pages
+// in srcdoc attributes share the one limit on work.
+type pictureCounter struct {
+	id        string
+	scripting bool
+	work      int
+}
+
+func (counter *pictureCounter) page(ctx context.Context, source string) (int, error) {
+	reader := &parseReader{ctx: ctx, source: source, work: counter.work}
+	document, err := reader.parse(html.ParseOptionEnableScripting(counter.scripting))
+	if err != nil {
+		return 0, err
+	}
+	counter.work = reader.work
+	count := 0
+	// The parser can copy an element, with its attributes, many times over.
+	counted := map[html.Attribute]int{}
+	for node := range document.Descendants() {
+		if node.Type != html.ElementNode {
+			continue
+		}
+		if node.Data == "style" {
+			var sheet strings.Builder
+			for child := range node.ChildNodes() {
+				if child.Type == html.TextNode {
+					sheet.WriteString(child.Data)
+				}
+			}
+			count += styleReferences(sheet.String(), counter.id)
+		}
+		for _, attr := range node.Attr {
+			references, ok := counted[attr]
+			if !ok {
+				if attr.Key == "srcdoc" {
+					references, err = counter.page(ctx, attr.Val)
+				} else {
+					references = attributeReferences(attr, counter.id)
+				}
+				if err != nil {
+					return 0, err
+				}
+				counted[attr] = references
+			}
+			count += references
+		}
+	}
+	return count, nil
+}
+
+// attributeReferences counts the references to id in one attribute. An
+// attribute it does not know can hold one address or CSS.
+func attributeReferences(attr html.Attribute, id string) int {
+	addresses := []string{attr.Val}
+	switch attr.Key {
+	case "alt", "title", "id", "class", "name", "label", "summary", "placeholder", "abbr", "download",
+		"originalsrc", "mce_src", "_mce_src", "_cke_saved_src", "_fcksavedurl", "dfsrc", "pnsrc":
+		// Text, or the note of the src beside it that a mail client or an
+		// editor keeps for itself.
+		return 0
+	case "src", "href", "background", "action", "formaction", "cite", "data", "poster", "longdesc":
+	case "srcset", "imagesrcset":
+		addresses = nil
+		for _, candidate := range sourceCandidate.FindAllStringSubmatch(attr.Val, -1) {
+			addresses = append(addresses, candidate[1])
+		}
+	case "ping", "itemtype", "itemprop":
+		addresses = strings.Fields(attr.Val)
+	case "archive":
+		addresses = strings.Fields(strings.ReplaceAll(attr.Val, ",", " "))
+	case "content":
+		address := refreshDelay.ReplaceAllString(attr.Val, "")
+		if address != "" && (address[0] == '"' || address[0] == '\'') {
+			address, _, _ = strings.Cut(address[1:], address[:1])
+		}
+		addresses[0] = address
+	default:
+		// Scripts never run here or in a mail client.
+		if strings.HasPrefix(attr.Key, "data-") || strings.HasPrefix(attr.Key, "aria-") || strings.HasPrefix(attr.Key, "on") {
+			return 0
+		}
+		if attr.Key == "values" {
+			addresses = strings.Split(attr.Val, ";")
+		}
+		if count := styleReferences(attr.Val, id); count > 0 {
+			return count
+		}
+	}
+	count := 0
+	for _, address := range addresses {
+		if contentID(address) == id {
+			count++
+		}
+	}
+	return count
+}
+
+var (
+	// refreshDelay matches what stands before the address in a meta refresh.
+	refreshDelay = regexp.MustCompile(`(?i)^[\s\d.]*[;,]?\s*(?:url\s*=\s*)?`)
+	// sourceCandidate matches an address and its descriptors, in which a comma
+	// inside parentheses does not end them.
+	sourceCandidate = regexp.MustCompile(`[\s,]*(\S*[^\s,])(?:\s(?:[^,(]|\([^)]*\)?)*)?`)
+	percentEscape   = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	styleInput      = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\f", "\n", "\x00", "�")
+)
+
+const styleSpace = " \t\n"
+
+// styleReferences counts the references to id in a style sheet, a list of
+// declarations or one value, split into tokens as CSS Syntax Level 3 does. An
+// address is a url() or a string that can stand for one: in parentheses, such
+// as those of image-set(), in an @import or in a custom property. A string in
+// an attribute selector or any other property is text.
+func styleReferences(css, id string) int {
+	css = styleInput.Replace(css)
+	count := 0
+	open := []byte{0} // The brackets around css, innermost last.
+	property, addressed := "", false
+	for css != "" {
+		inner := open[len(open)-1]
+		switch octet := css[0]; octet {
+		case '"', '\'':
+			text, rest, ok := styleString(css)
+			if ok && (inner == '(' || (addressed && inner != '[')) && contentID(text) == id {
+				count++
+			}
+			css = rest
+			continue
+		case '#', '@':
+			name, rest := styleName(css[1:])
+			if octet == '@' {
+				addressed = strings.EqualFold(name, "import")
+			}
+			css = rest
+			continue
+		case '(', '[', '{':
+			open = append(open, octet)
+			addressed = addressed && octet != '{'
+		case ')', ']', '}':
+			if (octet == ')' && inner == '(') || (octet == ']' && inner == '[') || (octet == '}' && inner == '{') {
+				open = open[:len(open)-1]
+			}
+			addressed = addressed && octet != '}'
+		case ';':
+			addressed = addressed && (inner == '(' || inner == '[')
+		case ':':
+			addressed = addressed || strings.HasPrefix(property, "--")
+		case '/':
+			if strings.HasPrefix(css, "/*") {
+				_, css, _ = strings.Cut(css[2:], "*/")
+				continue
+			}
+		case '<':
+			if strings.HasPrefix(css, "<!--") {
+				css = css[len("<!--"):]
+				continue
+			}
+		default:
+			name, rest := styleName(css)
+			if name == "" {
+				break
+			}
+			property, css = name, rest
+			if !strings.EqualFold(name, "url") || !strings.HasPrefix(css, "(") {
+				continue
+			}
+			// A quoted address is a string in parentheses.
+			if value := strings.TrimLeft(css[1:], styleSpace); value == "" || (value[0] != '"' && value[0] != '\'') {
+				address, rest, ok := styleURL(value)
+				if ok && contentID(address) == id {
+					count++
+				}
+				css = rest
+			}
+			continue
+		}
+		css = css[1:]
+	}
+	return count
+}
+
+// styleName reads the name that css starts with, or "", without its escapes.
+func styleName(css string) (string, string) {
+	var name strings.Builder
+	for css != "" {
+		octet := css[0]
+		if octet == '\\' && !strings.HasPrefix(css, "\\\n") {
+			var text string
+			text, css = styleEscape(css)
+			name.WriteString(text)
+			continue
+		}
+		if octet != '-' && octet != '_' && octet < utf8.RuneSelf &&
+			(octet < '0' || octet > '9') && (octet|0x20 < 'a' || octet|0x20 > 'z') {
+			break
+		}
+		name.WriteByte(octet)
+		css = css[1:]
+	}
+	return name.String(), css
+}
+
+// styleString reads the string that css starts with. One that a line end cuts
+// off is not valid.
+func styleString(css string) (string, string, bool) {
+	var text strings.Builder
+	quote := css[0]
+	css = css[1:]
+	for css != "" {
+		switch octet := css[0]; {
+		case octet == quote:
+			return text.String(), css[1:], true
+		case octet == '\n':
+			return "", css, false
+		case css == "\\":
+			css = ""
+		case strings.HasPrefix(css, "\\\n"):
+			css = css[2:]
+		case octet == '\\':
+			var escaped string
+			escaped, css = styleEscape(css)
+			text.WriteString(escaped)
+		default:
+			text.WriteByte(octet)
+			css = css[1:]
+		}
+	}
+	return text.String(), "", true
+}
+
+// styleURL reads the rest of a url() without quotes, up to its closing
+// parenthesis even when it is not valid.
+func styleURL(css string) (string, string, bool) {
+	var address strings.Builder
+	valid := true
+	for css != "" {
+		switch octet := css[0]; {
+		case octet == ')':
+			return address.String(), css[1:], valid
+		case octet == '\\' && !strings.HasPrefix(css, "\\\n"):
+			var text string
+			text, css = styleEscape(css)
+			address.WriteString(text)
+			continue
+		case strings.IndexByte(styleSpace, octet) >= 0:
+			css = strings.TrimLeft(css, styleSpace)
+			valid = valid && (css == "" || css[0] == ')')
+			continue
+		case octet < ' ' || octet == 0x7f || strings.IndexByte("\"'(\\", octet) >= 0:
+			valid = false
+		}
+		address.WriteByte(css[0])
+		css = css[1:]
+	}
+	return address.String(), "", valid
+}
+
+// styleEscape reads the escape that css starts with.
+func styleEscape(css string) (string, string) {
+	css = css[1:]
+	digits := 0
+	for digits < min(len(css), 6) && strings.IndexByte("0123456789abcdefABCDEF", css[digits]) >= 0 {
+		digits++
+	}
+	if digits == 0 {
+		_, size := utf8.DecodeRuneInString(css)
+		return cmp.Or(css[:size], "�"), css[size:]
+	}
+	code, _ := strconv.ParseInt(css[:digits], 16, 32)
+	css = css[digits:]
+	if css != "" && strings.IndexByte(styleSpace, css[0]) >= 0 {
+		css = css[1:]
+	}
+	return string(cmp.Or(rune(code), utf8.RuneError)), css
+}
+
+var addressBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")
+
+// contentID returns the Content-ID that address names as a cid URL, or "". Like
+// a URL parser, it ignores the controls and spaces around address, every tab
+// and line break in it and a fragment after it.
+func contentID(address string) string {
+	address = strings.TrimFunc(address, func(r rune) bool { return r <= ' ' })
+	scheme, id, _ := strings.Cut(addressBreaks.Replace(address), ":")
+	if !strings.EqualFold(scheme, "cid") {
+		return ""
+	}
+	id, _, _ = strings.Cut(id, "#")
+	return percentEscape.ReplaceAllStringFunc(id, func(escape string) string {
+		octet, _ := hex.DecodeString(escape[1:])
+		return string(octet)
+	})
+}
+
+// pictureSource returns the Content-ID that the src of an img names, or "".
+func pictureSource(img *html.Node) string {
+	for _, attr := range img.Attr {
+		if attr.Key == "src" {
+			return contentID(attr.Val)
+		}
+	}
+	return ""
 }
 
 // parseHTML parses source as parse does, without following its links.
@@ -73,8 +398,8 @@ func parseHTML(ctx context.Context, source string) (*html.Node, error) {
 // parse parses all sender HTML, offline. Source that takes more than
 // maxParseWork returns CodeBoundsExceeded, and source the parser refuses
 // CodeUnsupported. Parsing stops when ctx ends, with that end's own code.
-func (reader *parseReader) parse() (*html.Node, error) {
-	document, err := html.ParseWithOptions(reader, reader.option())
+func (reader *parseReader) parse(options ...html.ParseOption) (*html.Node, error) {
+	document, err := html.ParseWithOptions(reader, append(options, reader.option())...)
 	if reader.err != nil {
 		return nil, reader.err
 	}
@@ -252,6 +577,9 @@ type forwardFormatter struct {
 	strings.Builder
 	links   map[*html.Node]bool
 	visible bool
+	// pictures counts each img written for one that names pictureID.
+	pictureID, draftID string
+	pictures           int
 }
 
 // visibleRune excludes spaces, controls and the characters that Unicode gives
@@ -296,6 +624,13 @@ func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
 			return
 		case "br":
 			out.WriteString("<br>")
+			return
+		case "img":
+			if out.pictureID != "" && pictureSource(node) == out.pictureID {
+				out.WriteString(`<img src="cid:` + out.draftID + `" alt="Image">`)
+				out.pictures++
+				out.visible = true
+			}
 			return
 		case "a":
 			if !out.links[node] {
@@ -444,6 +779,7 @@ type forwardRenderer struct {
 	brk     bool
 	space   bool
 	visible bool
+	images  bool
 }
 
 func (out *forwardRenderer) render(node *html.Node, pre bool) {
@@ -458,6 +794,11 @@ func (out *forwardRenderer) render(node *html.Node, pre bool) {
 			return
 		case "br":
 			out.lineBreak()
+			return
+		case "img":
+			if out.images {
+				out.write("[Image]", pre)
+			}
 			return
 		case "li":
 			// An item that opens a later cell keeps its marker after the tab.
