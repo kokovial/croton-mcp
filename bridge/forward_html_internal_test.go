@@ -139,8 +139,11 @@ func TestRichLinks(t *testing.T) {
 			{"root", `<a href="https://news.link.test./a">Shop</a>`, `<a href="https://news.link.test./a">Shop</a> [https://news.link.test./a]`, "Shop [https://news.link.test./a]"},
 			{"case", `<A HREF="HTTPS://Link.TEST/A">Shop</A>`, `<a href="HTTPS://Link.TEST/A">Shop</a> [HTTPS://Link.TEST/A]`, "Shop [HTTPS://Link.TEST/A]"},
 			{"markup in the path", `<a href='https://link.test/"&gt;&lt;b&gt;&amp;amp;@:'>Shop</a>`,
-				`<a href="https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:">Shop</a> [https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:]`, `Shop [https://link.test/"><b>&amp;@:]`},
+				`<a href="https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:">Shop</a> [` + "\u2066https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:\u2069]", "Shop [\u2066https://link.test/\"><b>&amp;@:\u2069]"},
 			{"escapes", `<a href="https://link.test/%20%c3%A9%3F%2e">Shop</a>`, `<a href="https://link.test/%20%c3%A9%3F%2e">Shop</a> [https://link.test/%20%c3%A9%3F%2e]`, "Shop [https://link.test/%20%c3%A9%3F%2e]"},
+			{"escaped text", `<a href="https://link.test/%E2%82%85%C2%A0%E9">Shop</a>`, `<a href="https://link.test/%E2%82%85%C2%A0%E9">Shop</a> [https://link.test/%E2%82%85%C2%A0%E9]`, "Shop [https://link.test/%E2%82%85%C2%A0%E9]"},
+			{"right to left", `<a href="https://link.test/a/">חנות</a>`, "<a href=\"https://link.test/a/\">חנות</a> [\u2066https://link.test/a/\u2069]", "חנות [\u2066https://link.test/a/\u2069]"},
+			{"right to left bracket", `<a href="https://link.test/a]b">חנות</a>`, "<a href=\"https://link.test/a]b\">חנות</a> [\u2066https://link.test/a]b\u2069]", "חנות [\u2066https://link.test/a]b\u2069]"},
 			{"longest", `<a href="` + longest + `">Shop</a>`, `<a href="` + longest + `">Shop</a> [` + longest + `]`, "Shop [" + longest + "]"},
 			{"caption", "<a href=https://link.test/a style=color:red><!--[if mso]><v:rect><![endif]-->\n<strong>Shop <em>n<b>o</b>w</em></strong><i>!</i> </a>",
 				"<a href=\"https://link.test/a\">\n<strong>Shop <em>n<b>o</b>w</em></strong><i>!</i> </a> [https://link.test/a]", "Shop now! [https://link.test/a]"},
@@ -164,8 +167,8 @@ func TestRichLinks(t *testing.T) {
 			"", "https://", "https:link.test/a", "https:/link.test/a", "https:///link.test/a", " https://link.test/a", "https://link.test/a ", "https://link.test/a b",
 			"https://localhost/a", "https://localhost./a", "https://link.test../a", "https://192.0.2.1./a", "https://.test/a", "https://-link.test/a", "https://li_nk.test/a", "https://192.0.2.1/a", "https://[2001:db8::1]/a", "https://192.0.2.0x1/a",
 			"https://l%69nk.test/a", "https://@link.test/a", "https://link.test:/a", "https://link.test/a?", "https://link.test/a#", "https://link.test?a", "https://link.test#a",
-			`https://link.test/a\b`, `https://link.test\a`, "https://link.test/é", "https://link。test/a", "https://link.test/a\x7f", "https://link.test/a‮",
-			"https://link.test/%", "https://link.test/%2", "https://link.test/%zz", "https://link.test/%+1", "https://link.test/%2f", "https://link.test/%5C", "https://link.test/%25", "https://link.test/%00", "https://link.test/%7F",
+			`https://link.test/a\b`, `https://link.test\a`, "https://link.test/é", "https://link。test/a", "https://link.test/a\x7f", "https://link.test/a\u202e",
+			"https://link.test/%", "https://link.test/%2", "https://link.test/%zz", "https://link.test/%+1", "https://link.test/%2f", "https://link.test/%5C", "https://link.test/%25", "https://link.test/%00", "https://link.test/%7F", "https://link.test/%C2%85a", "https://link.test/%c2%9f", "https://link.test/%85",
 			"https://link.test/" + strings.Repeat("a", 2049-len("https://link.test/")),
 		} {
 			if plainHTTPS(address) {
@@ -199,8 +202,8 @@ func TestRichLinks(t *testing.T) {
 		}
 	})
 
-	// A link around a block stays nowhere, even where the block closes its
-	// anchor and the parser leaves only anchors with text.
+	// A link stays nowhere if a block, a table cell or another anchor closes its
+	// anchor first, even where the parser leaves only anchors with text.
 	t.Run("Split", func(t *testing.T) {
 		const link = `<a href="https://link.test/a">`
 		for _, tc := range []struct{ source, html string }{
@@ -215,16 +218,19 @@ func TestRichLinks(t *testing.T) {
 			{"<table><td>" + link + "Order</td><td>details</a></table>", "<table><tbody><tr><td>Order</td><td>details</td></tr></tbody></table>"},
 			{"<table><td>" + link + "Order</table>details</a>", "<table><tbody><tr><td>Order</td></tr></tbody></table>details"},
 			{"<table><td>" + link + "Order</td></tr><!-- > --><tr><td><b>de</b>tails</td></tr></table></A >", "<table><tbody><tr><td>Order</td></tr><tr><td><b>de</b>tails</td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</td><td><a name=x></a></td></table></a>", "<table><tbody><tr><td>Order</td><td></td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</td><td><a name=x>details</td></table></a>", "<table><tbody><tr><td>Order</td><td>details</td></tr></tbody></table>"},
+			{link + "Order<a name=x></a> details</a>", "Order details"},
+			{"<table><td>" + link + "Order</td><td>" + link + "now</a></table>", "<table><tbody><tr><td>Order</td><td>" + link + "now</a> [https://link.test/a]</td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</td><td>details</table>", "<table><tbody><tr><td>Order</td><td>details</td></tr></tbody></table>"},
+			{link + "<b>Order" + link + "now</a>", "<b>Order</b><b>" + link + "now</a> [https://link.test/a]</b>"},
+			{"<p>" + link + "Order</p></div>", "<p>Order</p>"},
 			// These links end with their own caption, however they are nested.
 			{"<p>" + link + "Order</p></A>", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
 			{"<p>" + link + "Order</p></a >", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
 			{"<p>" + link + "Order</p>\n<!-- > --></a\n title='>'>", "<p>" + link + "Order</a> [https://link.test/a]</p>\n"},
 			{"<table><td>" + link + "Order</td></a/></table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td></tr></tbody></table>"},
-			{"<table><td>" + link + "Order</td><td>" + link + "now</a></table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td><td>" + link + "now</a> [https://link.test/a]</td></tr></tbody></table>"},
-			{"<p>" + link + "Order</p></div>", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
 			{"<font>" + link + "Order</font></a>", link + "Order</a> [https://link.test/a]"},
-			{"<table><tr><td>" + link + "Order</td><td>details</table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td><td>details</td></tr></tbody></table>"},
-			{link + "<b>Order" + link + "now</a>", link + "<b>Order</b></a> [https://link.test/a]<b>" + link + "now</a> [https://link.test/a]</b>"},
 		} {
 			if formatted, err := formattedHTML(t.Context(), tc.source, true); err != nil || formatted != tc.html {
 				t.Errorf("%q: HTML = %q, %v, want %q", tc.source, formatted, err, tc.html)
@@ -232,15 +238,21 @@ func TestRichLinks(t *testing.T) {
 		}
 	})
 
-	// A control is accepted only in the href that it costs its link.
+	// A control is accepted only in an href, which it costs its link.
 	t.Run("Controls", func(t *testing.T) {
 		for _, control := range []string{"\x00", "\x1b", "\r", "\x7f", "\u0085"} {
-			if formatted, err := formattedHTML(t.Context(), `<p><a title=a href="https://link.test/a`+control+`b">Shop</a></p>`, true); err != nil || formatted != "<p>Shop</p>" {
-				t.Errorf("%q: HTML = %q, %v", control, formatted, err)
+			for _, attributes := range []string{
+				`title=a href="https://link.test/a` + control + `b"`,
+				`href="https://link.test/a" title='>'href = '` + control + `' / HREF="x` + control + `y"href`,
+			} {
+				if formatted, err := formattedHTML(t.Context(), "<p><a "+attributes+">Shop</a></p>", true); err != nil || formatted != "<p>Shop</p>" {
+					t.Errorf("%q: HTML = %q, %v", attributes, formatted, err)
+				}
 			}
 			for _, source := range []string{
 				`<a href="https://link.test/` + control + `">Shop` + control + "</a>",
 				`<a title="` + control + `" href="https://link.test/">Shop</a>`,
+				`<a href=x href=y data-href="` + control + `">Shop</a>`,
 				`<p title="` + control + `">Shop</p>`,
 				"<!--<a href=" + control + ">-->Shop",
 			} {
@@ -286,7 +298,7 @@ func TestRichLinks(t *testing.T) {
 	t.Run("Caption", func(t *testing.T) {
 		for _, tc := range []struct{ caption, html string }{
 			{"", ""},
-			{" &#8203;&nbsp;", " ​ "},
+			{" &#8203;&nbsp;", " \u200b "},
 			{`<img src="x" alt="Shop">`, ""},
 			{`<img src="x">Shop`, "Shop"},
 			{"<span>Shop</span>", "Shop"},

@@ -3189,23 +3189,28 @@ never implies it, and a later call without it keeps no link address.
 A link is kept only when all of this is true:
 
 - It is an `a` element with exactly one `href`, and its caption is visible text
-  with no element inside but `strong`, `b`, `em` and `i`. A link that other
-  markup, such as a block, breaks up before it ends is not kept, not even in
-  part.
+  with no element inside but `strong`, `b`, `em` and `i`. Its own end tag comes
+  before any other content: a link that a block, a table cell or another `a`
+  breaks up, or that never ends, is not kept, not even in part.
 - The address is absolute `https`, at most 2048 bytes of printable ASCII
   without spaces.
 - Its host is a DNS name that contains a dot, not counting a final one, and is
   not an IP address.
 - It has no user name, port, query, fragment or backslash, even an empty one.
 - Every `%` in it starts a two-digit hex escape, and none stands for a slash,
-  backslash, percent sign or ASCII control character.
+  backslash, percent sign or control character, including one encoded in UTF-8
+  such as `%C2%85`.
 
 Every other link keeps only its caption, including `http`, `mailto` and
 relative links, a linked image, and a link around a table or another block.
-With `keepLinks`, a control character in the first `href` of an `a` costs only
-that link, unless the transfer encoding of the message forbids the character.
+With `keepLinks`, a control character in any `href` of an `a` costs only that
+link, unless the transfer encoding of the message forbids the character.
 The message text also loses the invisible Unicode characters that embed,
 override or isolate text direction, since one could show an address backwards.
+So that right-to-left text cannot reorder it either, an address that ends in
+anything but a letter or digit, or contains a bracket or brace, stands between
+the invisible characters U+2066 and U+2069 inside its brackets. They are not
+part of the address.
 The address is saved exactly as the message's HTML gives it: Croton never
 opens, checks, rates, rewrites or shortens it, and a kept link is no sign of
 safety. The added addresses count towards both size limits above, and a draft

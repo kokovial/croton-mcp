@@ -90,8 +90,10 @@ func TestRichLinks(t *testing.T) {
 			`href="https://link.test/trap&#9;a"`,
 			"href=\"https://link.test/trap\x1ba\"",
 			`href="https://link.test/trap%0Aa"`,
+			`href="https://link.test/trap%C2%85a"`,
 			`href="https://link.test/trap%2Fa"`,
 			`href="https://link.test/trap" href="https://link.test/trap"`,
+			"href=\"https://link.test/trap\" href=\"\x1b\"",
 			`href="https://link.test/trap` + strings.Repeat("a", 2048) + `"`,
 		} {
 			fmt.Fprintf(&body, "<p><a %s>Link %d</a></p>", attributes, index)
