@@ -178,7 +178,7 @@ func TestSearchMailIDs(t *testing.T) {
 	})
 
 	// Any idsOnly but an exact boolean is refused before Bridge, false answers
-	// with the bytes an omitted one does, and no other tool takes it.
+	// with the bytes an omitted one does, and only get_thread also takes it.
 	t.Run("Input", func(t *testing.T) {
 		t.Parallel()
 
@@ -196,7 +196,7 @@ func TestSearchMailIDs(t *testing.T) {
 				advertised[tool.Name] = property
 			}
 		}
-		if want := map[string]any{"search_mail": map[string]any{"type": "boolean"}}; !reflect.DeepEqual(advertised, want) {
+		if want := map[string]any{"search_mail": map[string]any{"type": "boolean"}, "get_thread": map[string]any{"type": "boolean"}}; !reflect.DeepEqual(advertised, want) {
 			t.Fatalf("idsOnly is advertised as %v, want %v", advertised, want)
 		}
 
