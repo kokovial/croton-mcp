@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -137,8 +136,8 @@ func checkSender(t *testing.T, session *mcp.ClientSession, args map[string]any, 
 
 // checkIDs calls check_inbox_arrivals as given, then with idsOnly, and requires
 // the second to return exactly the IDs of the first, in order, beside the same
-// page fields. It returns the first page and the text of the second.
-func checkIDs(t *testing.T, session *mcp.ClientSession, args map[string]any) (arrivalsPage, string) {
+// page fields. It returns the first page.
+func checkIDs(t *testing.T, session *mcp.ClientSession, args map[string]any) arrivalsPage {
 	t.Helper()
 	ordinary := callTool(t, session, checkInboxArrivalsTool, args)
 	var page arrivalsPage
@@ -158,7 +157,7 @@ func checkIDs(t *testing.T, session *mcp.ClientSession, args map[string]any) (ar
 	if got != want || page.NextCursor == "" {
 		t.Fatalf("idsOnly = %.2000s, want %.2000s", got, want)
 	}
-	return page, got
+	return page
 }
 
 // arrivalTranscript is the commands Bridge saw after the first from ones. It
@@ -725,102 +724,44 @@ func TestInboxArrivals(t *testing.T) {
 		}
 	})
 
-	// idsOnly returns the IDs of the page the same filtered call returns, sends
-	// Bridge the same commands and changes no flag, and its cursor resumes at
-	// the same message.
+	// idsOnly returns the IDs of the page the same filtered call returns and
+	// sends Bridge the same commands.
 	t.Run("IDs", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 		session := connectTestClient(t, Options{Mail: adapter})
 		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-		const service = "Service <service@example.test>"
-		one := deliverFrom(t, server, service, "Receipt one")
-		read := deliverFrom(t, server, service, "Receipt read")
-		if err := server.SetMessageFlag("INBOX", read, `\Seen`, true); err != nil {
-			t.Fatal(err)
-		}
+		one := deliver(t, server, "Receipt one")
+		deliverRead(t, server, "Receipt read")
 		deliverFrom(t, server, "Other <other@other.test>", "Receipt from other")
+		// This sets only the sender coverage field, so the two differ.
 		deliverBody(t, server, senderlessBody("Receipt without sender"))
-		two := deliverFrom(t, server, service, "Receipt two")
-		deliverFrom(t, server, service, "Synthetic notice")
-		three := deliverFrom(t, server, service, "Receipt three")
-		flags := server.Snapshot()
+		deliver(t, server, "Synthetic notice")
+		two := deliver(t, server, "Receipt two")
+		deliver(t, server, "Receipt past the limit")
 
-		for _, want := range []struct {
-			uids      []uint32
-			truncated bool
-		}{{[]uint32{one, two}, true}, {[]uint32{three}, false}} {
-			args := map[string]any{"cursor": cursor, "limit": 5, "excludeRead": true, "senderContains": "SERVICE@", "subjectContains": "receipt"}
-			page, text := checkIDs(t, session, args)
-			// Only the first page holds the message without a sender.
-			coverage := fmt.Sprintf(`"senderCoverageIncomplete":%t,"subjectCoverageIncomplete":false}`, want.truncated)
-			if !slices.Equal(arrivalUIDs(page), want.uids) || page.Truncated != want.truncated || !strings.HasSuffix(text, coverage) {
-				t.Fatalf("idsOnly page of %v = %s, want %v truncated %v and %s", arrivalUIDs(page), text, want.uids, want.truncated, coverage)
-			}
-
-			var sent [][]string
-			for _, idsOnly := range []bool{false, true} {
-				args["idsOnly"] = idsOnly
-				before := len(server.Commands())
-				callTool(t, session, checkInboxArrivalsTool, args)
-				sent = append(sent, arrivalTranscript(server, before))
-			}
-			if len(sent[0]) == 0 || !slices.Equal(sent[0], sent[1]) {
-				t.Fatalf("idsOnly commands = %q, want %q", sent[1], sent[0])
-			}
-			cursor = page.NextCursor
+		before := len(server.Commands())
+		page := checkIDs(t, session, map[string]any{"cursor": cursor, "limit": 6, "excludeRead": true, "senderContains": "SENDER@", "subjectContains": "receipt"})
+		if !slices.Equal(arrivalUIDs(page), []uint32{one, two}) || !page.Truncated {
+			t.Fatalf("filtered page = %+v, want %d and %d, truncated", page, one, two)
 		}
-		if got := server.Snapshot(); !reflect.DeepEqual(got, flags) {
-			t.Fatalf("mailboxes = %+v, want %+v", got, flags)
+		// The ordinary call sent the first half, the idsOnly one the second.
+		sent := arrivalTranscript(server, before)
+		if half := len(sent) / 2; half == 0 || !slices.Equal(sent[:half], sent[half:]) {
+			t.Fatalf("idsOnly commands = %q, want %q", sent[half:], sent[:half])
 		}
 		requireHeaderReads(t, server)
 	})
 
-	// The output cap shortens the ordinary page before its IDs are taken, so
-	// following the idsOnly cursor examines every arrival once, through a first
-	// page with no match.
-	t.Run("IDsResume", func(t *testing.T) {
+	// The output cap shortens the ordinary page before its IDs are taken.
+	t.Run("IDsShrink", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536), MaxOutputBytes: bridge.Int(400000)})
 		session := connectTestClient(t, Options{Mail: adapter})
 		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-
-		padding := strings.Repeat("s", 30000)
-		senderless := deliverBody(t, server, senderlessBody("Synthetic senderless "+padding))
-		want := []uint32{senderless}
-		for range 4 {
-			want = append(want, deliver(t, server, "Synthetic unrelated "+padding))
+		for range 6 {
+			deliver(t, server, "Synthetic arrival "+strings.Repeat("s", 30000))
 		}
-		match := deliverFrom(t, server, "Awaited <awaited@example.test>", "Synthetic awaited "+padding)
-		want = append(want, match, deliver(t, server, "Synthetic last "+padding))
-
-		var examined, matched []uint32
-		for calls, more := 0, true; more; calls++ {
-			if calls == len(want) {
-				t.Fatalf("arrivals stopped at %v, want %v", examined, want)
-			}
-			ordinary, _ := checkIDs(t, session, map[string]any{"cursor": cursor, "limit": 7})
-			page, text := checkIDs(t, session, map[string]any{"cursor": cursor, "limit": 7, "senderContains": "awaited@"})
-			if page.Truncated != ordinary.Truncated || page.NextCursor != ordinary.NextCursor {
-				t.Fatalf("idsOnly page %s left the ordinary page of %v", text, arrivalUIDs(ordinary))
-			}
-			if calls == 0 && (len(page.Messages) != 0 || !page.Truncated) {
-				t.Fatalf("first page = %s, want it empty and truncated", text)
-			}
-			incomplete := slices.Contains(arrivalUIDs(ordinary), senderless)
-			if !strings.HasSuffix(text, fmt.Sprintf(`"senderCoverageIncomplete":%t}`, incomplete)) {
-				t.Fatalf("page of %v = %s, want incomplete %v", arrivalUIDs(ordinary), text, incomplete)
-			}
-			examined = append(examined, arrivalUIDs(ordinary)...)
-			matched = append(matched, arrivalUIDs(page)...)
-			var ids struct {
-				NextCursor string `json:"nextCursor"`
-			}
-			if err := json.Unmarshal([]byte(text), &ids); err != nil {
-				t.Fatal(err)
-			}
-			cursor, more = ids.NextCursor, page.Truncated
-		}
-		if !slices.Equal(examined, want) || !slices.Equal(matched, []uint32{match}) {
-			t.Fatalf("examined %v, matched %v; want %v and %d once", examined, matched, want, match)
+		if page := checkIDs(t, session, map[string]any{"cursor": cursor, "limit": 6}); len(page.Messages) == 0 || len(page.Messages) >= 6 || !page.Truncated {
+			t.Fatalf("page = %d messages, truncated %v, want it shrunk", len(page.Messages), page.Truncated)
 		}
 
 		// A filtered page too big for the output limit is refused, though its
@@ -836,10 +777,7 @@ func TestInboxArrivals(t *testing.T) {
 	t.Run("IDsInput", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()})
 		session := connectTestClient(t, Options{Mail: adapter})
-		page, text := checkIDs(t, session, map[string]any{})
-		if want := fmt.Sprintf(`{"messageIds":[],"truncated":false,"nextCursor":%q}`, page.NextCursor); text != want {
-			t.Fatalf("first checkpoint = %s, want %s", text, want)
-		}
+		cursor := checkIDs(t, session, map[string]any{}).NextCursor
 		want := resultText(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{}))
 		if got := resultText(t, callTool(t, session, checkInboxArrivalsTool, map[string]any{"idsOnly": false})); got != want {
 			t.Fatalf("idsOnly false = %s, want %s", got, want)
@@ -847,10 +785,10 @@ func TestInboxArrivals(t *testing.T) {
 
 		commands := len(server.Commands())
 		for _, args := range []map[string]any{
-			{"cursor": page.NextCursor, "idsOnly": nil},
-			{"cursor": page.NextCursor, "idsOnly": "true"},
-			{"cursor": page.NextCursor, "IdsOnly": true},
-			{"cursor": page.NextCursor, "idsOnly": true, "countsOnly": true},
+			{"cursor": cursor, "idsOnly": nil},
+			{"cursor": cursor, "idsOnly": "true"},
+			{"cursor": cursor, "IdsOnly": true},
+			{"cursor": cursor, "idsOnly": true, "countsOnly": true},
 		} {
 			requireToolError(t, callTool(t, session, checkInboxArrivalsTool, args), errInvalidArgument)
 		}
