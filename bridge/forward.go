@@ -192,10 +192,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 
 // selectForward selects from structure the text section to forward and the
 // attachment leaves at sections, and refuses an omission without textOnly.
-// With preserveHTML, the whole structure is visited, so that an unsupported
-// layout is reported whatever its number of parts. The leaves are not sized,
-// and a structure over the part limit leaves plan.remaining negative and its
-// leaves unselected, so that what is wrong with the HTML is reported first.
+// With preserveHTML, what is wrong with the layout or the HTML is reported
+// before a limit: every part is visited, no leaf is sized, and a structure
+// over the part limit leaves plan.remaining negative and no leaf selected.
 func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML, preserveHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
 	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML}
 	limit := MaxDraftMIMEBytes
