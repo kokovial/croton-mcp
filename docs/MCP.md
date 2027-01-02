@@ -3014,7 +3014,7 @@ settings. It never changes the source message.
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
 | `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); without it or `preserveHtml`, such a message is refused, with [`html_only`](#html_only) when only the conversion is missing; the two cannot both be `true` |
-| `preserveHtml` (optional) | `true` to save such a message with [its tables and basic formatting kept](#formatted-receipts) instead; it cannot be `true` together with `convertHtml`, and omitting it or giving `false` changes nothing |
+| `preserveHtml` (optional) | `true` to save the HTML version of a message, also when it has a plain version too, with [its tables and basic formatting kept](#formatted-receipts); it cannot be `true` together with `convertHtml`, and omitting it or giving `false` changes nothing |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
@@ -3034,7 +3034,8 @@ not listed.
 Croton reads the message exactly as `forward_with_attachments` does, with
 the same `stale_id`, source, header, text and part checks and bounds, the
 same consent rule and the same session rules, only by `BODY.PEEK`, so Seen
-state is unchanged: HTML alternatives are skipped automatically, any
+state is unchanged: HTML alternatives are skipped automatically unless
+`preserveHtml` is `true`, any
 unselected file or attached message without `omitUnselected: true` returns
 `unsupported` after `BODYSTRUCTURE`, before any section is read, and the
 selected parts share one 24,000,000-octet section read budget. Unselected
@@ -3103,21 +3104,39 @@ from the message's own, with a plain-text version beside it, for the user to
 review. **Review and send this draft in Proton: `send_draft` refuses it.**
 Croton does not promise that Proton shows it exactly like the original.
 
-It takes the same two layouts as `convertHtml`: HTML as the whole message, or
-as the first part of a top-level `multipart/mixed` body followed only by
-files, at least one. Any other message returns `unsupported`, including one
-that also has a plain body, and is never saved as plain text instead. The
-consent, `partIds`, size, header, decoding, nesting, control-character and
-no-text rules of `convertHtml` apply, and nothing the HTML names is fetched
-or run. Here characters with no visible form, such as zero-width spaces, also
-count as no text, and a selected file that is too large, or a message with
-too many MIME parts, returns `bounds_exceeded` only once the HTML itself is
-accepted.
+When a message has both a plain and an HTML version, `preserveHtml` uses the
+HTML version. It takes these bodies, each as the whole message or as the first
+part of a top-level `multipart/mixed` body followed only by files, at least
+one:
+
+- HTML alone, as `convertHtml` does.
+- One `multipart/alternative` of exactly two inline parts, `text/plain` and
+  then `text/html`. Both versions of the draft come from the HTML. Croton
+  checks the MIME headers of both parts under the `prepare_forward` rules, so
+  a flowed plain part is still refused, but never fetches the plain body. **It
+  does not compare the two versions or warn when they differ.**
+  `htmlAlternatives` is then 0.
+
+Any other message returns `unsupported` and is never saved as plain text
+instead. That includes an alternative in the reverse order, with two HTML
+parts or with a third part such as a calendar, inline text after the
+alternative, and `multipart/related`. The consent, `partIds`, size, header,
+decoding, nesting, control-character and no-text rules of `convertHtml`
+apply, and nothing the HTML names is fetched or run. Here characters with no
+visible form, such as zero-width spaces, also count as no text, and a
+selected file that is too large, or a message with too many MIME parts,
+returns `bounds_exceeded` only once the HTML itself is accepted.
 
 This line stands above the forwarded-message header in both versions:
 
 ```text
 [Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]
+```
+
+When the message also has a plain version, the line is instead:
+
+```text
+[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown. The separate plain-text version was not used.]
 ```
 
 - Kept elements are `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th`, `h1`
