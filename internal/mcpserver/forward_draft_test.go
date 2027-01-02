@@ -73,8 +73,8 @@ const nestedMessage = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL N
 
 // forwardMailbox serves source alone in INBOX beside a localized Drafts
 // mailbox and a synthetic SMTP peer, and returns a session that may save drafts
-// and submit, and source's ID.
-func forwardMailbox(t *testing.T, source string) (*testkit.Server, *smtpPeer, *mcp.ClientSession, string) {
+// and submit, audited to audit, and source's ID.
+func forwardMailbox(t *testing.T, source string, audit *Auditor) (*testkit.Server, *smtpPeer, *mcp.ClientSession, string) {
 	t.Helper()
 	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 32 << 10, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
@@ -91,7 +91,7 @@ func forwardMailbox(t *testing.T, source string) (*testkit.Server, *smtpPeer, *m
 	peer := newSMTPPeer(t, "", "")
 	forward := NewForwardPreviews(adapter)
 	forward.Submission = peer.config
-	session := connectTestClient(t, Options{Mail: adapter, Forward: forward, Writes: true})
+	session := connectTestClient(t, Options{Mail: adapter, Forward: forward, Writes: true, Audit: audit})
 
 	var found wireSearch
 	callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
@@ -425,7 +425,7 @@ func TestCreateForwardDraft(t *testing.T) {
 			"--mixed\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nQuoted line\r\n" +
 			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=a.bin\r\n\r\nZmlyc3Q=\r\n" +
 			"--mixed\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=b.bin\r\n\r\nc2Vjb25kIGZpbGU=\r\n--mixed--\r\n"
-		server, _, session, sourceID := forwardMailbox(t, source)
+		server, _, session, sourceID := forwardMailbox(t, source, nil)
 		parts := listParts(t, session, sourceID)
 		if len(parts) != 2 {
 			t.Fatalf("source attachments = %+v, want two", parts)
@@ -480,7 +480,7 @@ func TestCreateForwardDraft(t *testing.T) {
 		const want = "My note\n\n[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n" +
 			"---------- Forwarded message ----------\nFrom: source@sender.test\nDate: Thu, 01 Jan 2026 00:00:00 +0000\nSubject: Receipt\n\n" +
 			"First café, bold text\nSecond & caption\nHidden text\n- One\n- Two\nTotal\t€ 5\n  a\n\n    b"
-		server, peer, session, sourceID := forwardMailbox(t, source)
+		server, peer, session, sourceID := forwardMailbox(t, source, nil)
 		id := requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{
 			"messageId": sourceID, "to": forwardTo, "text": "My note", "convertHtml": true, "returnId": true}), 0)
 		appended := server.Appended()

@@ -82,8 +82,9 @@ type ForwardOmissions struct {
 // or the HTML of one multipart/alternative of exactly a plain and then an HTML
 // part in the same place. The MIME headers of both parts are checked, but the
 // plain section is never fetched. formattedHTML rebuilds the HTML, and Text is
-// rendered from the rebuilt HTML.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
+// rendered from the rebuilt HTML. Only then does keepLinks matter: it keeps the
+// links that formattedHTML allows, each with its full address in both.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML, keepLinks bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -147,16 +148,16 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		if err != nil {
 			return err
 		}
-		// The preview shows the text, so it keeps only line ends and tabs.
-		control := func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
-		if strings.ContainsFunc(body, control) {
+		// The preview shows the text, so it keeps only line ends and tabs. With
+		// keepLinks, formattedHTML makes this check.
+		if !(preserveHTML && keepLinks) && strings.ContainsFunc(body, forwardControl) {
 			return errorCode(CodeUnsupported)
 		}
 		converted := section.source == TextSourceHTML
 		var formatted string
 		if converted {
 			if preserveHTML {
-				formatted, err = formattedHTML(ctx, body)
+				formatted, err = formattedHTML(ctx, body, keepLinks)
 				body = formatted
 			}
 			if err == nil {
@@ -170,7 +171,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 				return err
 			}
 			// A character reference can still name a control.
-			if strings.ContainsFunc(body, control) {
+			if strings.ContainsFunc(body, forwardControl) {
 				return errorCode(CodeUnsupported)
 			}
 		}

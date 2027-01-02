@@ -57,7 +57,7 @@ func TestRichReceipt(t *testing.T) {
 			{"open formatting", "<p><b class=x><u>a</p><p>b</u></b>c</p>", "<p><b>a</b></p><p><b>b</b>c</p>", "a\nbc"},
 			{"left out", `a<iframe>1</iframe><noembed>2</noembed><noframes>3</noframes><textarea>4</textarea><select><option>5</select><object>6</object><svg><text>7</text></svg><math><mi>8</mi></math><template>9</template><noscript>0</noscript>b`, "ab", "ab"},
 		} {
-			formatted, err := formattedHTML(t.Context(), tc.source)
+			formatted, err := formattedHTML(t.Context(), tc.source, false)
 			if err != nil || formatted != tc.html {
 				t.Errorf("%s: HTML = %q, %v, want %q", tc.name, formatted, err, tc.html)
 				continue
@@ -85,7 +85,7 @@ func TestRichReceipt(t *testing.T) {
 			"body attributes": "<body" + attributes.String() + ">" + strings.Repeat("<body b>", 2000) + "a",
 			"html attributes": "<html" + attributes.String() + ">" + strings.Repeat("<html b>", 2000) + "a",
 		} {
-			if formatted, err := formattedHTML(t.Context(), source); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
+			if formatted, err := formattedHTML(t.Context(), source, false); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
 				t.Errorf("%s: %d bytes, %v, want %s", name, len(formatted), err, CodeBoundsExceeded)
 			}
 		}
@@ -93,14 +93,14 @@ func TestRichReceipt(t *testing.T) {
 		font := `<font face="Arial" size="2" color="#333333" style="margin:0">`
 		source := strings.Repeat("<table><tr><td>"+font+"<b>", 12) + "<table>" +
 			strings.Repeat("<tr><td>"+font+`Item</font><td><b>5</b>`, 2000) + "</table>"
-		if formatted, err := formattedHTML(t.Context(), source); err != nil || strings.Count(formatted, "<td>Item</td><td><b>5</b></td>") != 2000 {
+		if formatted, err := formattedHTML(t.Context(), source, false); err != nil || strings.Count(formatted, "<td>Item</td><td><b>5</b></td>") != 2000 {
 			t.Errorf("ordinary mail: %d bytes, %v", len(formatted), err)
 		}
 	})
 
 	t.Run("Canceled", func(t *testing.T) {
 		ctx := &endingContext{Context: t.Context(), checks: 3, err: context.Canceled}
-		if formatted, err := formattedHTML(ctx, "a<p>b<p>c<p>d<p>e"); CodeOf(err) != CodeOperationCanceled || formatted != "" {
+		if formatted, err := formattedHTML(ctx, "a<p>b<p>c<p>d<p>e", false); CodeOf(err) != CodeOperationCanceled || formatted != "" {
 			t.Errorf("HTML = %q, %v, want %s", formatted, err, CodeOperationCanceled)
 		}
 	})
@@ -109,11 +109,11 @@ func TestRichReceipt(t *testing.T) {
 	// the text converter adds a list marker, but any visible one is.
 	t.Run("Visible", func(t *testing.T) {
 		for _, source := range []string{"<p>&#8203;</p>", `<img src="x">&zwnj;&nbsp;&#847;&shy;&#65279;`, "<ul><li>&#8203;</ul>", "<pre>&#8205;</pre>", "&#12644;&#65039;&#10240;", "&#8203;<textarea>a</textarea>", `<svg><font data-note="face=x">a</font></svg>`} {
-			if formatted, err := formattedHTML(t.Context(), source); CodeOf(err) != CodeUnsupported || formatted != "" {
+			if formatted, err := formattedHTML(t.Context(), source, false); CodeOf(err) != CodeUnsupported || formatted != "" {
 				t.Errorf("%q: HTML = %q, %v, want %s", source, formatted, err, CodeUnsupported)
 			}
 		}
-		if formatted, err := formattedHTML(t.Context(), "<p>&#8203;€</p>"); err != nil || formatted != "<p>\u200b€</p>" {
+		if formatted, err := formattedHTML(t.Context(), "<p>&#8203;€</p>", false); err != nil || formatted != "<p>\u200b€</p>" {
 			t.Errorf("visible text: HTML = %q, %v", formatted, err)
 		}
 	})
@@ -122,15 +122,240 @@ func TestRichReceipt(t *testing.T) {
 	// misnested source can make far larger than the source.
 	t.Run("Limit", func(t *testing.T) {
 		fits := strings.Repeat("a", MaxForwardMIMEBytes)
-		if formatted, err := formattedHTML(t.Context(), fits); err != nil || formatted != fits {
+		if formatted, err := formattedHTML(t.Context(), fits, false); err != nil || formatted != fits {
 			t.Errorf("HTML at the limit: %d bytes, %v", len(formatted), err)
 		}
 		for name, source := range map[string]string{
 			"one byte over": fits + "a",
 			"end tags":      strings.Repeat("<p>", MaxForwardMIMEBytes/7+1) + "a",
 		} {
-			if formatted, err := formattedHTML(t.Context(), source); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
+			if formatted, err := formattedHTML(t.Context(), source, false); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
 				t.Errorf("%s: %d bytes, %v, want %s", name, len(formatted), err, CodeBoundsExceeded)
+			}
+		}
+	})
+}
+
+// TestRichLinks covers which anchors linkAddress lets formattedHTML keep.
+func TestRichLinks(t *testing.T) {
+	// Each kept link shows its exact address as its only attribute and after
+	// its caption, in both versions.
+	t.Run("Keep", func(t *testing.T) {
+		longest := "https://link.test/" + strings.Repeat("a", 2048-len("https://link.test/"))
+		for _, tc := range []struct{ name, source, html, text string }{
+			{"host alone", `<a href="https://link.test">Shop</a>.`, `<a href="https://link.test">Shop</a> [https://link.test].`, "Shop [https://link.test]."},
+			{"root", `<a href="https://news.link.test./a">Shop</a>`, `<a href="https://news.link.test./a">Shop</a> [https://news.link.test./a]`, "Shop [https://news.link.test./a]"},
+			{"case", `<A HREF="HTTPS://Link.TEST/A">Shop</A>`, `<a href="HTTPS://Link.TEST/A">Shop</a> [HTTPS://Link.TEST/A]`, "Shop [HTTPS://Link.TEST/A]"},
+			{"markup in the path", `<a href='https://link.test/"&gt;&lt;b&gt;&amp;amp;@:'>Shop</a>`,
+				`<a href="https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:">Shop</a> [` + "\u2066https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:\u2069]", "Shop [\u2066https://link.test/\"><b>&amp;@:\u2069]"},
+			{"escapes", `<a href="https://link.test/%20%c3%A9%3F%2e">Shop</a>`, `<a href="https://link.test/%20%c3%A9%3F%2e">Shop</a> [https://link.test/%20%c3%A9%3F%2e]`, "Shop [https://link.test/%20%c3%A9%3F%2e]"},
+			{"escaped text", `<a href="https://link.test/%E2%82%85%C2%A0%E9">Shop</a>`, `<a href="https://link.test/%E2%82%85%C2%A0%E9">Shop</a> [https://link.test/%E2%82%85%C2%A0%E9]`, "Shop [https://link.test/%E2%82%85%C2%A0%E9]"},
+			{"right to left", `<a href="https://link.test/a/">חנות</a>`, "<a href=\"https://link.test/a/\">חנות</a> [\u2066https://link.test/a/\u2069]", "חנות [\u2066https://link.test/a/\u2069]"},
+			{"right to left bracket", `<a href="https://link.test/a]b">חנות</a>`, "<a href=\"https://link.test/a]b\">חנות</a> [\u2066https://link.test/a]b\u2069]", "חנות [\u2066https://link.test/a]b\u2069]"},
+			{"longest", `<a href="` + longest + `">Shop</a>`, `<a href="` + longest + `">Shop</a> [` + longest + `]`, "Shop [" + longest + "]"},
+			{"caption", "<a href=https://link.test/a style=color:red><!--[if mso]><v:rect><![endif]-->\n<strong>Shop <em>n<b>o</b>w</em></strong><i>!</i> </a>",
+				"<a href=\"https://link.test/a\">\n<strong>Shop <em>n<b>o</b>w</em></strong><i>!</i> </a> [https://link.test/a]", "Shop now! [https://link.test/a]"},
+			{"preformatted", "<pre><a href=https://link.test/a>a\n b</a></pre>", "<pre>\n<a href=\"https://link.test/a\">a\n b</a> [https://link.test/a]</pre>", "a\n b [https://link.test/a]"},
+			{"in a refused link", `<a href="https://link.test/a"><table><tr><td><a href="https://link.test/b">Shop</a></table></a>`,
+				`<table><tbody><tr><td><a href="https://link.test/b">Shop</a> [https://link.test/b]</td></tr></tbody></table>`, "Shop [https://link.test/b]"},
+		} {
+			formatted, err := formattedHTML(t.Context(), tc.source, true)
+			if err != nil || formatted != tc.html {
+				t.Errorf("%s: HTML = %q, %v, want %q", tc.name, formatted, err, tc.html)
+				continue
+			}
+			if text, err := forwardHTML(t.Context(), formatted); err != nil || text != tc.text {
+				t.Errorf("%s: text = %q, %v, want %q", tc.name, text, err, tc.text)
+			}
+		}
+	})
+
+	t.Run("Address", func(t *testing.T) {
+		for _, address := range []string{
+			"", "https://", "https:link.test/a", "https:/link.test/a", "https:///link.test/a", " https://link.test/a", "https://link.test/a ", "https://link.test/a b",
+			"https://localhost/a", "https://localhost./a", "https://link.test../a", "https://192.0.2.1./a", "https://.test/a", "https://-link.test/a", "https://li_nk.test/a", "https://192.0.2.1/a", "https://[2001:db8::1]/a", "https://192.0.2.0x1/a",
+			"https://l%69nk.test/a", "https://@link.test/a", "https://link.test:/a", "https://link.test/a?", "https://link.test/a#", "https://link.test?a", "https://link.test#a",
+			`https://link.test/a\b`, `https://link.test\a`, "https://link.test/é", "https://link。test/a", "https://link.test/a\x7f", "https://link.test/a\u202e",
+			"https://link.test/%", "https://link.test/%2", "https://link.test/%zz", "https://link.test/%+1", "https://link.test/%2f", "https://link.test/%5C", "https://link.test/%25", "https://link.test/%00", "https://link.test/%7F", "https://link.test/%C2%85a", "https://link.test/%c2%9f", "https://link.test/%85",
+			"https://link.test/" + strings.Repeat("a", 2049-len("https://link.test/")),
+		} {
+			if plainHTTPS(address) {
+				t.Errorf("%q would be kept", address)
+			}
+		}
+	})
+
+	// The parser keeps only the first of two href attributes.
+	t.Run("Two addresses", func(t *testing.T) {
+		const address = "https://link.test/a"
+		for _, attributes := range []string{
+			`href="` + address + `" href="https://other.test/"`,
+			`href="` + address + `"href='` + address + `'`,
+			"id=1 HREF=" + address + " title='a>b' hReF",
+			"title='" + strings.Repeat(">", 9000) + "' href=" + address + "\n/\thref =\"\"/",
+		} {
+			if formatted, err := formattedHTML(t.Context(), "<a "+attributes+">Shop</a>", true); err != nil || formatted != "Shop" {
+				t.Errorf("%.80q: HTML = %q, %v", attributes, formatted, err)
+			}
+		}
+		for _, attributes := range []string{
+			`href="` + address + `" title="a href=b" data-href=c xhref`,
+			`title=' href="b" ' href=` + address,
+		} {
+			source := "<a href=x href=y>1</a><a " + attributes + ">Shop</a><a href=x href=y>2</a>"
+			want := `1<a href="` + address + `">Shop</a> [` + address + `]2`
+			if formatted, err := formattedHTML(t.Context(), source, true); err != nil || formatted != want {
+				t.Errorf("%q: HTML = %q, %v, want %q", attributes, formatted, err, want)
+			}
+		}
+	})
+
+	// A link stays nowhere if a block, a table cell or another anchor closes its
+	// anchor first, even where the parser leaves only anchors with text.
+	t.Run("Split", func(t *testing.T) {
+		const link = `<a href="https://link.test/a">`
+		for _, tc := range []struct{ source, html string }{
+			{"<p>" + link + "Order <div>details</div></a></p>", "<p>Order </p><div>details</div><p></p>"},
+			{"<p>" + link + "Order <div></div></a></p>", "<p>Order </p><div></div><p></p>"},
+			{"<p>" + link + "Order<hr></a></p>", "<p>Order</p><p></p>"},
+			// An end tag that closes no paragraph inserts an empty one.
+			{"<p>" + link + "Order</p></p></a>", "<p>Order</p><p></p>"},
+			{"<p>" + link + "Order</p> <!-- > --></P ></a>", "<p>Order</p> <p></p>"},
+			{"<div>" + link + "Order</div></p></a>", "<div>Order</div><p></p>"},
+			{"<p>" + link + "Order</p></body></p></a>", "<p>Order</p><p></p>"},
+			{"<!DOCTYPE html><div><p></p><table><td>" + link + "Order</td></p></a></table></div>", "<div><p></p><p></p><table><tbody><tr><td>Order</td></tr></tbody></table></div>"},
+			{"<p><table><td>" + link + "Order</td></p></a></table>", "<p><p></p><table><tbody><tr><td>Order</td></tr></tbody></table></p>"},
+			{"<!DOCTYPE html><p>" + link + "Order<table><tr><td>details</table></a>", "<p>Order</p><table><tbody><tr><td>details</td></tr></tbody></table>"},
+			{"<table>" + link + "Order<td>details</td></a></table>", "Order<table><tbody><tr><td>details</td></tr></tbody></table>"},
+			{"<div>" + link + "<b>Order</b><div>details</a></div></div>", "<div><b>Order</b><div>details</div></div>"},
+			{"<p>" + link + "Order</p> and <p>details</a></p>", "<p>Order</p> and <p>details</p>"},
+			{"<nobr>" + link + "Order<nobr>details</a>", "Orderdetails"},
+			{"<table><td>" + link + "Order</td><td>details</a></table>", "<table><tbody><tr><td>Order</td><td>details</td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</table>details</a>", "<table><tbody><tr><td>Order</td></tr></tbody></table>details"},
+			{"<table><td>" + link + "Order</td></tr><!-- > --><tr><td><b>de</b>tails</td></tr></table></A >", "<table><tbody><tr><td>Order</td></tr><tr><td><b>de</b>tails</td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</td><td><a name=x></a></td></table></a>", "<table><tbody><tr><td>Order</td><td></td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</td><td><a name=x>details</td></table></a>", "<table><tbody><tr><td>Order</td><td>details</td></tr></tbody></table>"},
+			{link + "Order<a name=x></a> details</a>", "Order details"},
+			{"<table><td>" + link + "Order</td><td>" + link + "now</a></table>", "<table><tbody><tr><td>Order</td><td>" + link + "now</a> [https://link.test/a]</td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</td><td>details</table>", "<table><tbody><tr><td>Order</td><td>details</td></tr></tbody></table>"},
+			{link + "<b>Order" + link + "now</a>", "<b>Order</b><b>" + link + "now</a> [https://link.test/a]</b>"},
+			{"<p>" + link + "Order</p></div>", "<p>Order</p>"},
+			// These links end with their own caption, however they are nested.
+			{"<p>" + link + "Order</p></A>", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
+			{"<p>" + link + "Order</p></a >", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
+			{"<p>" + link + "Order</p>\n<!-- > --></a\n title='>'>", "<p>" + link + "Order</a> [https://link.test/a]</p>\n"},
+			{"<table><td>" + link + "Order</td></a/></table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td></tr></tbody></table>"},
+			{"<font>" + link + "Order</font></a>", link + "Order</a> [https://link.test/a]"},
+			{"<p><font>" + link + "Order</font> </p></a>", "<p>" + link + "Order</a> [https://link.test/a] </p>"},
+		} {
+			if formatted, err := formattedHTML(t.Context(), tc.source, true); err != nil || formatted != tc.html {
+				t.Errorf("%q: HTML = %q, %v, want %q", tc.source, formatted, err, tc.html)
+			}
+		}
+	})
+
+	// A control is accepted only in an href, which it costs its link.
+	t.Run("Controls", func(t *testing.T) {
+		for _, control := range []string{"\x00", "\x1b", "\r", "\x7f", "\u0085"} {
+			for _, attributes := range []string{
+				`title=a href="https://link.test/a` + control + `b"`,
+				`href="https://link.test/a" title='>'href = '` + control + `' / HREF="x` + control + `y"href`,
+			} {
+				if formatted, err := formattedHTML(t.Context(), "<p><a "+attributes+">Shop</a></p>", true); err != nil || formatted != "<p>Shop</p>" {
+					t.Errorf("%q: HTML = %q, %v", attributes, formatted, err)
+				}
+			}
+			for _, source := range []string{
+				`<a href="https://link.test/` + control + `">Shop` + control + "</a>",
+				`<a title="` + control + `" href="https://link.test/">Shop</a>`,
+				`<a href=x href=y data-href="` + control + `">Shop</a>`,
+				`<p title="` + control + `">Shop</p>`,
+				"<!--<a href=" + control + ">-->Shop",
+			} {
+				if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != CodeUnsupported {
+					t.Errorf("%q: HTML = %q, %v, want unsupported", source, formatted, err)
+				}
+			}
+		}
+	})
+
+	// No text before an address can turn it around. Without keepLinks, text
+	// stays as it is.
+	t.Run("Direction", func(t *testing.T) {
+		const controls = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+		source := "Your " + controls + `<a href="https://link.test/a">bank.test&#x202e;` + controls + "</a>"
+		for keepLinks, want := range map[bool]string{
+			false: "Your " + controls + "bank.test\u202e" + controls,
+			true:  `Your <a href="https://link.test/a">bank.test</a> [https://link.test/a]`,
+		} {
+			if formatted, err := formattedHTML(t.Context(), source, keepLinks); err != nil || formatted != want {
+				t.Errorf("keepLinks %t: HTML = %q, %v, want %q", keepLinks, formatted, err, want)
+			}
+		}
+	})
+
+	// A repeated href that the parser drops does not count as its work, here
+	// 62 for each of the last tags.
+	t.Run("Work", func(t *testing.T) {
+		source := "<a href=x href=y>Shop"
+		for size := range 30 {
+			source += fmt.Sprintf("<font size=%d>", size)
+		}
+		source += strings.Repeat("</x>", maxParseWork/62-50)
+		for _, keepLinks := range []bool{false, true} {
+			if formatted, err := formattedHTML(t.Context(), source, keepLinks); err != nil || formatted != "Shop" {
+				t.Errorf("keepLinks %t: HTML = %q, %v", keepLinks, formatted, err)
+			}
+		}
+
+		// The search for a link's anchor among the open elements counts too, but
+		// not at the link's own end tag.
+		divs, tags := strings.Repeat("<div>", 480), strings.Repeat("</x>", 50_000)
+		for _, source := range []string{
+			divs + `<table><tr><td><a href="https://link.test/a">Shop</td>` + tags,
+			`<a href="https://link.test/a">` + strings.Repeat("<b>", 480) + "Shop" + tags,
+		} {
+			if _, err := formattedHTML(t.Context(), source, false); err != nil {
+				t.Errorf("%.40q without keepLinks: %v", source, err)
+			}
+			if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != CodeBoundsExceeded {
+				t.Errorf("%.40q: %d bytes, %v, want bounds_exceeded", source, len(formatted), err)
+			}
+		}
+		// Each search here goes through 485 open elements, and the one after the
+		// last tag counts as well. The anchor itself adds 2.
+		last := (maxParseWork - 2) / 485
+		for tags, code := range map[int]string{last - 1: "", last: CodeBoundsExceeded} {
+			source := divs + `<table><tr><td><a href="https://link.test/a">Shop</td>` + strings.Repeat("</x>", tags)
+			if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != code {
+				t.Errorf("%d end tags: %d bytes, %v, want code %q", tags, len(formatted), err, code)
+			}
+		}
+		links := strings.Repeat(`<a href="https://link.test/a">Shop</a>`, 3000)
+		if formatted, err := formattedHTML(t.Context(), divs+links, true); err != nil || strings.Count(formatted, "<a ") != 3000 {
+			t.Errorf("nested links: %d bytes, %v", len(formatted), err)
+		}
+	})
+
+	// A caption with no visible text, or with any other element, is all that
+	// stays of its link.
+	t.Run("Caption", func(t *testing.T) {
+		for _, tc := range []struct{ caption, html string }{
+			{"", ""},
+			{" &#8203;&nbsp;", " \u200b "},
+			{`<img src="x" alt="Shop">`, ""},
+			{`<img src="x">Shop`, "Shop"},
+			{"<span>Shop</span>", "Shop"},
+			{"<b><u>Shop</u></b>", "<b>Shop</b>"},
+			{"Shop<br>now", "Shop<br>now"},
+			{"<p>Shop</p>", "<p>Shop</p>"},
+			{"<table><tr><td>Shop</table>", "<table><tbody><tr><td>Shop</td></tr></tbody></table>"},
+			{"Shop<svg><text>a</text></svg>", "Shop"},
+			{"Shop<style>a{}</style>", "Shop"},
+		} {
+			formatted, err := formattedHTML(t.Context(), `1<a href="https://link.test/a">`+tc.caption+"</a>", true)
+			if err != nil || formatted != "1"+tc.html {
+				t.Errorf("%q: HTML = %q, %v, want %q", tc.caption, formatted, err, "1"+tc.html)
 			}
 		}
 	})

@@ -79,7 +79,7 @@ func TestHTMLParseLimit(t *testing.T) {
 	})
 
 	t.Run("Convert", func(t *testing.T) {
-		server, _, session, id := forwardMailbox(t, source.String())
+		server, _, session, id := forwardMailbox(t, source.String(), nil)
 		for _, argument := range []string{"convertHtml", "preserveHtml"} {
 			bounded(t, func() {
 				requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": id, argument: true}), errBoundsExceeded)
@@ -114,7 +114,7 @@ func TestHTMLParseLimit(t *testing.T) {
 		}
 		newsletter.WriteString("</table></body></html>\r\n")
 
-		server, _, session, id := forwardMailbox(t, newsletter.String())
+		server, _, session, id := forwardMailbox(t, newsletter.String(), nil)
 		requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": id, "convertHtml": true, "returnId": true}), 0)
 		appended := server.Appended()
 		if len(appended) != 1 {

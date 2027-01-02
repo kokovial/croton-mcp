@@ -3017,14 +3017,16 @@ settings. It never changes the source message.
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
 | `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); without it or `preserveHtml`, such a message is refused, with [`html_only`](#html_only) when only the conversion is missing; the two cannot both be `true` |
 | `preserveHtml` (optional) | `true` to save the HTML version of a message, also when it has a plain version too, with [its tables and basic formatting kept](#formatted-receipts); it cannot be `true` together with `convertHtml`, and omitting it or giving `false` changes nothing |
+| `keepLinks` (optional) | `true`, only together with `preserveHtml: true`, to [keep links clickable with their full addresses shown](#links-in-a-formatted-draft) in this one draft, after the user has seen the warning there and approved; omitting it or giving `false` keeps only link captions |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
 parts return `bounds_exceeded`, both before any Bridge command. This
 includes a missing `messageId`, an empty `partIds`, the `to`, `cc` and
-`from` refusals of `create_draft`, a `convertHtml`, `preserveHtml` or
-`returnId` that is not a boolean, such as null or a string, `convertHtml` and
-`preserveHtml` both `true`, and any other field such as `subject`, `bcc`,
+`from` refusals of `create_draft`, a `convertHtml`, `preserveHtml`,
+`keepLinks` or `returnId` that is not a boolean, such as null or a string,
+`convertHtml` and `preserveHtml` both `true`, `keepLinks` `true` without
+`preserveHtml` `true`, and any other field such as `subject`, `bcc`,
 `uploadId` or `text_only`. Field names are case-sensitive. A part ID of
 another message, or the same part named twice, returns
 `invalid_argument`, and a message ID used as a part ID, or an ID this Croton
@@ -3130,7 +3132,8 @@ visible form, such as zero-width spaces, also count as no text, and a
 selected file that is too large, or a message with too many MIME parts,
 returns `bounds_exceeded` only once the HTML itself is accepted.
 
-This line stands above the forwarded-message header in both versions:
+Without [`keepLinks`](#links-in-a-formatted-draft), this line stands above the
+forwarded-message header in both versions:
 
 ```text
 [Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]
@@ -3145,16 +3148,18 @@ When the message also has a plain version, the line is instead:
 - Kept elements are `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th`, `h1`
   to `h6`, `p`, `div`, `br`, `ul`, `ol`, `li`, `pre`, `strong`, `b`, `em` and
   `i`. The only attributes are `colspan` and `rowspan` on `td` and `th`, each
-  a whole number from 2 to 20; any other value is left out.
+  a whole number from 2 to 20; any other value is left out. `keepLinks` adds
+  only `a` with its `href`.
 - `head`, `script`, `style`, `template`, `noscript`, `iframe`, `noembed`,
   `noframes`, `textarea`, `select`, `object`, `svg` and `math` are left out
   with their content, and so are images.
-- Every other element, such as `a`, is removed and its text stays, with
-  nothing put in its place, so the text of two neighbouring elements such as
-  `section` can run together. The text of a `caption` stands before its table.
-- Colors, widths, borders, alignment, images and link addresses are lost. An
-  address the sender typed as visible text stays, and text hidden with CSS is
-  shown.
+- Every other element, such as `a` without `keepLinks`, is removed and its
+  text stays, with nothing put in its place, so the text of two neighbouring
+  elements such as `section` can run together. The text of a `caption` stands
+  before its table.
+- Colors, widths, borders, alignment and images are lost, and so are link
+  addresses without `keepLinks`. An address the sender typed as visible text
+  stays either way, and text hidden with CSS is shown.
 - The plain version is the new HTML converted by the `convertHtml` rules, so
   both show the same text. With its notice and quote it must fit the limit of
   16 384 bytes above, and the HTML version, with the same lines above it,
@@ -3162,7 +3167,72 @@ When the message also has a plain version, the line is instead:
 - HTML repeats a formatting element left open, such as `b` or `font`, in
   every later block. HTML whose parsing could copy more than 524,288 elements
   and attributes that way, counting those of `html` and `body` at every tag,
-  returns `bounds_exceeded` before any `APPEND`.
+  returns `bounds_exceeded` before any `APPEND`. With `keepLinks`, the open
+  elements gone through to tell whether a link is broken up count towards the
+  same limit.
+
+#### Links in a formatted draft
+
+A caption can hide where a link goes. With `keepLinks: true` beside
+`preserveHtml: true`, links such as a newsletter's stay clickable, each with
+its full address in brackets after its caption, in both versions of the draft:
+
+```text
+shop.example [https://other.example/orders/1]
+```
+
+**Warning: apps that can read Drafts could see private link paths.** Without
+`keepLinks`, an app with `mail.read` cannot see the path behind a caption; it
+can read it back from a draft that shows the address, and some addresses open
+a private page to anyone who has them. The client must show the user this
+warning and get their approval before every save with `keepLinks`. Croton
+cannot tell whether it did, and saves the draft either way.
+
+`keepLinks` applies to one draft only. It is not a saved setting, `preserveHtml`
+never implies it, and a later call without it keeps no link address.
+
+A link is kept only when all of this is true:
+
+- It is an `a` element with exactly one `href`, and its caption is visible text
+  with no element inside but `strong`, `b`, `em` and `i`. Its own end tag comes
+  before any other content: a link that a block, a table cell or another `a`
+  breaks up, or that never ends, is not kept, not even in part.
+- The address is absolute `https`, at most 2048 bytes of printable ASCII
+  without spaces.
+- Its host is a DNS name that contains a dot, not counting a final one, and is
+  not an IP address.
+- It has no user name, port, query, fragment or backslash, even an empty one.
+- Every `%` in it starts a two-digit hex escape, and none stands for a slash,
+  backslash, percent sign or control character, including one encoded in UTF-8
+  such as `%C2%85`.
+
+Every other link keeps only its caption, including `http`, `mailto` and
+relative links, a linked image, and a link around a table or another block.
+With `keepLinks`, a control character in any `href` of an `a` costs only that
+link, unless the transfer encoding of the message forbids the character.
+The message text also loses the invisible Unicode characters that embed,
+override or isolate text direction, since one could show an address backwards.
+So that right-to-left text cannot reorder it either, an address that ends in
+anything but a letter or digit, or contains a bracket or brace, stands between
+the invisible characters U+2066 and U+2069 inside its brackets. They are not
+part of the address.
+The address is saved exactly as the message's HTML gives it: Croton never
+opens, checks, rates, rewrites or shortens it, and a kept link is no sign of
+safety. The added addresses count towards both size limits above, and a draft
+over either returns `bounds_exceeded` before any `APPEND`.
+
+With `keepLinks` the line above the forwarded-message header is instead, even
+when no link could be kept:
+
+```text
+[Formatted from HTML. Styling and images were left out; hidden text may be shown. Full link addresses are shown: apps that can read Drafts can see them, and an address can open a private page. Other links keep only their caption.]
+```
+
+When the message also has a plain version, it is:
+
+```text
+[Formatted from HTML. Styling and images were left out; hidden text may be shown. Full link addresses are shown: apps that can read Drafts can see them, and an address can open a private page. Other links keep only their caption. The separate plain-text version was not used.]
+```
 
 #### Saving the forward
 
