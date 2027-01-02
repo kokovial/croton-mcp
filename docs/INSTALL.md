@@ -584,18 +584,23 @@ The receiver must do these in order, and refuse the event if any fails:
 1. Compute the signature over the body exactly as received and compare it in
    constant time, before it parses or uses the body.
 2. Refuse an `issuedAt` more than 60 seconds from its own clock, either way.
-3. Refuse an `eventId` it has already seen.
+3. Refuse an `eventId` it has already seen, even if it has restarted since.
+   Save each accepted ID before replying, and keep it until its `issuedAt` is
+   more than 60 seconds old.
 
 This receiver does so with only the Python standard library:
 
 ```python
-import base64, hashlib, hmac, json, os, re, time
+import base64, hashlib, hmac, json, os, re, sqlite3, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 with open(os.path.expanduser("~/.config/croton/hook.json")) as file:
     hook = json.load(file)
 key = base64.b64decode(hook["key"], validate=True)
-seen = {}  # eventId -> the last second at which its issuedAt is still fresh
+# Each accepted eventId, kept until its issuedAt is no longer fresh. Without a
+# transaction open, each statement is on disk before the receiver replies.
+seen = sqlite3.connect(os.path.expanduser("~/.config/croton/hook-seen.db"), isolation_level=None)
+seen.execute("CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, until INTEGER)")
 
 
 def accept(body, signature):
@@ -607,12 +612,9 @@ def accept(body, signature):
     now = time.time()
     if abs(now - event["issuedAt"]) > 60:
         return False
-    for old in [i for i, last in seen.items() if last < now]:
-        del seen[old]
-    if event["eventId"] in seen:
-        return False
-    seen[event["eventId"]] = event["issuedAt"] + 60
-    return True
+    seen.execute("DELETE FROM seen WHERE until < ?", (now,))
+    added = seen.execute("INSERT OR IGNORE INTO seen VALUES (?, ?)", (event["eventId"], event["issuedAt"] + 60))
+    return added.rowcount == 1
 
 
 class Receiver(BaseHTTPRequestHandler):
@@ -632,8 +634,8 @@ class Receiver(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", hook["port"]), Receiver).serve_forever()
 ```
 
-It forgets the IDs it has seen when it restarts, so an event could then be
-replayed until it is 60 seconds old. Keep them on disk if that matters to you.
+It keeps the IDs in `hook-seen.db` next to the key file, so a restart does not
+let an event be replayed.
 
 A signature proves the sender, not the receiver. It shows that a holder of the
 key made the event, and nothing about what answered: another program on this

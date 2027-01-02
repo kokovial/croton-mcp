@@ -80,6 +80,8 @@ func sendHookTest(ctx context.Context, destination string, key []byte) (int, err
 	if err != nil {
 		return 0, err
 	}
+	// Without this, closing an unread reply reads on into its body.
+	request.Close = true
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Croton-Signature", hex.EncodeToString(mac.Sum(nil)))
 

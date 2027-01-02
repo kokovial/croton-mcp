@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,6 +86,26 @@ func (r *hookReceiver) requireConnections(t *testing.T, want int32) {
 	if got := r.connections.Load() - r.settled; got != want || len(r.requests) != int(want) {
 		t.Fatalf("receiver had %d connections and %d requests, want %d of each", got, len(r.requests), want)
 	}
+}
+
+// countedConn counts the bytes read from it and reports its first close.
+type countedConn struct {
+	net.Conn
+	read   atomic.Int64
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *countedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+func (c *countedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
 }
 
 func writeHook(t *testing.T, port int, key []byte, extra string) string {
@@ -161,6 +185,43 @@ func TestHookTest(t *testing.T) {
 			t.Fatal("two events had the same eventId")
 		}
 		bridge.requireConnections(t, 0)
+	})
+
+	// Not parallel: it replaces the client's dialer and the log output.
+	t.Run("Body", func(t *testing.T) {
+		defer log.SetOutput(log.Writer())
+		const headers = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"
+		client, receiver := net.Pipe()
+		defer receiver.Close()
+		conn := &countedConn{Conn: client, closed: make(chan struct{})}
+		original := hookClient.Transport
+		defer func() { hookClient.Transport = original }()
+		transport := original.(*http.Transport).Clone()
+		transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
+		hookClient.Transport = transport
+
+		go func() {
+			request, err := http.ReadRequest(bufio.NewReader(receiver))
+			if err == nil {
+				_, err = io.Copy(io.Discard, request.Body)
+			}
+			if err == nil {
+				_, err = io.WriteString(receiver, headers)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+		status, err := sendHookTest(t.Context(), "http://127.0.0.1:8788/croton/events", hookTestKey)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("sendHookTest = %d, %v", status, err)
+		}
+		// The body comes only now. The write fails once the client has closed.
+		_, _ = io.WriteString(receiver, "late")
+		<-conn.closed
+		if got := conn.read.Load(); got != int64(len(headers)) {
+			t.Fatalf("client read %d bytes of the reply, want only its %d header bytes", got, len(headers))
+		}
 	})
 
 	t.Run("Failure", func(t *testing.T) {
