@@ -22,11 +22,8 @@ import (
 )
 
 func watchHookPrompt(port int) string {
-	return fmt.Sprintf("watch-inbox checks the Inbox through Bridge every 60 seconds and shows only counts of new entries on this\n"+
-		"terminal, until you stop it with Ctrl-C.\n\n"+
-		"It also sends each count, signed, to\nhttp://127.0.0.1:%d/croton/events\n"+
-		"The app there learns how many entries arrive and when. Any program holding that port would receive the same.\n\n"+
-		"Type yes to start: ", port)
+	return strings.Replace(watchPrompt, "Type yes", fmt.Sprintf("It also sends each count, signed, to\nhttp://127.0.0.1:%d/croton/events\n"+
+		"The app there learns how many entries arrive and when. Any program holding that port would receive the same.\n\nType yes", port), 1)
 }
 
 // startHook runs a confirmed watch that delivers to receiver.
@@ -144,26 +141,16 @@ func TestInboxHook(t *testing.T) {
 	})
 
 	t.Run("Stop", func(t *testing.T) {
-		const reply = "synthetic-reply-text"
 		const refused = "watch-inbox stopped: the receiver refused an event, which is not sent again; run it again to count from then on"
 		const failed = "watch-inbox stopped: three attempts to deliver an event failed, and it is not sent again; run it again to count from then on"
 		const counts = "New Inbox entries: 1\n"
 		redirected := newHookReceiver(t, noContent)
 		answer := func(status int) http.HandlerFunc {
 			return func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Location", redirected.URL+"/"+reply)
+				w.Header().Set("Location", redirected.URL+"/"+hookReply)
 				w.WriteHeader(status)
-				_, _ = io.WriteString(w, reply)
+				_, _ = io.WriteString(w, hookReply)
 			}
-		}
-		notHTTP := func(w http.ResponseWriter, _ *http.Request) {
-			conn, _, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			_, _ = io.WriteString(conn, reply+"\r\n\r\n")
-			_ = conn.Close()
 		}
 
 		// Each reply but the last is tried again.
@@ -174,7 +161,7 @@ func TestInboxHook(t *testing.T) {
 			{"Redirect", refused, []http.HandlerFunc{answer(http.StatusFound)}},
 			{"BadRequest", refused, []http.HandlerFunc{answer(http.StatusBadRequest)}},
 			{"RefusedRetry", refused, []http.HandlerFunc{answer(http.StatusInternalServerError), answer(http.StatusUnauthorized)}},
-			{"ThirdFailure", failed, []http.HandlerFunc{answer(http.StatusTooManyRequests), notHTTP, answer(599)}},
+			{"ThirdFailure", failed, []http.HandlerFunc{answer(http.StatusTooManyRequests), notHTTP(t), answer(599)}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				f := newWatchFixture(t)

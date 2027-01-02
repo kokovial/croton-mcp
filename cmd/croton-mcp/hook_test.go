@@ -133,6 +133,21 @@ func (c *countedConn) Close() error {
 	return err
 }
 
+const hookReply = "synthetic-reply-text"
+
+// notHTTP replies with text that is no HTTP response.
+func notHTTP(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(conn, hookReply+"\r\n\r\n")
+		_ = conn.Close()
+	}
+}
+
 func writeHook(t *testing.T, port int, key []byte, extra string) string {
 	t.Helper()
 	path := filepath.Join(canonicalTempDir(t), "hook.json")
@@ -257,7 +272,6 @@ func TestHookTest(t *testing.T) {
 
 	t.Run("Failure", func(t *testing.T) {
 		t.Parallel()
-		const reply = "synthetic-reply-text"
 		const noReply = "no valid HTTP reply from the receiver within 5 seconds. It may still have received the event, which is not sent again"
 		redirected := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
 		for _, test := range []struct {
@@ -265,27 +279,19 @@ func TestHookTest(t *testing.T) {
 			reply      http.HandlerFunc
 		}{
 			{"redirect", "the receiver answered HTTP 307, not 2xx. The event is not sent again", func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Location", redirected.URL+"/"+reply)
+				w.Header().Set("Location", redirected.URL+"/"+hookReply)
 				w.WriteHeader(http.StatusTemporaryRedirect)
-				_, _ = io.WriteString(w, reply)
+				_, _ = io.WriteString(w, hookReply)
 			}},
 			{"bad request", "the receiver answered HTTP 400, not 2xx. The event is not sent again", func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("X-Reply", reply)
-				http.Error(w, reply, http.StatusBadRequest)
+				w.Header().Set("X-Reply", hookReply)
+				http.Error(w, hookReply, http.StatusBadRequest)
 			}},
 			{"timeout", noReply, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() }},
 			{"large headers", noReply, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("X-Reply", strings.Repeat(reply, 2000))
+				w.Header().Set("X-Reply", strings.Repeat(hookReply, 2000))
 			}},
-			{"not HTTP", noReply, func(w http.ResponseWriter, _ *http.Request) {
-				conn, _, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				_, _ = io.WriteString(conn, reply+"\r\n\r\n")
-				_ = conn.Close()
-			}},
+			{"not HTTP", noReply, notHTTP(t)},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				receiver := newHookReceiver(t, test.reply)
