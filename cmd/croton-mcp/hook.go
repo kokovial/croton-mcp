@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,14 +27,6 @@ var hookClient = &http.Client{
 	Timeout:       5 * time.Second,
 	Transport:     &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10},
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-// hookEvent is the whole body of an event. It never holds mail.
-type hookEvent struct {
-	Type     string `json:"type"`
-	EventID  string `json:"eventId"`
-	IssuedAt int64  `json:"issuedAt"`
-	Count    int    `json:"count"`
 }
 
 // runHookTest sends one synthetic event to the owner's loopback receiver after
@@ -83,10 +74,7 @@ func runHookTest(ctx context.Context, arguments []string, tty io.ReadWriter) err
 func sendHookTest(ctx context.Context, destination string, key []byte) (int, error) {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id) // never fails
-	body, err := json.Marshal(hookEvent{Type: "webhook_test", EventID: hex.EncodeToString(id), IssuedAt: time.Now().Unix()})
-	if err != nil {
-		return 0, err
-	}
+	body := fmt.Appendf(nil, `{"type":"webhook_test","eventId":"%x","issuedAt":%d,"count":0}`, id, time.Now().Unix())
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
 
