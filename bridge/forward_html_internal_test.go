@@ -194,9 +194,9 @@ func TestHTMLParseLimit(t *testing.T) {
 	})
 
 	t.Run("Ordinary", func(t *testing.T) {
-		var source, converted strings.Builder
+		var source, flattened strings.Builder
 		source.WriteString(`<html lang="en"><body bgcolor="#ffffff"><table width="600"><tr><td><h1><b>Weekly</b></h1></td></tr>`)
-		converted.WriteString("Weekly")
+		flattened.WriteString("Weekly")
 		var links []LinkHost
 		for i := 0; source.Len() < 200<<10; i++ {
 			offer := "Offer"
@@ -206,11 +206,11 @@ func TestHTMLParseLimit(t *testing.T) {
 				links = append(links, LinkHost{Caption: "Offer", Host: host})
 			}
 			fmt.Fprintf(&source, `<tr><td><table width="100%%" cellpadding="0"><tr><td style="padding:8px"><font face="Arial" size="2" color="#333333"><b>Item</b> %d</font></td><td><p><strong>%s</strong></p></td></tr></table></td></tr>`, i, offer)
-			fmt.Fprintf(&converted, "\nItem %d\tOffer", i)
+			fmt.Fprintf(&flattened, " Item %d Offer", i)
 		}
 		end := strings.LastIndex(source.String(), "<tr><td><table")
 		source.WriteString("</table></body></html>")
-		text := strings.Join(strings.Fields(converted.String()), " ")
+		text := flattened.String()
 
 		for _, tc := range []struct {
 			name, source, text string
@@ -226,9 +226,6 @@ func TestHTMLParseLimit(t *testing.T) {
 			if err != nil || got != tc.text || truncated != tc.truncated || !slices.Equal(hosts, links) || status != tc.status {
 				t.Errorf("%s: %d bytes of text, want %d, truncated %t, links %v %s, %v", tc.name, len(got), len(tc.text), truncated, hosts, status, err)
 			}
-		}
-		if got, err := forwardHTML(t.Context(), source.String()); err != nil || got != converted.String() {
-			t.Errorf("converted: %d bytes, want %d, %v", len(got), converted.Len(), err)
 		}
 	})
 }

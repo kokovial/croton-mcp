@@ -1040,7 +1040,8 @@ section, which may not be every link in the message. It is `partial` when
 an ambiguous destination was skipped, more than 10 anchors qualified, a
 nonempty caption was omitted, output shrinking cut any part of the result,
 or the section was cut by `N` or by decoding: an anchor still open where the
-section was cut is then never listed.
+section was cut is then never listed. When HTML over the parse limit returns
+empty text, `linkStatus` is `unavailable` instead, even if the section was cut.
 
 With `headersOnly` true, the call answers who a message was sent to, or what
 it replies to, without loading its content. It confirms the ID as a full read
@@ -3068,8 +3069,8 @@ text. The charset and transfer encoding in its MIME header must match
 cannot be decoded losslessly, is nested deeper than 512 elements, contains a
 control character other than a line end or tab, or shows no text returns
 `unsupported`. Croton parses it offline: it never fetches or runs anything
-the HTML names. HTML over the parse limit, the same one as for `preserveHtml`
-below, returns `bounds_exceeded` before any `APPEND`.
+the HTML names. HTML over the parse limit returns `bounds_exceeded` before any
+`APPEND`.
 
 This line stands above the forwarded-message header:
 

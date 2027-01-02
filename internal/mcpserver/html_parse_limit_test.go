@@ -89,4 +89,28 @@ func TestHTMLParseLimit(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Ordinary", func(t *testing.T) {
+		var newsletter, want strings.Builder
+		newsletter.WriteString(strings.Replace(source.String()[:header], "Heavy", "Weekly", 1))
+		newsletter.WriteString("<html lang=\"en\"><body bgcolor=\"#ffffff\"><table width=\"600\"><tr><td><h1><b>Weekly</b></h1></td></tr>\r\n")
+		want.WriteString("[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n" +
+			"---------- Forwarded message ----------\nFrom: source@sender.test\nDate: Thu, 01 Jan 2026 00:00:00 +0000\nSubject: Weekly\n\nWeekly")
+		for i := 0; newsletter.Len()-header < 200<<10; i++ {
+			fmt.Fprintf(&newsletter, "<tr><td><table width=\"100%%\" cellpadding=\"0\"><tr><td style=\"padding:8px\"><font face=\"Arial\" size=\"2\" color=\"#333333\"><b>Item</b> %d</font></td>"+
+				"<td><p><strong><a href=\"https://shop%d.test/offer\"><i>Offer</i></a></strong></p></td></tr></table></td></tr>\r\n", i, i)
+			fmt.Fprintf(&want, "\nItem %d\tOffer", i)
+		}
+		newsletter.WriteString("</table></body></html>\r\n")
+
+		server, _, session, id := forwardMailbox(t, newsletter.String())
+		requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": id, "convertHtml": true, "returnId": true}), 0)
+		appended := server.Appended()
+		if len(appended) != 1 {
+			t.Fatalf("%d complete APPENDs, want one", len(appended))
+		}
+		if text := plainDraftText(t, appended[0]); text != strings.ReplaceAll(want.String(), "\n", "\r\n") {
+			t.Errorf("saved %d bytes of text, want %d", len(text), want.Len())
+		}
+	})
 }
