@@ -563,7 +563,9 @@ port.
   with an error. That count is not sent later, and a watch started again counts
   from then on.
 - Stopping the watch, or its losing the terminal's foreground, also ends the
-  attempts. Pausing the terminal's output with Ctrl-S delays events too.
+  attempts. With `--hook`, a watch that something else suspended ends once it is
+  resumed, even with `fg`. Pausing the terminal's output with Ctrl-S delays
+  events too.
 
 ### Test a signed local webhook
 

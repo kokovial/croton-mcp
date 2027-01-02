@@ -62,7 +62,8 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 	// Ctrl-Z ends the watch, so the shell never holds it suspended. After a
 	// stop that cannot be caught, resuming in the background cancels any check
 	// still running, though one whose reply came in meanwhile may send more
-	// reads first.
+	// reads first. With a hook, resuming in the foreground ends the watch too:
+	// the shell held the terminal meanwhile, and a retry may be overdue.
 	ctx, leave := context.WithCancelCause(ctx)
 	defer leave(nil)
 	suspensions := make(chan os.Signal, 1)
@@ -74,7 +75,7 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 			case <-ctx.Done():
 				return
 			case received := <-suspensions:
-				if received == syscall.SIGTSTP || !foreground() {
+				if received == syscall.SIGTSTP || hookPath != nil || !foreground() {
 					leave(errWatchBackground)
 				}
 			}
@@ -229,6 +230,12 @@ func deliverCount(ctx context.Context, hook config.Hook, count int, foreground f
 		select {
 		case <-ctx.Done():
 		case <-after(wait):
+			// If the wait ran out while the watch was stopped, this lets the
+			// signal that resumed it end it before another attempt.
+			select {
+			case <-ctx.Done():
+			case <-time.After(watchRetry):
+			}
 		}
 	}
 	return errors.New("watch-inbox stopped: three attempts to deliver an event failed, and it is not sent again; run it again to count from then on")

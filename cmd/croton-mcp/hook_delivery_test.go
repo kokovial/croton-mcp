@@ -12,7 +12,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -223,6 +225,38 @@ func TestInboxHook(t *testing.T) {
 				}
 			})
 		}
+
+		// A shell that stops the installed command during a retry wait and brings
+		// it back to the foreground once that wait is over still ends it.
+		t.Run("Shell", func(t *testing.T) {
+			python, err := exec.LookPath("python3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newWatchFixture(t)
+			waiting := make(chan struct{}, 3)
+			receiver := newHookReceiver(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				// The wait is well under way by then, with most of its second left.
+				time.AfterFunc(200*time.Millisecond, func() { waiting <- struct{}{} })
+			})
+			var bridge sync.WaitGroup
+			t.Cleanup(bridge.Wait)
+			bridge.Go(func() {
+				// The baseline is complete once a second check starts.
+				for f.count("EXAMINE") < 2 && t.Context().Err() == nil {
+					time.Sleep(time.Millisecond)
+				}
+				if _, err := f.server.InsertMessage("INBOX", testkit.MessageSeed{Body: watchBody}); err != nil {
+					t.Error(err)
+				}
+			})
+			terminal, err := f.signalInstalled(t, waiting, []string{"--hook", writeHook(t, receiver.port, hookTestKey, "")}, python, "-I", "-c", watchShell, "fg")
+			if !isExitCode(err, 1, new(*exec.ExitError)) || !strings.Contains(terminal, "croton-mcp: "+watchBackground) {
+				t.Errorf("watch back in the foreground = %v, %q", err, terminal)
+			}
+			receiver.requireConnections(t, 1)
+		})
 
 		// The first attempt also needs the foreground.
 		t.Run("FirstAttempt", func(t *testing.T) {

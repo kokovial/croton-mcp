@@ -36,12 +36,17 @@ const watchBody = "From: sender@example.test\r\nSubject: Arrival\r\n\r\nSyntheti
 // watchGate matches a stderr of only content-free gate lines.
 var watchGate = regexp.MustCompile(`^(\{"event":"bridge_gate","operation":"(inbox_arrivals|close)","outcome":"acquired","wait_us":\d+,"hold_us":\d+(,"worker":1)?\}\n)+$`)
 
-// watchFastEnv makes the installed command's waits 100 times shorter.
+// watchFastEnv makes the installed command check again 100 times sooner.
 const watchFastEnv = "CROTON_TEST_WATCH_FAST"
 
 func init() {
 	if os.Getenv(watchFastEnv) == "1" {
-		watchAfter = func(wait time.Duration) <-chan time.Time { return time.After(wait / 100) }
+		watchAfter = func(wait time.Duration) <-chan time.Time {
+			if wait == watchInterval {
+				wait /= 100
+			}
+			return time.After(wait)
+		}
 	}
 }
 
@@ -253,22 +258,53 @@ func signalWatch(t *testing.T, signal syscall.Signal) {
 	}
 }
 
-// endHeldWatch confirms the installed command on a terminal, under shell if
-// any, and sends SIGTERM there while Bridge holds its baseline check. It
-// returns all the terminal showed and how the command ended.
+// watchShell stops its job on SIGTERM, takes back the terminal and resumes the
+// job, as bg does or, after a while, as fg does.
+const watchShell = `
+import os, signal, sys, time
+def suspend(*_):
+    os.kill(job, signal.SIGSTOP)
+    os.waitpid(job, os.WUNTRACED)
+    os.tcsetpgrp(0, os.getpgrp())
+    if sys.argv[1] == "fg":
+        time.sleep(1.5)
+        os.tcsetpgrp(0, job)
+    os.kill(job, signal.SIGCONT)
+signal.signal(signal.SIGTERM, suspend)
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+job = os.fork()
+if job == 0:
+    os.setpgid(0, 0)
+    os.tcsetpgrp(0, os.getpgrp())
+    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
+    os.execv(sys.argv[2], sys.argv[2:])
+_, status = os.waitpid(job, 0)
+sys.exit(os.waitstatus_to_exitcode(status))
+`
+
+// endHeldWatch ends the installed command, under shell if any, while Bridge
+// holds its baseline check.
 func endHeldWatch(t *testing.T, shell ...string) (string, error) {
 	t.Helper()
 	f := newWatchFixture(t)
 	f.hold.Store(true)
+	return f.signalInstalled(t, f.held, nil, shell...)
+}
+
+// signalInstalled confirms the installed command on a terminal, under shell if
+// any, and sends SIGTERM there once ready. It returns all the terminal showed
+// and how the command ended.
+func (f watchFixture) signalInstalled(t *testing.T, ready <-chan struct{}, arguments []string, shell ...string) (string, error) {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	command := append(shell, executable, "watch-inbox", "--config", f.config)
+	command := append(append(shell, executable, "watch-inbox", "--config", f.config), arguments...)
 	cmd := setupTerminal(ctx, command[0], "yes\n", command[1:]...)
-	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	cmd.Env = append(os.Environ(), runMainEnv+"=1", watchFastEnv+"=1")
 	var terminal bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &terminal, &terminal
 	if err := cmd.Start(); err != nil {
@@ -277,9 +313,9 @@ func endHeldWatch(t *testing.T, shell ...string) (string, error) {
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	select {
-	case <-f.held:
+	case <-ready:
 	case err := <-exited:
-		t.Fatalf("watch-inbox ended before its baseline: %v, %q", err, terminal.String())
+		t.Fatalf("watch-inbox ended too soon: %v, %q", err, terminal.String())
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -339,6 +375,8 @@ func TestInboxWatch(t *testing.T) {
 
 		defer requireNoOutput(t)()
 		w := f.start(t)
+		// Resumed in the foreground without a hook, the watch goes on.
+		signalWatch(t, syscall.SIGCONT)
 		for range 21 {
 			f.deliver(t, testkit.MessageSeed{})
 		}
@@ -612,29 +650,11 @@ func TestInboxWatch(t *testing.T) {
 	// A shell that stops the installed command and resumes it in the background
 	// ends it while Bridge still holds its check.
 	t.Run("Stop/Shell", func(t *testing.T) {
-		const shell = `
-import os, signal, sys
-def background(*_):
-    os.kill(job, signal.SIGSTOP)
-    os.waitpid(job, os.WUNTRACED)
-    os.tcsetpgrp(0, os.getpgrp())
-    os.kill(job, signal.SIGCONT)
-signal.signal(signal.SIGTERM, background)
-signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-job = os.fork()
-if job == 0:
-    os.setpgid(0, 0)
-    os.tcsetpgrp(0, os.getpgrp())
-    signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-    os.execv(sys.argv[1], sys.argv[1:])
-_, status = os.waitpid(job, 0)
-sys.exit(os.waitstatus_to_exitcode(status))
-`
 		python, err := exec.LookPath("python3")
 		if err != nil {
 			t.Fatal(err)
 		}
-		terminal, err := endHeldWatch(t, python, "-I", "-c", shell)
+		terminal, err := endHeldWatch(t, python, "-I", "-c", watchShell, "bg")
 		if !isExitCode(err, 1, new(*exec.ExitError)) || !strings.Contains(terminal, "croton-mcp: "+watchBackground) {
 			t.Fatalf("background watch = %v, %q", err, terminal)
 		}
