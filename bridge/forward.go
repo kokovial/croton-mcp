@@ -161,8 +161,8 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			}
 		}
 
-		// selectForward leaves this to here with preserveHTML.
-		if slices.ContainsFunc(leaves, func(leaf *attachmentLeaf) bool { return int64(leaf.size) > MaxDraftMIMEBytes }) {
+		// selectForward leaves both limits to here with preserveHTML.
+		if plan.remaining < 0 || slices.ContainsFunc(leaves, func(leaf *attachmentLeaf) bool { return int64(leaf.size) > MaxDraftMIMEBytes }) {
 			return errPreflightBounds
 		}
 		if err := approvedHeaders(ctx, session, id.UID, leaves, approved, bounds.MaxHeaderBytes, budget); err != nil {
@@ -192,18 +192,24 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 
 // selectForward selects from structure the text section to forward and the
 // attachment leaves at sections, and refuses an omission without textOnly.
-// With preserveHTML, any section but HTML is refused even in a structure over
-// a limit, and the leaves are not sized, so that what is wrong with the HTML
-// is reported first.
+// With preserveHTML, the whole structure is visited, so that an unsupported
+// layout is reported whatever its number of parts. The leaves are not sized,
+// and a structure over the part limit leaves plan.remaining negative and its
+// leaves unselected, so that what is wrong with the HTML is reported first.
 func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML, preserveHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
 	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML}
-	err := plan.visit(structure, nil, "")
 	limit := MaxDraftMIMEBytes
 	if preserveHTML {
-		if plan.section == nil || plan.section.source != TextSourceHTML {
+		plan.remaining, limit = math.MaxInt, math.MaxInt
+	}
+	err := plan.visit(structure, nil, "")
+	if preserveHTML {
+		if err != nil || plan.section == nil || plan.section.source != TextSourceHTML {
 			return nil, nil, errorCode(CodeUnsupported)
 		}
-		limit = math.MaxInt
+		if plan.remaining -= math.MaxInt - bounds.MaxMimeParts; plan.remaining < 0 {
+			return plan, nil, nil
+		}
 	}
 	if err != nil {
 		return nil, nil, err

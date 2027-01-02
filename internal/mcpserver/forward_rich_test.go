@@ -224,6 +224,7 @@ func TestRichReceipt(t *testing.T) {
 			{"plain and HTML alternative", multiStructure("alternative", plainStructure("Hello"), structure(body)), "", "Hello", structureRead},
 			{"HTML-only alternative", multiStructure("alternative", structure(body)), "", body, structureRead},
 			{"HTML then plain", multiStructure("mixed", structure(body), plainStructure("Hello")), "", body, structureRead},
+			{"HTML and too many files then plain", multiStructure("mixed", slices.Concat([]string{structure(body)}, slices.Repeat([]string{pdf}, 60), []string{plainStructure("Hello")})...), "", body, structureRead},
 			{"related", fmt.Sprintf(`(%s %s "related" ("type" "text/html" "boundary" "r") NIL NIL NIL)`, structure(body), image), "", body, structureRead},
 			{"no text", structure(empty), richHTMLHeader, empty, wholeRead(empty)},
 			{"only zero-width text", structure(padded), richHTMLHeader, padded, wholeRead(padded)},
@@ -240,9 +241,9 @@ func TestRichReceipt(t *testing.T) {
 			})
 		}
 
-		// Each refusal comes before that of a selected file that is too large,
-		// and then no selected file is fetched.
-		t.Run("OversizedFile", func(t *testing.T) {
+		// Each refusal comes before that of a selected file that is too large
+		// or of too many MIME parts, and then no selected file is fetched.
+		t.Run("OverLimit", func(t *testing.T) {
 			grow := func(encoded string) {
 				f.locked(func() {
 					f.structure = strings.Replace(f.structure, fmt.Sprintf(`"base64" %d `, len(encoded)), fmt.Sprintf(`"base64" %d `, bridge.MaxDraftMIMEBytes+1), 1)
@@ -272,9 +273,15 @@ func TestRichReceipt(t *testing.T) {
 					f.structure = strings.Replace(f.structure, plainStructure(forwardText), structure(tc.body), 1)
 					f.body, f.mimeFields["1.MIME"] = tc.body, tc.header
 				})
+				within := f.structure
 				grow(encoded[1])
 				t.Run(tc.name, func(t *testing.T) {
 					requireToolError(t, save(t, f, session, map[string]any{"partIds": ids}), tc.want)
+					f.requireNoAppend(t, tc.reads)
+					f.locked(func() {
+						f.structure = strings.Replace(within, ` "mixed"`, strings.Repeat(" "+pdf, 60)+` "mixed"`, 1)
+					})
+					requireToolError(t, save(t, f, session, map[string]any{"partIds": ids, "omitUnselected": true}), tc.want)
 					f.requireNoAppend(t, tc.reads)
 				})
 			}

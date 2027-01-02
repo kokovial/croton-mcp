@@ -3108,8 +3108,9 @@ that also has a plain body, and is never saved as plain text instead. The
 consent, `partIds`, size, header, decoding, nesting, control-character and
 no-text rules of `convertHtml` apply, and nothing the HTML names is fetched
 or run. Here characters with no visible form, such as zero-width spaces, also
-count as no text, and a selected file that is too large returns
-`bounds_exceeded` only once the HTML itself is accepted.
+count as no text, and a selected file that is too large, or a message with
+too many MIME parts, returns `bounds_exceeded` only once the HTML itself is
+accepted.
 
 This line stands above the forwarded-message header in both versions:
 
