@@ -44,6 +44,8 @@ func formattedHTML(source string) (string, error) {
 	return out.String(), nil
 }
 
+var spaceControls = strings.NewReplacer("\v", " ", "\f", " ", "\r", " ", "\u0085", " ")
+
 // formatNode writes nothing more once out is over the limit: misnested source
 // can parse into a far larger tree.
 func formatNode(out *strings.Builder, node *html.Node, pre bool) {
@@ -57,12 +59,7 @@ func formatNode(out *strings.Builder, node *html.Node, pre bool) {
 		if !pre {
 			// forwardHTML collapses these, which only a character reference
 			// can name here, so the text check never sees them.
-			text = strings.Map(func(r rune) rune {
-				if unicode.IsControl(r) && unicode.IsSpace(r) && r != '\n' && r != '\t' {
-					return ' '
-				}
-				return r
-			}, text)
+			text = spaceControls.Replace(text)
 		}
 		out.WriteString(html.EscapeString(text))
 		return
