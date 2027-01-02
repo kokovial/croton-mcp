@@ -83,7 +83,6 @@ func (f watchFixture) dropExamine(t *testing.T) {
 	}
 }
 
-// count returns how many commands with verb the Bridge has received.
 func (f watchFixture) count(verb string) int {
 	count := 0
 	for _, command := range f.server.Commands() {

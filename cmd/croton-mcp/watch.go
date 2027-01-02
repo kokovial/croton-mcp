@@ -26,8 +26,7 @@ const (
 
 // runWatchInbox counts new Inbox entries on the owner's terminal until it is
 // stopped, over its own adapter and Bridge connection. Nothing runs the
-// credential helper or dials Bridge before the owner types yes. after starts
-// each wait, as time.After does.
+// credential helper or dials Bridge before the owner types yes.
 func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, stderr io.Writer, after func(time.Duration) <-chan time.Time) error {
 	flags := flag.NewFlagSet("watch-inbox", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -56,8 +55,7 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, s
 
 	auditor := mcpserver.NewAuditor(loaded.Audit, stderr)
 	adapter.AuditGate(auditor.Gate)
-	// As for stdio: logout keeps its command timeout, then queued audit lines
-	// get one second to reach stderr.
+	// Logout keeps its command timeout; then queued audit lines get one second.
 	defer func() {
 		_ = adapter.Close()
 		waitForCleanup(auditor.Flush)
