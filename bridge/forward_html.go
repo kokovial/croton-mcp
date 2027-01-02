@@ -111,8 +111,6 @@ func isCaption(node *html.Node) bool {
 	return node.Type == html.ElementNode && node.Data == "caption"
 }
 
-// writeSpans writes the cell's colspan and rowspan, each only when it is a
-// whole number from 2 to 20.
 func writeSpans(out *strings.Builder, cell *html.Node) {
 	for _, name := range []string{"colspan", "rowspan"} {
 		index := slices.IndexFunc(cell.Attr, func(attr html.Attribute) bool { return attr.Key == name })
