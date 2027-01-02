@@ -33,6 +33,9 @@ import (
 
 var errNoOwnerTerminal = errors.New("owner terminal unavailable")
 
+// watchAfter starts watch-inbox's waits. Only tests change it.
+var watchAfter = time.After
+
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stderr, owneroauth.Defaults()); err != nil {
 		// An audit line stalled on stderr may still hold its write lock, so
@@ -64,7 +67,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			}
 			if command == "watch-inbox" {
 				terminal := watchTerminal{tty, int(tty.Fd())}
-				return runWatchInbox(ctx, arguments, terminal, terminal.foreground, stderr, time.After)
+				return runWatchInbox(ctx, arguments, terminal, terminal.foreground, stderr, watchAfter)
 			}
 			if strings.HasPrefix(command, "upload-") {
 				return runUpload(ctx, command, arguments, tty, uploadClient, openKeychain)

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -32,14 +33,27 @@ const watchBackground = "watch-inbox runs only in the terminal's foreground; run
 
 const watchBody = "From: sender@example.test\r\nSubject: Arrival\r\n\r\nSynthetic arrival\r\n"
 
+// watchGate matches a stderr of only content-free gate lines.
+var watchGate = regexp.MustCompile(`^(\{"event":"bridge_gate","operation":"(inbox_arrivals|close)","outcome":"acquired","wait_us":\d+,"hold_us":\d+(,"worker":1)?\}\n)+$`)
+
+// watchFastEnv makes the installed command's waits 100 times shorter.
+const watchFastEnv = "CROTON_TEST_WATCH_FAST"
+
+func init() {
+	if os.Getenv(watchFastEnv) == "1" {
+		watchAfter = func(wait time.Duration) <-chan time.Time { return time.After(wait / 100) }
+	}
+}
+
 // watchFixture is a stateful synthetic Bridge whose login is read from
 // credentials, and the configuration that reaches it.
 type watchFixture struct {
 	server              *testkit.Server
 	config, credentials string
-	// hold makes Bridge keep each later EXAMINE unanswered, reported on held.
-	hold *atomic.Bool
-	held chan struct{}
+	// hold makes Bridge keep each later EXAMINE, reported on held, until release.
+	hold    *atomic.Bool
+	held    chan struct{}
+	release func()
 }
 
 func newWatchFixture(t *testing.T) watchFixture {
@@ -58,12 +72,13 @@ func newWatchFixture(t *testing.T) watchFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
-	t.Cleanup(func() { close(released) })
+	release := sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
 	cat, err := exec.LookPath("cat")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := watchFixture{server: server, hold: hold, held: held, config: writeServerConfig(t, server), credentials: filepath.Join(t.TempDir(), "credentials.json")}
+	f := watchFixture{server: server, hold: hold, held: held, release: release, config: writeServerConfig(t, server), credentials: filepath.Join(t.TempDir(), "credentials.json")}
 	f.login(t, "owner@example.test")
 	editConfig(t, f.config, func(cfg map[string]any) {
 		cfg["imap"].(map[string]any)["credentialCommand"] = []string{cat, f.credentials}
@@ -190,8 +205,7 @@ func (w *inboxWatch) requireEnd(t *testing.T, want, counts string) {
 	if terminal := w.terminal.String(); got != want || terminal != watchPrompt+counts || len(w.waits) != 0 {
 		t.Fatalf("watch ended with %q, terminal %q, %d waits; want %q after %q", got, terminal, len(w.waits), want, counts)
 	}
-	gate := regexp.MustCompile(`^(\{"event":"bridge_gate","operation":"(inbox_arrivals|close)","outcome":"acquired","wait_us":\d+,"hold_us":\d+(,"worker":1)?\}\n)+$`)
-	if stderr := w.stderr.String(); !gate.MatchString(stderr) {
+	if stderr := w.stderr.String(); !watchGate.MatchString(stderr) {
 		t.Fatalf("stderr = %q", stderr)
 	}
 }
@@ -324,6 +338,52 @@ func TestInboxWatch(t *testing.T) {
 		}
 		if dialed.Load() {
 			t.Fatal("watch connected to SMTP")
+		}
+	})
+
+	// The installed command takes its yes from the terminal, not standard
+	// input, and shows the same counts there and nowhere else.
+	t.Run("Pages/Installed", func(t *testing.T) {
+		f := newWatchFixture(t)
+		var bridge sync.WaitGroup
+		t.Cleanup(bridge.Wait)
+		bridge.Go(func() {
+			reach := func(checks int) {
+				for f.count("EXAMINE") < checks && t.Context().Err() == nil {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			// The baseline is complete once a second check starts.
+			reach(2)
+			f.hold.Store(true)
+			select {
+			case <-f.held:
+			case <-t.Context().Done():
+				return
+			}
+			for range 21 {
+				if _, err := f.server.InsertMessage("INBOX", testkit.MessageSeed{Body: watchBody}); err != nil {
+					t.Error(err)
+				}
+			}
+			f.hold.Store(false)
+			f.release()
+			// Two checks count the 21, then at least one finds nothing before
+			// the UIDs change.
+			reach(f.count("EXAMINE") + 3)
+			if err := f.server.ReplaceUIDValidity("INBOX", 7302); err != nil {
+				t.Error(err)
+			}
+		})
+		transcript, stdout, stderr, err := ownerTerminal(t, append(os.Environ(), watchFastEnv+"=1"), "yes\n", "no\n", "watch-inbox", "--config", f.config)
+		// The terminal also echoes the answer.
+		shown := strings.ReplaceAll(strings.Replace(transcript, "yes\r\n", "", 1), "\r\n", "\n")
+		if want := watchPrompt + "New Inbox entries: 20, more remaining to check\nNew Inbox entries: 1\n"; shown != want {
+			t.Fatalf("terminal = %q, want %q", shown, want)
+		}
+		gates, stopped := strings.CutSuffix(stderr, "croton-mcp: watch-inbox stopped: an Inbox check failed (stale_message_id); run it again to count from then on\n")
+		if !isExitCode(err, 1, new(*exec.ExitError)) || stdout != "" || !stopped || !watchGate.MatchString(gates) {
+			t.Fatalf("watch-inbox = %v, stdout %q, stderr %q", err, stdout, stderr)
 		}
 	})
 
@@ -475,28 +535,30 @@ func TestInboxWatch(t *testing.T) {
 			t.Fatalf("an extra argument reached the prompt: %q", transcript)
 		}
 
+		// A yes on standard input is not the owner's.
 		for _, input := range []string{"\x04", "\n", "no\n", "y\n", "YES\n", "yes\x04\x04"} {
-			transcript, _, diagnostics, err := ownerTerminal(t, os.Environ(), input, "", "watch-inbox", "--config", f.config)
+			transcript, _, diagnostics, err := ownerTerminal(t, os.Environ(), input, "yes\n", "watch-inbox", "--config", f.config)
 			requireRefused(err, diagnostics, "watch-inbox cancelled; nothing was checked")
 			if !strings.Contains(transcript, strings.ReplaceAll(watchPrompt, "\n", "\r\n")) {
 				t.Fatalf("answer %q: terminal %q", input, transcript)
 			}
 		}
 
-		// Started with & by a job-control shell, it leaves the terminal alone.
+		// Started with & by a job-control shell, it shows no prompt and exits
+		// even where the terminal stops background writers. The extra argument
+		// shows that this comes before any other error.
 		sh, err := exec.LookPath("sh")
 		if err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		refusal := filepath.Join(t.TempDir(), "stderr")
-		cmd = setupTerminal(ctx, sh, "yes\n", "-c", `set -m; "$@" 2>"$0" & wait $!`, refusal, cmd.Path, "watch-inbox", "--config", f.config)
+		cmd = setupTerminal(ctx, sh, "yes\n", "-c", `stty tostop; set -m; "$@" & wait $!`, sh, cmd.Path, "watch-inbox", "--config", f.config, "extra")
 		cmd.Env = append(os.Environ(), runMainEnv+"=1")
 		shown, err := cmd.Output()
-		written, _ := os.ReadFile(refusal)
-		requireRefused(err, string(written), watchBackground)
-		if strings.Contains(string(shown), "watch-inbox") {
+		before, refusal, _ := strings.Cut(string(shown), "croton-mcp: ")
+		requireRefused(err, "croton-mcp: "+strings.ReplaceAll(refusal, "\r\n", "\n"), watchBackground)
+		if strings.Contains(before, "watch-inbox") {
 			t.Fatalf("a background watch-inbox showed %q", shown)
 		}
 

@@ -34,6 +34,9 @@ var errWatchBackground = errors.New("watch-inbox runs only in the terminal's for
 // stopped or loses the foreground, over its own adapter and Bridge connection.
 // Nothing runs the credential helper or dials Bridge before the owner types yes.
 func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, foreground func() bool, stderr io.Writer, after func(time.Duration) <-chan time.Time) error {
+	if !foreground() {
+		return errWatchBackground
+	}
 	flags := flag.NewFlagSet("watch-inbox", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "absolute path to the Croton configuration file")
@@ -168,9 +171,16 @@ func (tty watchTerminal) Write(p []byte) (int, error) {
 
 // foreground reports whether this process's group holds the terminal, which
 // the shell keeps from a background command and takes back from a stopped one.
+// Losing it ends the watch, so from then on the process ignores SIGTTOU: with
+// stty tostop, its last lines on standard error would stop it before it exits.
+// Ignoring it any sooner would pass that on to the credential command.
 func (tty watchTerminal) foreground() bool {
 	group, err := unix.IoctlGetInt(tty.fd, unix.TIOCGPGRP)
-	return err == nil && group == unix.Getpgrp()
+	held := err == nil && group == unix.Getpgrp()
+	if !held {
+		signal.Ignore(syscall.SIGTTOU)
+	}
+	return held
 }
 
 // watchInbox records where the Inbox ends, then prints the count of each page
