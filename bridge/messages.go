@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -49,7 +50,8 @@ func (adapter *Adapter) GetMessageMetadata(ctx context.Context, identifier strin
 // BODYSTRUCTURE, its header and at most MaxBodyBytes of its first text/plain
 // leaf, else its first text/html leaf. A Cc repeated anywhere in the
 // header is omitted. Attachment bytes are never read. HTML over the parse
-// limit gives empty text marked truncated, and parsing stops when ctx ends.
+// limit gives empty text marked truncated. Parsing holds no session, but stops
+// when ctx or the read's own deadline ends.
 func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (NormalizedMessage, error) {
 	payload, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -62,7 +64,9 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	var headers MessageHeaders
 	var section *textSection
 	var raw []byte
+	var deadline time.Time
 	err = adapter.execute(ctx, "get_message", func(operationContext context.Context, worker *bridgeWorker) error {
+		deadline, _ = operationContext.Deadline()
 		session := worker.session
 		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
@@ -107,6 +111,8 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	}
 
 	if section != nil {
+		ctx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
 		if err := section.decode(ctx, &message, raw, int64(bounds.MaxBodyBytes), limits.MaxDecodedTextBytes); err != nil {
 			return NormalizedMessage{}, err
 		}

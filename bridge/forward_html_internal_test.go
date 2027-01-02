@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kokovial/croton-mcp/internal/testkit"
 )
@@ -162,22 +163,42 @@ func TestHTMLParseLimit(t *testing.T) {
 		server, adapter := startReadPool(t, BoundsPatch{}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", Messages: []testkit.MessageSeed{
 			{Body: "Subject: Heavy\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + heavy(15_000)},
 		}}}})
+		// A read releases the gate after its last fetch and before parsing.
+		released := func() {}
+		adapter.AuditGate(func(GateTiming) { released() })
 		page, err := adapter.SearchMailPage(t.Context(), SearchQuery{Mailbox: "INBOX"})
 		if err != nil || len(page.Messages) != 1 {
 			t.Fatalf("search = %+v, %v, want one message", page, err)
 		}
 
-		for code, end := range map[string]error{CodeOperationCanceled: context.Canceled, CodeCommandTimedOut: context.DeadlineExceeded} {
+		canceled, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		budgeted := WithReadBudget(t.Context(), time.Now(), time.Minute, 2*time.Second, func() bool { return true })
+		budget := budgeted.Value(readBudgetKey{}).(*readBudget)
+		for _, tc := range []struct {
+			code string
+			ctx  context.Context
+			end  func()
+		}{
+			{CodeOperationCanceled, canceled, cancel},
+			{CodeCommandTimedOut, budgeted, func() { time.Sleep(time.Until(budget.execution)) }},
+		} {
 			before := len(server.Commands())
-			// Only parsing checks the caller's context this often.
-			ctx := &endingContext{Context: t.Context(), checks: 100, err: end}
-			if message, err := adapter.GetMessage(ctx, page.Messages[0].ID); CodeOf(err) != code || message.Headers.Subject != "" {
-				t.Errorf("message = %+v, %v, want %s", message.Headers, err, code)
+			released = tc.end
+			if message, err := adapter.GetMessage(tc.ctx, page.Messages[0].ID); CodeOf(err) != tc.code || message.Headers.Subject != "" {
+				t.Errorf("message = %+v, %v, want %s", message.Headers, err, tc.code)
 			}
 			if !slices.ContainsFunc(server.Commands()[before:], func(command testkit.Command) bool {
 				return strings.Contains(command.Raw, "BODY.PEEK[1]")
 			}) {
-				t.Errorf("%s: the read ended before its body was fetched", code)
+				t.Errorf("%s: the read ended before its body was fetched", tc.code)
+			}
+		}
+
+		for code, end := range map[string]error{CodeOperationCanceled: context.Canceled, CodeCommandTimedOut: context.DeadlineExceeded} {
+			ctx := &endingContext{Context: t.Context(), checks: 100, err: end}
+			if text, _, _, _, err := htmlText(ctx, heavy(15_000), 100, false); CodeOf(err) != code || text != "" {
+				t.Errorf("first parse: text = %q, %v, want %s", text, err, code)
 			}
 
 			// The first parse reads twice and then the end.
