@@ -16,7 +16,6 @@ import (
 	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/net/html"
 )
 
 const (
@@ -24,32 +23,9 @@ const (
 	richHTMLHeader = "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
 )
 
-// richNodes parses formatted again and returns its elements, without the
-// html, head and body the parser adds.
-func richNodes(t *testing.T, formatted string) []*html.Node {
-	t.Helper()
-	document, err := html.Parse(strings.NewReader(formatted))
-	requireForwardSetup(t, err)
-	var nodes []*html.Node
-	for node := range document.Descendants() {
-		if node.Type == html.ElementNode && !slices.Contains([]string{"html", "head", "body"}, node.Data) {
-			nodes = append(nodes, node)
-		}
-	}
-	return nodes
-}
-
-func richText(node *html.Node) string {
-	var text strings.Builder
-	for child := range node.Descendants() {
-		if child.Type == html.TextNode {
-			text.WriteString(child.Data)
-		}
-	}
-	return strings.TrimSpace(text.String())
-}
-
 func TestRichReceipt(t *testing.T) {
+	// quoteHTML opens the HTML part of a draft without the caller's text.
+	quoteHTML := normalHTML(strings.ReplaceAll(richNotice+"\n"+forwardQuote(""), "\n", "\r\n"))
 	// serve replaces f's source with body as one whole HTML message.
 	serve := func(f *forwardFixture, body string) {
 		f.set(textStructure("html", "8bit", utf8Params, len(body)), "1", body)
@@ -107,28 +83,11 @@ func TestRichReceipt(t *testing.T) {
 		if plain != strings.ReplaceAll(want, "\n", "\r\n") {
 			t.Fatalf("plain part = %q, want %q", plain, want)
 		}
-		if !strings.HasPrefix(formatted, strings.ReplaceAll(header, "\n", "<br>\r\n")+"<h1>Your receipt</h1>") {
-			t.Fatalf("HTML part = %q, want the note, notice and forwarded header first", formatted)
-		}
-		var rows []string
-		for _, node := range richNodes(t, formatted) {
-			switch node.Data {
-			case "tr":
-				var cells []string
-				for cell := range node.ChildNodes() {
-					span := ""
-					for _, attr := range cell.Attr {
-						span += " " + attr.Key + "=" + attr.Val
-					}
-					cells = append(cells, cell.Data+span+":"+richText(cell))
-				}
-				rows = append(rows, strings.Join(cells, "|"))
-			case "b":
-				rows = append(rows, "b:"+richText(node))
-			}
-		}
-		if want := []string{"th:Item|th:Qty|th:Price", "td:Widget|td:1|td:€ 5.00", "td:Bolt|td:2|td:€ 0.50", "td colspan=2:Shipping|td:€ 3.25", "b:€ 8.75"}; !slices.Equal(rows, want) {
-			t.Fatalf("rows and bold text = %q, want %q", rows, want)
+		want = strings.ReplaceAll(header, "\n", "<br>\r\n") + "<h1>Your receipt</h1>\r\n<table>\r\n<tbody><tr><th>Item</th><th>Qty</th><th>Price</th></tr>\r\n" +
+			"<tr><td>Widget</td><td>1</td><td>€ 5.00</td></tr>\r\n<tr><td>Bolt</td><td>2</td><td>€ 0.50</td></tr>\r\n" +
+			"<tr><td colspan=\"2\">Shipping</td><td>€ 3.25</td></tr></tbody></table>\r\n<p>Total <b>€ 8.75</b></p>"
+		if formatted != want {
+			t.Fatalf("HTML part = %q, want %q", formatted, want)
 		}
 		requireNoSMTP(t, peer, "saving a formatted draft")
 	})
@@ -154,26 +113,10 @@ func TestRichReceipt(t *testing.T) {
 		if plain != want {
 			t.Fatalf("plain part = %q, want %q", plain, want)
 		}
-		listed := strings.Fields("table thead tbody tfoot tr td th h1 h2 h3 h4 h5 h6 p div br ul ol li pre strong b em i")
-		var spans []string
-		for _, node := range richNodes(t, formatted) {
-			if !slices.Contains(listed, node.Data) {
-				t.Errorf("the HTML part holds a %s element", node.Data)
-			}
-			for _, attr := range node.Attr {
-				spans = append(spans, fmt.Sprintf("%s %s=%s", node.Data, attr.Key, attr.Val))
-			}
-		}
-		if !slices.Equal(spans, []string{"td rowspan=2"}) {
-			t.Errorf("attributes = %q, want only the valid span", spans)
-		}
-		if !strings.Contains(formatted, "See your order or call") {
-			t.Errorf("the HTML part lost a link caption: %q", formatted)
-		}
-		for _, trap := range []string{"href", "src", "http", "data:", "javascript", "run()", "No "} {
-			if strings.Contains(formatted, trap) {
-				t.Errorf("the HTML part holds %q: %q", trap, formatted)
-			}
+		want = quoteHTML + `<h2>Order</h2>CodePay<p>See your order or call</p>` +
+			`<table><thead><tr><th>Item</th></tr></thead><tfoot><tr><td rowspan="2">Sum</td></tr></tfoot></table>Hidden`
+		if formatted != want {
+			t.Fatalf("HTML part = %q, want %q", formatted, want)
 		}
 	})
 
@@ -187,19 +130,11 @@ func TestRichReceipt(t *testing.T) {
 		requireForwardOutcome(t, save(t, f, session, map[string]any{"text": "<b>note</b>\n</p><a href='y'>&amp;"}), "accepted", 0, 0)
 		literal, _ := f.requirePartsAppend(t, wholeRead(body))
 		_, formatted := alternative(t, literal)
-		for _, want := range []string{
-			"&lt;b&gt;note&lt;/b&gt;<br>\r\n&lt;/p&gt;&lt;a href=&#39;y&#39;&gt;&amp;amp;<br>\r\n<br>\r\n" + richNotice,
-			"Subject: &lt;img src=&#34;x&#34;&gt; &amp; &lt;script&gt;s&lt;/script&gt;<br>\r\n",
-			"<p>1 &lt;u&gt;2&lt;/u&gt;</p>",
-		} {
-			if !strings.Contains(formatted, want) {
-				t.Errorf("HTML part = %q, want %q", formatted, want)
-			}
-		}
-		for _, node := range richNodes(t, formatted) {
-			if node.Data != "br" && node.Data != "p" {
-				t.Errorf("literal markup became a %s element", node.Data)
-			}
+		want := "&lt;b&gt;note&lt;/b&gt;<br>\r\n&lt;/p&gt;&lt;a href=&#39;y&#39;&gt;&amp;amp;<br>\r\n<br>\r\n" +
+			strings.Replace(quoteHTML, "Original  subject", "&lt;img src=&#34;x&#34;&gt; &amp; &lt;script&gt;s&lt;/script&gt;", 1) +
+			"<p>1 &lt;u&gt;2&lt;/u&gt;</p>"
+		if formatted != want {
+			t.Errorf("HTML part = %q, want %q", formatted, want)
 		}
 	})
 
@@ -257,16 +192,16 @@ func TestRichReceipt(t *testing.T) {
 			requireToolError(t, save(t, f, session, map[string]any{"partIds": ids, "preserveHtml": false}), errBoundsExceeded)
 			f.requireNoAppend(t, structureRead)
 
-			headers := slices.Concat(header, []string{"UID FETCH 1 (UID BODY.PEEK[1.MIME])"})
+			headers := slices.Clip(slices.Concat(header, []string{"UID FETCH 1 (UID BODY.PEEK[1.MIME])"}))
 			for _, tc := range []struct {
 				name, header, body, want string
 				reads                    []string
 			}{
-				{"no text", richHTMLHeader, empty, errUnsupported, append(slices.Clip(headers), sectionPeek("1", len(empty)))},
-				{"only zero-width text", richHTMLHeader, padded, errUnsupported, append(slices.Clip(headers), sectionPeek("1", len(padded)))},
+				{"no text", richHTMLHeader, empty, errUnsupported, append(headers, sectionPeek("1", len(empty)))},
+				{"only zero-width text", richHTMLHeader, padded, errUnsupported, append(headers, sectionPeek("1", len(padded)))},
 				{"charset mismatch", strings.Replace(richHTMLHeader, "utf-8", "iso-8859-1", 1), body, errUnsupported, headers},
 				{"transfer mismatch", strings.Replace(richHTMLHeader, "8bit", "base64", 1), body, errUnsupported, headers},
-				{"receipt", richHTMLHeader, body, errBoundsExceeded, append(slices.Clip(headers), sectionPeek("1", len(body)))},
+				{"receipt", richHTMLHeader, body, errBoundsExceeded, append(headers, sectionPeek("1", len(body)))},
 			} {
 				encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "small.pdf", exportPayload(57)), namedFile("application/pdf", "report.pdf", exportPayload(600)))
 				f.locked(func() {
@@ -292,9 +227,8 @@ func TestRichReceipt(t *testing.T) {
 	// and the whole HTML part may be at most 262,144 bytes.
 	t.Run("Bounds", func(t *testing.T) {
 		f, session := local(t)
-		prefix := richNotice + "\n" + forwardQuote("")
-		room := maxSendTextBytes - len(prefix)
-		markup := bridge.MaxForwardMIMEBytes - len(normalHTML(strings.ReplaceAll(prefix, "\n", "\r\n"))) - len("a\r\n")
+		room := maxSendTextBytes - len(richNotice+"\n"+forwardQuote(""))
+		markup := bridge.MaxForwardMIMEBytes - len(quoteHTML) - len("a\r\n")
 		// Lines stay short. Each unclosed <p> of the source is rebuilt as 7
 		// bytes, so a full line is 702 bytes of HTML, and a space is one.
 		line := strings.Repeat("<p>", 100) + "\r\n"
