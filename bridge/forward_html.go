@@ -65,80 +65,157 @@ func formattedHTML(ctx context.Context, source string, keepLinks bool, pictureID
 	if out.Len() > MaxForwardMIMEBytes {
 		return "", errorCode(CodeBoundsExceeded)
 	}
-	if !out.visible || (pictureID != "" && (out.pictures != 1 || pictureReferences(reader.source, pictureID) != 1)) {
+	if !out.visible || (pictureID != "" && out.pictures != 1) {
 		return "", errorCode(CodeUnsupported)
+	}
+	for _, scripting := range []bool{true, false} {
+		if pictureID == "" {
+			break
+		}
+		references, err := pictureReferences(ctx, reader.source, pictureID, scripting)
+		if err != nil {
+			return "", err
+		}
+		if references > 1 {
+			return "", errorCode(CodeUnsupported)
+		}
 	}
 	return out.String(), nil
 }
 
-// pictureReferences counts the addresses in source that name id by its cid
-// address: each whole URL attribute, srcset candidate and CSS string or url().
-// It reads tokens, since the parsed tree can repeat an attribute many times
-// over.
-func pictureReferences(source, id string) int {
-	count, sheet := 0, false
-	add := func(addresses ...string) {
-		for _, address := range addresses {
-			if contentID(address) == id {
+// pictureReferences counts the places in source that can name id by its cid
+// address, in any attribute that is not plain text and in CSS. Where it knows
+// no syntax, it counts wherever an address can start, even in a comment or
+// selector of CSS: that refuses a picture, and a miss would not. Scripting
+// decides whether a noscript holds text or elements.
+func pictureReferences(ctx context.Context, source, id string, scripting bool) (int, error) {
+	document, err := (&parseReader{ctx: ctx, source: source}).parse(html.ParseOptionEnableScripting(scripting))
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	// The parser can copy an element, with its attributes, many times over.
+	counted := map[html.Attribute]int{}
+	for node := range document.Descendants() {
+		if node.Type != html.ElementNode {
+			continue
+		}
+		if node.Data == "style" {
+			var sheet strings.Builder
+			for child := range node.ChildNodes() {
+				if child.Type == html.TextNode {
+					sheet.WriteString(child.Data)
+				}
+			}
+			count += countAddresses(sheet.String(), id)
+		}
+		for _, attr := range node.Attr {
+			references, ok := counted[attr]
+			if !ok {
+				references = attributeReferences(attr, id)
+				counted[attr] = references
+			}
+			count += references
+		}
+	}
+	return count, nil
+}
+
+// attributeReferences counts the references to id in one attribute.
+func attributeReferences(attr html.Attribute, id string) int {
+	value := attr.Val
+	switch attr.Key {
+	case "alt", "title", "id", "class", "name", "label", "summary", "placeholder", "originalsrc":
+		// Text, or a mail client's own note of the src beside it.
+		return 0
+	case "src", "href", "background":
+		if contentID(value) == id {
+			return 1
+		}
+		return 0
+	case "srcset", "imagesrcset":
+		count := 0
+		for _, candidate := range sourceCandidate.FindAllStringSubmatch(value, -1) {
+			if contentID(candidate[1]) == id {
 				count++
 			}
 		}
-	}
-	tokenizer := html.NewTokenizer(strings.NewReader(source))
-	for kind := tokenizer.Next(); kind != html.ErrorToken; kind = tokenizer.Next() {
-		token := tokenizer.Token()
-		if sheet && kind == html.TextToken {
-			add(styleAddresses(token.Data)...)
-		}
-		if kind == html.StartTagToken && token.Data == "noscript" {
-			// A mail client runs no script, so it shows what this holds.
-			tokenizer.NextIsNotRawText()
-		}
-		sheet = token.Data == "style" && (kind == html.StartTagToken || kind == html.SelfClosingTagToken)
-		for _, attr := range token.Attr {
-			switch attr.Key {
-			case "src", "href", "xlink:href", "background", "poster", "data", "action", "formaction", "cite",
-				"longdesc", "lowsrc", "dynsrc", "usemap", "classid", "codebase", "manifest", "profile":
-				add(attr.Val)
-			case "srcset", "imagesrcset":
-				for _, candidate := range sourceCandidate.FindAllStringSubmatch(attr.Val, -1) {
-					add(candidate[1])
-				}
-			case "style":
-				add(styleAddresses(attr.Val)...)
-			}
+		return count
+	case "srcdoc":
+		// A page of its own, which is not read, so it counts as a reference.
+		return 1
+	case "archive", "values":
+		value = listSeparators.Replace(value)
+	case "content":
+		value = refreshDelay.ReplaceAllString(value, "")
+	default:
+		if strings.HasPrefix(attr.Key, "data-") || strings.HasPrefix(attr.Key, "aria-") {
+			return 0
 		}
 	}
-	return count
+	return countAddresses(value, id)
 }
 
 var (
-	sourceCandidate = regexp.MustCompile(`[\s,]*(\S*[^\s,])(?:\s[^,]*)?`)
-	// A space that ends a hexadecimal escape is part of it, even in an unquoted
-	// url(), whose name can have escapes too. What follows a space in a malformed
-	// one is skipped, so that a quote there opens no string.
-	styleAddress = regexp.MustCompile(strings.NewReplacer(
-		"ESCAPE", `\\(?:[0-9a-f]{1,6}(?:\r\n|\s)?|.)`,
-		"URL", `(?:\\?u|\\0{0,4}[57]5\s?)(?:\\?r|\\0{0,4}[57]2\s?)(?:\\?l|\\0{0,4}[46]c\s?)`,
-	).Replace(`(?is)/\*.*?(?:\*/|\z)|\[[^\]]*\]?|"((?:[^"\\\n\r\f]|ESCAPE)*)"?|'((?:[^'\\\n\r\f]|ESCAPE)*)'?|` +
-		`URL\(\s*((?:[^"'()\\\s]|ESCAPE)(?:[^()\\\s]|ESCAPE)*)(?:[^)\\]|ESCAPE)*`))
-	styleEscape   = regexp.MustCompile(`(?s)\\(?:([0-9A-Fa-f]{1,6})\s?|(.))`)
+	listSeparators = strings.NewReplacer(",", " ", ";", " ")
+	refreshDelay   = regexp.MustCompile(`(?i)^[\s\d.]*[;,]?\s*(?:url\s*=)?`)
+	// sourceCandidate matches an address and its descriptors, in which a comma
+	// inside parentheses does not end them.
+	sourceCandidate = regexp.MustCompile(`[\s,]*(\S*[^\s,])(?:\s(?:[^,(]|\([^)]*\)?)*)?`)
+	// addressStart finds a cid scheme that starts a value or follows a space, a
+	// quote or a bracket. After any other character it is part of a longer
+	// address.
+	addressStart  = regexp.MustCompile(`(?i)(?:^|[\x00-\x20"'(])c[\t\n\r]*i[\t\n\r]*d[\t\n\r]*:`)
+	styleEscape   = regexp.MustCompile(`(?s)\\(?:[0-9A-Fa-f]{1,6}(?:\r\n|\s)?|\r\n|.)`)
 	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 )
 
-// styleAddresses returns each string and url() of CSS source, where an address
-// can stand, without its escapes. An attribute selector only compares one.
-func styleAddresses(source string) []string {
-	var addresses []string
-	for _, match := range styleAddress.FindAllStringSubmatch(source, -1) {
-		addresses = append(addresses, styleEscape.ReplaceAllStringFunc(match[1]+match[2]+match[3], func(escape string) string {
-			if code, err := strconv.ParseInt(strings.TrimSpace(escape[1:]), 16, 32); err == nil {
-				return string(rune(code))
+// countAddresses counts the cid addresses of id in value, as it is or without
+// its CSS escapes, whichever has more.
+func countAddresses(value, id string) int {
+	plain := styleEscape.ReplaceAllStringFunc(value, func(escape string) string {
+		if code, err := strconv.ParseInt(strings.TrimSpace(escape[1:]), 16, 32); err == nil {
+			return string(rune(code))
+		}
+		// CSS joins the lines around an escaped line end.
+		return strings.TrimLeft(escape[1:], "\r\n\f")
+	})
+	most := 0
+	for _, text := range []string{value, plain} {
+		count := 0
+		for _, match := range addressStart.FindAllStringIndex(text, -1) {
+			if startsWithID(text[match[1]:], id) {
+				count++
 			}
-			return escape[1:]
-		}))
+		}
+		most = max(most, count)
 	}
-	return addresses
+	return most
+}
+
+// startsWithID reports whether address, after its scheme, is id up to its end
+// or a character that can end it, read as contentID reads it.
+func startsWithID(address, id string) bool {
+	for address != "" {
+		octet, size := address[0], 1
+		if octet == '\t' || octet == '\n' || octet == '\r' {
+			address = address[1:]
+			continue
+		}
+		if id == "" {
+			return octet <= ' ' || strings.IndexByte(`"'),;#`, octet) >= 0
+		}
+		if octet == '%' && len(address) >= 3 {
+			if decoded, err := hex.DecodeString(address[1:3]); err == nil {
+				octet, size = decoded[0], 3
+			}
+		}
+		if octet != id[0] {
+			return false
+		}
+		address, id = address[size:], id[1:]
+	}
+	return id == ""
 }
 
 var addressBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")
@@ -177,8 +254,8 @@ func parseHTML(ctx context.Context, source string) (*html.Node, error) {
 // parse parses all sender HTML, offline. Source that takes more than
 // maxParseWork returns CodeBoundsExceeded, and source the parser refuses
 // CodeUnsupported. Parsing stops when ctx ends, with that end's own code.
-func (reader *parseReader) parse() (*html.Node, error) {
-	document, err := html.ParseWithOptions(reader, reader.option())
+func (reader *parseReader) parse(options ...html.ParseOption) (*html.Node, error) {
+	document, err := html.ParseWithOptions(reader, append(options, reader.option())...)
 	if reader.err != nil {
 		return nil, reader.err
 	}

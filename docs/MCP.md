@@ -3266,12 +3266,15 @@ percent-encoded. It needs no visible text beside the picture. These return
 
 - a message without such a picture, or with a second one or any other related
   part;
-- a picture without a Content-ID, with the same one as the HTML, or with an
-  `attachment` disposition;
+- a picture without a Content-ID, with one of more than 998 characters or the
+  same one as the HTML, or with an `attachment` disposition;
 - HTML that does not show the picture, shows it only in an element that is
   left out, or has its `cid:` address a second time, such as in another
-  `img`, a link or a background. An address that only contains that text, such
-  as one of a remote image, does not count;
+  `img`, a link or a style sheet, where one in a comment or a selector can
+  count too. An `iframe` with a page of its own in `srcdoc` counts as one,
+  whatever it holds. The address does not count in visible text, an HTML
+  comment, alternative text, a title, a class or a `data-` attribute, nor does
+  the longer address of a remote image that contains it;
 - GIF, WebP, SVG and every other type, and an animated PNG;
 - data that is broken or not of the declared type.
 

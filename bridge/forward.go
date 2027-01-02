@@ -574,7 +574,7 @@ func (plan *forwardSelection) visitEmbedded(entity projectedEntity, path []int) 
 	if err != nil || (child.mediaType != "image/png" && child.mediaType != "image/jpeg") ||
 		(child.disposition != "" && child.disposition != "inline") ||
 		(encoding != "base64" && encoding != "quoted-printable" && encoding != "binary") ||
-		!opened || !closed || id == "" || strings.EqualFold(picture.ID, root.ID) ||
+		!opened || !closed || id == "" || len(id) > maxPictureID || strings.EqualFold(picture.ID, root.ID) ||
 		strings.ContainsFunc(id, func(r rune) bool { return r <= ' ' || r >= 127 || r == '<' || r == '>' }) {
 		return errorCode(CodeUnsupported)
 	}
@@ -818,6 +818,10 @@ func forwardFileParam(params map[string]string, name string) bool {
 	}
 	return false
 }
+
+// maxPictureID limits a Content-ID to what one header line can hold, since each
+// address in the HTML is compared with it.
+const maxPictureID = 998
 
 // Limits on a picture, both checked before any of its pixels are decoded.
 const (
