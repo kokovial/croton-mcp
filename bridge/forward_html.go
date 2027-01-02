@@ -114,9 +114,16 @@ func pictureReferences(source, id string) int {
 
 var (
 	sourceCandidate = regexp.MustCompile(`[\s,]*(\S*[^\s,])(?:\s[^,]*)?`)
-	styleAddress    = regexp.MustCompile(`(?is)/\*.*?(?:\*/|\z)|\[[^\]]*\]|"((?:[^"\\\n]|\\.)*)"?|'((?:[^'\\\n]|\\.)*)'?|url\(\s*((?:[^"'()\\\s]|\\.)(?:[^()\\\s]|\\.)*)`)
-	styleEscape     = regexp.MustCompile(`(?s)\\(?:([0-9A-Fa-f]{1,6})\s?|(.))`)
-	percentEscape   = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	// A space that ends a hexadecimal escape is part of it, even in an unquoted
+	// url(), whose name can have escapes too. What follows a space in a malformed
+	// one is skipped, so that a quote there opens no string.
+	styleAddress = regexp.MustCompile(strings.NewReplacer(
+		"ESCAPE", `\\(?:[0-9a-f]{1,6}(?:\r\n|\s)?|.)`,
+		"URL", `(?:\\?u|\\0{0,4}[57]5\s?)(?:\\?r|\\0{0,4}[57]2\s?)(?:\\?l|\\0{0,4}[46]c\s?)`,
+	).Replace(`(?is)/\*.*?(?:\*/|\z)|\[[^\]]*\]?|"((?:[^"\\\n\r\f]|ESCAPE)*)"?|'((?:[^'\\\n\r\f]|ESCAPE)*)'?|` +
+		`URL\(\s*((?:[^"'()\\\s]|ESCAPE)(?:[^()\\\s]|ESCAPE)*)(?:[^)\\]|ESCAPE)*`))
+	styleEscape   = regexp.MustCompile(`(?s)\\(?:([0-9A-Fa-f]{1,6})\s?|(.))`)
+	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 )
 
 // styleAddresses returns each string and url() of CSS source, where an address

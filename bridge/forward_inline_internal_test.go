@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +32,8 @@ func TestRichInline(t *testing.T) {
 			{"alone", img, kept, "[Image]"},
 			{"longer addresses", `<img src="https://image.test/assets/cid:logo+1@Sender.test.png" srcset="https://image.test/a,cid:logo+1@Sender.test 2x"><p style="background:url(https://image.test/cid:logo+1@Sender.test)">a</p>` + img, "<p>a</p>" + kept, "a\n[Image]"},
 			{"no addresses", `<style>/* "cid:logo+1@Sender.test" */ img[src="cid:logo+1@Sender.test"]{width:9px}</style><p title="cid:logo+1@Sender.test">cid:logo+1@Sender.test</p>` + img, "<p>cid:logo+1@Sender.test</p>" + kept, "cid:logo+1@Sender.test\n[Image]"},
+			// Scanning to the end again for each bracket would take minutes.
+			{"open brackets", "<style>" + strings.Repeat(`[""`, 80_000) + "</style>" + img, kept, "[Image]"},
 		} {
 			formatted, err := formattedHTML(t.Context(), tc.source, true, pictureID, draftID)
 			if err != nil || formatted != tc.html {
@@ -56,6 +59,9 @@ func TestRichInline(t *testing.T) {
 			"background alone": `<p background="cid:logo+1@Sender.test">a</p>`,
 			"style sheet":      "<style>td{width:100%} p{background:url(cid:logo%2B1%40Sender.test)}</style>a" + img,
 			"style escapes":    `<style>p{content:"it's"; background:url( 'ci\64 :logo\+1@Sender.test' )}</style>a` + img,
+			"unquoted escapes": `<p style="background-image:url(ci\64 :logo\+1@Sender.test)">a</p>` + img,
+			"escaped url":      `<p style="background:\75 r\6C(cid:logo+1@Sender.test)">a</p>` + img,
+			"malformed url":    `<style>p{background:url(a b's)} td{background:url('cid:logo+1@Sender.test')}</style>a` + img,
 			"link to it":       `<a href="cid:logo%2B1@Sender.test">a</a>` + img,
 			"left out":         "a<object>" + img + "</object>",
 			"longer address":   `a<img src="cid:logo+1@Sender.test.more">`,
