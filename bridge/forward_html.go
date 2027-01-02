@@ -104,9 +104,11 @@ type parseReader struct {
 	err    error
 	// links is nil without keepLinks. It holds the anchors that followLinks
 	// lets linkAddress see, and link the one whose end tag may still come.
-	// controls counts the controls in every href of an anchor.
+	// depth is how many elements were open after the last tag, and controls
+	// counts the controls in every href of an anchor.
 	links    map[*html.Node]bool
 	link     *html.Node
+	depth    int
 	controls int
 }
 
@@ -174,6 +176,9 @@ func (reader *parseReader) followLinks() {
 	started := kind == html.StartTagToken
 	anchorTag := (started || kind == html.EndTagToken) && token.FieldByName("Data").String() == "a"
 	open := reader.parser.FieldByName("oe")
+	// The parser inserts an empty paragraph for an end tag that closes none.
+	inserted := kind == html.EndTagToken && token.FieldByName("Data").String() == "p" && open.Len() >= reader.depth
+	reader.depth = open.Len()
 
 	if reader.link != nil && anchorTag && !started {
 		reader.links[reader.link] = true
@@ -184,7 +189,7 @@ func (reader *parseReader) followLinks() {
 			reader.work++
 			around = around || !boldOrItalic(openNode(open, i))
 		}
-		if closed := i < 0; closed && (started || reader.contentNext()) || !closed && around {
+		if closed := i < 0; closed && (started || inserted || reader.contentNext()) || !closed && around {
 			reader.link = nil
 		}
 	}

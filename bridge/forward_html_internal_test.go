@@ -218,6 +218,13 @@ func TestRichLinks(t *testing.T) {
 			{"<p>" + link + "Order <div>details</div></a></p>", "<p>Order </p><div>details</div><p></p>"},
 			{"<p>" + link + "Order <div></div></a></p>", "<p>Order </p><div></div><p></p>"},
 			{"<p>" + link + "Order<hr></a></p>", "<p>Order</p><p></p>"},
+			// An end tag that closes no paragraph inserts an empty one.
+			{"<p>" + link + "Order</p></p></a>", "<p>Order</p><p></p>"},
+			{"<p>" + link + "Order</p> <!-- > --></P ></a>", "<p>Order</p> <p></p>"},
+			{"<div>" + link + "Order</div></p></a>", "<div>Order</div><p></p>"},
+			{"<p>" + link + "Order</p></body></p></a>", "<p>Order</p><p></p>"},
+			{"<!DOCTYPE html><div><p></p><table><td>" + link + "Order</td></p></a></table></div>", "<div><p></p><p></p><table><tbody><tr><td>Order</td></tr></tbody></table></div>"},
+			{"<p><table><td>" + link + "Order</td></p></a></table>", "<p><p></p><table><tbody><tr><td>Order</td></tr></tbody></table></p>"},
 			{"<!DOCTYPE html><p>" + link + "Order<table><tr><td>details</table></a>", "<p>Order</p><table><tbody><tr><td>details</td></tr></tbody></table>"},
 			{"<table>" + link + "Order<td>details</td></a></table>", "Order<table><tbody><tr><td>details</td></tr></tbody></table>"},
 			{"<div>" + link + "<b>Order</b><div>details</a></div></div>", "<div><b>Order</b><div>details</div></div>"},
@@ -239,6 +246,7 @@ func TestRichLinks(t *testing.T) {
 			{"<p>" + link + "Order</p>\n<!-- > --></a\n title='>'>", "<p>" + link + "Order</a> [https://link.test/a]</p>\n"},
 			{"<table><td>" + link + "Order</td></a/></table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td></tr></tbody></table>"},
 			{"<font>" + link + "Order</font></a>", link + "Order</a> [https://link.test/a]"},
+			{"<p><font>" + link + "Order</font> </p></a>", "<p>" + link + "Order</a> [https://link.test/a] </p>"},
 		} {
 			if formatted, err := formattedHTML(t.Context(), tc.source, true); err != nil || formatted != tc.html {
 				t.Errorf("%q: HTML = %q, %v, want %q", tc.source, formatted, err, tc.html)
