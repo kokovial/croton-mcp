@@ -841,6 +841,35 @@ func (result threadCountsResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(counts)
 }
 
+// threadIDsResult is the idsOnly result. It shrinks as the ordinary result it
+// holds does, and once that fits it marshals only the retained nodes' keys.
+type threadIDsResult struct{ *getThreadResult }
+
+func (result threadIDsResult) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(result.getThreadResult)
+	if err != nil || len(encoded) > maxToolResultBytes {
+		return encoded, err
+	}
+
+	ids := struct {
+		MessageIDs          []string                  `json:"messageIds"`
+		Truncated           bool                      `json:"truncated"`
+		SentStatus          string                    `json:"sentStatus,omitempty"`
+		ExtraFolderStatuses []threadFolderStatus      `json:"extraFolderStatuses,omitempty"`
+		UnavailableMembers  []threadUnavailableMember `json:"unavailableMembers,omitempty"`
+	}{
+		MessageIDs:          make([]string, 0, len(result.Nodes)),
+		Truncated:           result.Truncated,
+		SentStatus:          result.SentStatus,
+		ExtraFolderStatuses: result.ExtraFolderStatuses,
+		UnavailableMembers:  result.UnavailableMembers,
+	}
+	for _, node := range result.Nodes {
+		ids.MessageIDs = append(ids.MessageIDs, node.Key)
+	}
+	return json.Marshal(ids)
+}
+
 // threadHeaderLocalFailure reports whether a selected header read failed only
 // because canonical header normalization rejected a malformed encoded word.
 // Any bridge error code, including one wrapped or joined beside the
@@ -863,14 +892,20 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 		ExtraFolders     []string `json:"extraFolders"`
 		IncludeReadState bool     `json:"includeReadState"`
 		CountsOnly       *bool    `json:"countsOnly"`
+		IDsOnly          *bool    `json:"idsOnly"`
 	}
-	// A call with countsOnly, even false, takes only exact spellings.
+	// A call with countsOnly or idsOnly, even false, takes only exact spellings.
 	if !decodeArguments(arguments, &input) || !validMessageIdentifier(input.MessageID) ||
 		input.ExtraFolders != nil && !validFolderNames(arguments, input.ExtraFolders, maxThreadExtraFolders) ||
-		input.CountsOnly != nil && !exactFields(arguments, "messageId", "maxMessages", "includeSent", "extraFolders", "includeReadState", "countsOnly") {
+		(input.CountsOnly != nil || input.IDsOnly != nil) && !exactFields(arguments, "messageId", "maxMessages", "includeSent", "extraFolders", "includeReadState", "countsOnly", "idsOnly") {
 		return nil, errInvalidArgument
 	}
 	countsOnly := input.CountsOnly != nil && *input.CountsOnly
+	idsOnly := input.IDsOnly != nil && *input.IDsOnly
+	// Read states would be hidden, yet could still shorten the page.
+	if idsOnly && (countsOnly || input.IncludeReadState) {
+		return nil, errInvalidArgument
+	}
 	limit, ok := clampLimit(input.MaxMessages, defaultThreadMessages, maxThreadMessages)
 	if !ok {
 		return nil, errInvalidArgument
@@ -945,6 +980,9 @@ func runGetThread(ctx context.Context, deps Options, arguments json.RawMessage) 
 	}
 	if countsOnly {
 		return threadCountsResult{&result}, ""
+	}
+	if idsOnly {
+		return threadIDsResult{&result}, ""
 	}
 	return &result, ""
 }

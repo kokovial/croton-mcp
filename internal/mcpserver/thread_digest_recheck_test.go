@@ -41,6 +41,7 @@ func recheckCalls(anchor string) []recheckCall {
 		{"Sent", "get_thread", runGetThread, map[string]any{"messageId": anchor, "includeSent": true}},
 		{"Extra", "get_thread", runGetThread, map[string]any{"messageId": anchor, "extraFolders": []string{"Archive", "Folders/Tax"}}},
 		{"Counts", "get_thread", runGetThread, map[string]any{"messageId": anchor, "includeSent": true, "countsOnly": true}},
+		{"IDs", "get_thread", runGetThread, map[string]any{"messageId": anchor, "includeSent": true, "idsOnly": true}},
 		{"Digest", "select_digest_candidates", runSelectDigestCandidates, map[string]any{"mailbox": "INBOX"}},
 		{"Senders", "select_digest_candidates", runSelectDigestCandidates, map[string]any{"mailbox": "INBOX", "senderSummaryOnly": true}},
 	}
@@ -180,7 +181,8 @@ func TestThreadDigestRecheck(t *testing.T) {
 	})
 
 	// Over HTTP, a grant revoked during the last read, with no later lease to
-	// recheck it, fails the call without its rows.
+	// recheck it, fails the call without its rows,
+	// counts or IDs.
 	t.Run("Grant", func(t *testing.T) {
 		t.Parallel()
 
