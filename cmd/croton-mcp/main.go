@@ -55,7 +55,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	if len(arguments) > 0 && !strings.HasPrefix(arguments[0], "-") {
 		command, arguments = arguments[0], arguments[1:]
 		switch command {
-		case "setup", "pair", "approve", "clients", "unpair", "upload-pair", "upload-unpair", "watch-inbox":
+		case "setup", "pair", "approve", "clients", "unpair", "upload-pair", "upload-unpair", "watch-inbox", "webhook-test":
 			tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 			if err != nil {
 				return errNoOwnerTerminal
@@ -68,6 +68,9 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 			if command == "watch-inbox" {
 				terminal := watchTerminal{tty, int(tty.Fd())}
 				return runWatchInbox(ctx, arguments, terminal, terminal.foreground, stderr, watchAfter)
+			}
+			if command == "webhook-test" {
+				return runHookTest(ctx, arguments, tty)
 			}
 			if strings.HasPrefix(command, "upload-") {
 				return runUpload(ctx, command, arguments, tty, uploadClient, openKeychain)

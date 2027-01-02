@@ -1,0 +1,265 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+var (
+	hookTestKey = bytes.Repeat([]byte{0xfb}, 32)
+	hookBody    = regexp.MustCompile(`^\{"type":"webhook_test","eventId":"([0-9a-f]{32})","issuedAt":([0-9]+),"count":0\}$`)
+)
+
+type hookRequest struct {
+	method, path, contentType string
+	signature                 []string
+	body                      []byte
+}
+
+// hookReceiver is a loopback HTTP server that counts connections and keeps
+// each request.
+type hookReceiver struct {
+	*httptest.Server
+	port        int
+	connections atomic.Int32
+	settled     int32
+	requests    chan hookRequest
+}
+
+func newHookReceiver(t *testing.T, reply http.HandlerFunc) *hookReceiver {
+	t.Helper()
+	r := &hookReceiver{requests: make(chan hookRequest, 8)}
+	r.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/settle" {
+			return
+		}
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		r.requests <- hookRequest{request.Method, request.URL.Path, request.Header.Get("Content-Type"), request.Header.Values("X-Croton-Signature"), body}
+		reply(w, request)
+	}))
+	r.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			r.connections.Add(1)
+		}
+	}
+	r.Start()
+	t.Cleanup(r.Close)
+	r.port = r.Listener.Addr().(*net.TCPAddr).Port
+	return r
+}
+
+// requireConnections requires how many connections the command made. They are
+// accepted in order, so a reply to one more means all before it were counted.
+func (r *hookReceiver) requireConnections(t *testing.T, want int32) {
+	t.Helper()
+	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	response, err := client.Get(r.URL + "/settle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	r.settled++
+	if got := r.connections.Load() - r.settled; got != want || len(r.requests) != int(want) {
+		t.Fatalf("receiver had %d connections and %d requests, want %d of each", got, len(r.requests), want)
+	}
+}
+
+func writeHook(t *testing.T, port int, extra string) string {
+	t.Helper()
+	path := filepath.Join(canonicalTempDir(t), "hook.json")
+	contents := fmt.Sprintf(`{"port":%d,"key":%q%s}`, port, base64.StdEncoding.EncodeToString(hookTestKey), extra)
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func hookPrompt(port int) string {
+	return fmt.Sprintf("webhook-test sends one signed test event, which holds no mail, to\nhttp://127.0.0.1:%d/croton/events\n\nType yes to send it: ", port)
+}
+
+// runHook runs the installed command on a terminal. It returns what the
+// terminal showed, without the echoed input, and standard error.
+func runHook(t *testing.T, env []string, input, path string) (terminal, stderr string, err error) {
+	t.Helper()
+	transcript, stdout, stderr, err := ownerTerminal(t, append(os.Environ(), env...), input, "yes\n", "webhook-test", "--hook", path)
+	if stdout != "" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	// The echo can land anywhere in the prompt.
+	terminal = strings.Replace(strings.ReplaceAll(transcript, "\r\n", "\n"), input, "", 1)
+	return terminal, stderr, err
+}
+
+func TestHookTest(t *testing.T) {
+	t.Run("Signed", func(t *testing.T) {
+		t.Parallel()
+		receiver := newHookReceiver(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		path := writeHook(t, receiver.port, "")
+
+		// The default mail configuration names a listener that no one may dial.
+		bridge := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
+		home := canonicalTempDir(t)
+		if err := os.MkdirAll(filepath.Join(home, ".config", "croton"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mail := fmt.Sprintf(`{"imap":{"port":%d,"tlsMode":"implicit","credentialCommand":["/bin/echo","{}"],"tls":{"spkiSha256":"%064d"}},"forward":{"smtpPort":%[1]d,"stateDir":%[3]q}}`,
+			bridge.port, 0, filepath.Join(home, "forward"))
+		if err := os.WriteFile(filepath.Join(home, ".config", "croton", "mail.json"), []byte(mail), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ids := map[string]bool{}
+		for range 2 {
+			before := time.Now().Unix()
+			terminal, stderr, err := runHook(t, []string{"HOME=" + home}, "yes\n", path)
+			after := time.Now().Unix()
+			want := hookPrompt(receiver.port) + "\nThe receiver answered HTTP 204. That alone does not prove that it checked the signature.\n"
+			if err != nil || stderr != "" || terminal != want {
+				t.Fatalf("webhook-test = %v, terminal %q, stderr %q; want %q", err, terminal, stderr, want)
+			}
+
+			got := <-receiver.requests
+			mac := hmac.New(sha256.New, hookTestKey)
+			mac.Write(got.body)
+			if len(got.signature) != 1 || got.signature[0] != hex.EncodeToString(mac.Sum(nil)) {
+				t.Fatalf("signature = %q, which does not match the body", got.signature)
+			}
+			if got.method != http.MethodPost || got.path != "/croton/events" || got.contentType != "application/json" {
+				t.Fatalf("request = %s %s as %q", got.method, got.path, got.contentType)
+			}
+			fields := hookBody.FindSubmatch(got.body)
+			if fields == nil {
+				t.Fatalf("body = %q", got.body)
+			}
+			if issued, err := strconv.ParseInt(string(fields[2]), 10, 64); err != nil || issued < before || issued > after {
+				t.Fatalf("issuedAt = %s, want from %d to %d", fields[2], before, after)
+			}
+			ids[string(fields[1])] = true
+		}
+		if len(ids) != 2 {
+			t.Fatal("two events had the same eventId")
+		}
+		bridge.requireConnections(t, 0)
+	})
+
+	t.Run("Failure", func(t *testing.T) {
+		t.Parallel()
+		const reply = "synthetic-reply-text"
+		const noReply = "no valid HTTP reply from the receiver within 5 seconds. It may still have received the event, which is not sent again"
+		redirected := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
+		for _, test := range []struct {
+			name, want string
+			reply      http.HandlerFunc
+		}{
+			{"redirect", "the receiver answered HTTP 307, not 2xx. The event is not sent again", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", redirected.URL+"/"+reply)
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				_, _ = io.WriteString(w, reply)
+			}},
+			{"bad request", "the receiver answered HTTP 400, not 2xx. The event is not sent again", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Reply", reply)
+				http.Error(w, reply, http.StatusBadRequest)
+			}},
+			{"timeout", noReply, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() }},
+			{"large headers", noReply, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Reply", strings.Repeat(reply, 2000))
+			}},
+			{"not HTTP", noReply, func(w http.ResponseWriter, _ *http.Request) {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.WriteString(conn, reply+"\r\n\r\n")
+				_ = conn.Close()
+			}},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				receiver := newHookReceiver(t, test.reply)
+				terminal, stderr, err := runHook(t, nil, "yes\n", writeHook(t, receiver.port, ""))
+				// Exact output leaves no room for the key, signature or reply.
+				if want := "croton-mcp: webhook-test failed: " + test.want + "\n"; err == nil || stderr != want || terminal != hookPrompt(receiver.port) {
+					t.Fatalf("webhook-test = %v, terminal %q, stderr %q; want %q", err, terminal, stderr, want)
+				}
+				receiver.requireConnections(t, 1)
+			})
+		}
+		redirected.requireConnections(t, 0)
+	})
+
+	t.Run("Policy", func(t *testing.T) {
+		t.Parallel()
+		receiver := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
+		good := writeHook(t, receiver.port, "")
+		link := filepath.Join(filepath.Dir(good), "link.json")
+		if err := os.Symlink(good, link); err != nil {
+			t.Fatal(err)
+		}
+		readable := writeHook(t, receiver.port, "")
+		if err := os.Chmod(readable, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		short := filepath.Join(canonicalTempDir(t), "hook.json")
+		if err := os.WriteFile(short, fmt.Appendf(nil, `{"port":%d,"key":%q}`, receiver.port, base64.StdEncoding.EncodeToString(hookTestKey[1:])), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		const unreadable, invalid = "configuration file is unreadable", "configuration file is invalid"
+		const cancelled = "webhook-test cancelled; nothing was sent"
+		for _, test := range []struct{ name, path, input, terminal, want string }{
+			{"symlink", link, "yes\n", "", unreadable},
+			{"world-readable", readable, "yes\n", "", unreadable},
+			{"URL field", writeHook(t, receiver.port, `,"url":"`+receiver.URL+`"`), "yes\n", "", invalid},
+			{"zero port", writeHook(t, 0, ""), "yes\n", "", invalid},
+			{"short key", short, "yes\n", "", invalid},
+			{"no", good, "no\n", hookPrompt(receiver.port), cancelled},
+			{"y", good, "y\n", hookPrompt(receiver.port), cancelled},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				terminal, stderr, err := runHook(t, nil, test.input, test.path)
+				if want := "croton-mcp: " + test.want + "\n"; err == nil || stderr != want || terminal != test.terminal {
+					t.Fatalf("webhook-test = %v, terminal %q, stderr %q; want %q", err, terminal, stderr, want)
+				}
+			})
+		}
+		receiver.requireConnections(t, 0)
+
+		// Go itself never proxies loopback, so the run below cannot tell whether
+		// the transport would.
+		if hookClient.Transport.(*http.Transport).Proxy != nil || hookClient.Timeout != 5*time.Second {
+			t.Fatal("the webhook client takes a proxy or has another deadline")
+		}
+		proxy := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
+		env := []string{"NO_PROXY=", "no_proxy="}
+		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+			env = append(env, name+"="+proxy.URL, strings.ToLower(name)+"="+proxy.URL)
+		}
+		if _, stderr, err := runHook(t, env, "yes\n", good); err != nil || stderr != "" {
+			t.Fatalf("webhook-test with a proxy set = %v, stderr %q", err, stderr)
+		}
+		receiver.requireConnections(t, 1)
+		proxy.requireConnections(t, 0)
+	})
+}
