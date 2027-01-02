@@ -411,13 +411,13 @@ func TestRichAlternative(t *testing.T) {
 		file := func(kind, name string, content []byte) string {
 			return "--mixed\r\n" + fileFields(kind, "filename="+name) + "\r\n" + base64.StdEncoding.EncodeToString(content) + "\r\n"
 		}
-		server, _, session, sourceID := forwardMailbox(t, sourceHeader+"Content-Type: multipart/mixed; boundary=mixed\r\n\r\n--mixed\r\n"+pair+
+		server, peer, session, sourceID := forwardMailbox(t, sourceHeader+"Content-Type: multipart/mixed; boundary=mixed\r\n\r\n--mixed\r\n"+pair+
 			file("application/pdf", "receipt.pdf", pdf)+file("application/zip", "terms.zip", []byte("not selected"))+"--mixed--\r\n")
 		parts := listParts(t, session, sourceID)
 		if len(parts) != 2 || parts[0].Filename != "receipt.pdf" {
 			t.Fatalf("source attachments = %+v, want the PDF and one more", parts)
 		}
-		literal, _, sections := save(t, server, session, 1, map[string]any{"messageId": sourceID,
+		literal, _, sections := save(t, server, session, 1, map[string]any{"messageId": sourceID, "to": forwardTo,
 			"partIds": []string{parts[0].PartID}, "omitUnselected": true})
 		if want := []string{"HEADER", "1.MIME", "1.1.MIME", "1.2.MIME", "1.2", "2"}; !slices.Equal(sections, want) {
 			t.Fatalf("sections read = %q, want %q", sections, want)
@@ -429,6 +429,7 @@ func TestRichAlternative(t *testing.T) {
 		if files := savedFiles(t, literal); len(files) != 1 || !bytes.Equal(files[0].content, pdf) {
 			t.Fatalf("saved files = %+v, want the source's PDF alone", files)
 		}
+		requireNoSMTP(t, peer, "saving a formatted draft")
 	})
 
 	const body, pairHeader = "<p>22.22</p>", "Content-Type: multipart/alternative; boundary=pair\r\n"
@@ -441,19 +442,27 @@ func TestRichAlternative(t *testing.T) {
 		f, session := richFixture(t)
 		const pdf = `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)`
 		both := multiStructure("alternative", plain, formatted)
+		attached := func(part string) string {
+			return strings.Replace(part, "1 NIL NIL NIL NIL)", `1 NIL ("attachment" NIL) NIL NIL)`, 1)
+		}
 		for _, tc := range []struct {
 			name, structure, plainHeader, htmlHeader string
 			reads                                    []string
 		}{
+			{"two HTML parts", multiStructure("alternative", formatted, formatted), plainMIME, richHTMLHeader, structureRead},
 			{"HTML before plain", multiStructure("alternative", formatted, plain), plainMIME, richHTMLHeader, structureRead},
 			{"file in the alternative", multiStructure("alternative", plain, formatted, pdf), plainMIME, richHTMLHeader, structureRead},
-			{"attached plain", multiStructure("alternative", strings.Replace(plain, "1 NIL NIL NIL NIL)", `1 NIL ("attachment" NIL) NIL NIL)`, 1), formatted), plainMIME, richHTMLHeader, structureRead},
+			{"attached HTML", multiStructure("alternative", plain, attached(formatted)), plainMIME, richHTMLHeader, structureRead},
+			{"attached plain", multiStructure("alternative", attached(plain), formatted), plainMIME, richHTMLHeader, structureRead},
 			{"wrapped plain", multiStructure("alternative", multiStructure("mixed", plain), formatted), plainMIME, richHTMLHeader, structureRead},
 			{"pair after a file", multiStructure("mixed", pdf, both), plainMIME, richHTMLHeader, structureRead},
 			{"text after the pair", multiStructure("mixed", both, plain), plainMIME, richHTMLHeader, structureRead},
 			{"attached message", multiStructure("mixed", both, pdf, nestedMessage), plainMIME, richHTMLHeader, structureRead},
 			{"plain disposition", both, plainMIME + "Content-Disposition: attachment\r\n", richHTMLHeader, headerRead},
+			{"plain charset", both, strings.Replace(plainMIME, "utf-8", "iso-8859-1", 1), richHTMLHeader, headerRead},
+			{"plain transfer encoding", both, strings.Replace(plainMIME, "8bit", "base64", 1), richHTMLHeader, headerRead},
 			{"HTML charset", both, plainMIME, strings.Replace(richHTMLHeader, "utf-8", "iso-8859-1", 1), append(headerRead, mimeRead("2"))},
+			{"HTML transfer encoding", both, plainMIME, strings.Replace(richHTMLHeader, "8bit", "base64", 1), append(headerRead, mimeRead("2"))},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f.set(tc.structure, "1", "11.11", "2")
