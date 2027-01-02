@@ -26,6 +26,12 @@ const (
 	richHTMLHeader = "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
 )
 
+func richFixture(t *testing.T) (*forwardFixture, *mcp.ClientSession) {
+	t.Helper()
+	f := draftFixture(t)
+	return f, connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true})
+}
+
 func TestRichReceipt(t *testing.T) {
 	// quoteHTML opens the HTML part of a draft without the caller's text.
 	quoteHTML := normalHTML(strings.ReplaceAll(richNotice+"\n"+forwardQuote(""), "\n", "\r\n"))
@@ -37,11 +43,6 @@ func TestRichReceipt(t *testing.T) {
 	}
 	wholeRead := func(body string) []string {
 		return slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])", sectionPeek("1", len(body))})
-	}
-	local := func(t *testing.T) (*forwardFixture, *mcp.ClientSession) {
-		t.Helper()
-		f := draftFixture(t)
-		return f, connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true})
 	}
 	save := func(t *testing.T, f *forwardFixture, session *mcp.ClientSession, extra map[string]any) *mcp.CallToolResult {
 		t.Helper()
@@ -106,7 +107,7 @@ func TestRichReceipt(t *testing.T) {
 			`<p style="color:red">See <a href="https://link.test/x">your order</a> or <a href="javascript:run()">call</a></p>` +
 			`<table border="1"><thead><tr><th scope="col" colspan="21">Item</th></tr></thead><tfoot><tr><td rowspan="2" onclick="run()">Sum</td></tr></tfoot></table>` +
 			`<span style="display:none">Hidden</span></body></html>`
-		f, session := local(t)
+		f, session := richFixture(t)
 		serve(f, body)
 		requireForwardOutcome(t, save(t, f, session, nil), "accepted", 0, 0)
 		literal, _ := f.requirePartsAppend(t, wholeRead(body))
@@ -150,7 +151,7 @@ func TestRichReceipt(t *testing.T) {
 	// is literal text in the HTML part.
 	t.Run("Escape", func(t *testing.T) {
 		const body = "<p>1 &lt;u&gt;2&lt;/u&gt;</p>"
-		f, session := local(t)
+		f, session := richFixture(t)
 		serve(f, body)
 		f.setHeader(strings.Replace(forwardHeader, "Original  subject", `<img src="x"> & <script>s</script>`, 1))
 		requireForwardOutcome(t, save(t, f, session, map[string]any{"text": "<b>note</b>\n</p><a href='y'>&amp;"}), "accepted", 0, 0)
@@ -167,7 +168,7 @@ func TestRichReceipt(t *testing.T) {
 	// Anything but a supported, consistent HTML layout is refused, and never
 	// saved as plain text instead.
 	t.Run("Refuse", func(t *testing.T) {
-		f, session := local(t)
+		f, session := richFixture(t)
 		const body, empty = "<p>Receipt</p>", `<img src="x" alt="a"><textarea>1</textarea><p> &nbsp;</p>`
 		const padded = `<img src="x"><p>&#8203;</p>`
 		structure := func(body string) string { return textStructure("html", "8bit", utf8Params, len(body)) }
@@ -251,7 +252,7 @@ func TestRichReceipt(t *testing.T) {
 	// The plain part keeps its 16,384-byte limit, with each line end as LF,
 	// and the whole HTML part may be at most 262,144 bytes.
 	t.Run("Bounds", func(t *testing.T) {
-		f, session := local(t)
+		f, session := richFixture(t)
 		room := maxSendTextBytes - len(richNotice+"\n"+forwardQuote(""))
 		markup := bridge.MaxForwardMIMEBytes - len(quoteHTML) - len("a\r\n")
 		// Lines stay short. Each unclosed <p> of the source is rebuilt as 7
@@ -285,7 +286,7 @@ func TestRichReceipt(t *testing.T) {
 	})
 
 	t.Run("Input", func(t *testing.T) {
-		f, session := local(t)
+		f, session := richFixture(t)
 		serve(f, "<p>Receipt</p>")
 		for _, args := range []map[string]any{
 			{"preserveHtml": nil},
@@ -304,7 +305,7 @@ func TestRichReceipt(t *testing.T) {
 	// False changes nothing, and true changes neither the consent to omit a
 	// file nor the grants that returnId needs.
 	t.Run("Access", func(t *testing.T) {
-		f, session := local(t)
+		f, session := richFixture(t)
 		for _, convert := range []bool{false, true} {
 			requireForwardOutcome(t, save(t, f, session, map[string]any{"preserveHtml": false, "convertHtml": convert}), "accepted", 0, 0)
 			literal, _ := f.requirePartsAppend(t, plainSourceRead)
@@ -434,16 +435,11 @@ func TestRichAlternative(t *testing.T) {
 	const body, pairHeader = "<p>22.22</p>", "Content-Type: multipart/alternative; boundary=pair\r\n"
 	plain, formatted := plainStructure("11.11"), textStructure("html", "8bit", utf8Params, len(body))
 	headerRead := slices.Clip(slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])", mimeRead("1")}))
-	local := func(t *testing.T) (*forwardFixture, *mcp.ClientSession) {
-		t.Helper()
-		f := draftFixture(t)
-		return f, connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true})
-	}
 
 	// Any other layout is refused from its BODYSTRUCTURE, and a part whose own
 	// header disagrees with it before any body is read.
 	t.Run("Refuse", func(t *testing.T) {
-		f, session := local(t)
+		f, session := richFixture(t)
 		const pdf = `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)`
 		const calendar = `("text" "calendar" ("charset" "utf-8") NIL NIL "8bit" 9 1 NIL NIL NIL NIL)`
 		attached := func(part string) string {
@@ -492,7 +488,7 @@ func TestRichAlternative(t *testing.T) {
 
 	// Each part is checked against its own BODYSTRUCTURE declarations.
 	t.Run("Declarations", func(t *testing.T) {
-		f, session := local(t)
+		f, session := richFixture(t)
 		f.set(multiStructure("alternative", textStructure("plain", "base64", `("charset" "iso-8859-1")`, 8), formatted), "2", body)
 		f.setMIME(map[string]string{"HEADER": pairHeader, "1.MIME": "Content-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: base64\r\n", "2.MIME": richHTMLHeader})
 		f.takeLog()
@@ -502,7 +498,7 @@ func TestRichAlternative(t *testing.T) {
 
 	// Without preserveHtml, the same pair is quoted from its plain part.
 	t.Run("Plain", func(t *testing.T) {
-		f, session := local(t)
+		f, session := richFixture(t)
 		f.set(multiStructure("alternative", plain, formatted), "1", "11.11")
 		f.setMIME(map[string]string{"HEADER": pairHeader, "1.MIME": plainMIME, "2.MIME": richHTMLHeader})
 		f.takeLog()
