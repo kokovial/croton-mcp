@@ -351,6 +351,49 @@ func TestRichInline(t *testing.T) {
 		}
 	})
 
+	// A picture need not be base64. The decoded size has the same limit.
+	t.Run("Encodings", func(t *testing.T) {
+		f, session := richFixture(t)
+		quoted := func(content []byte) string {
+			var out strings.Builder
+			writer := quotedprintable.NewWriter(&out)
+			writer.Binary = true
+			_, err := writer.Write(content)
+			requireForwardSetup(t, err)
+			requireForwardSetup(t, writer.Close())
+			return out.String()
+		}
+		content := encodedPNG(t)
+		over := append(slices.Clip(content), make([]byte, 2097153-len(content))...)
+		for _, tc := range []struct{ name, encoding, body, want string }{
+			{"quoted-printable", "quoted-printable", quoted(content), ""},
+			{"binary", "binary", string(content), ""},
+			{"quoted-printable over", "quoted-printable", quoted(over), errBoundsExceeded},
+			{"binary over", "binary", string(over), errBoundsExceeded},
+			{"broken quoted-printable", "quoted-printable", quoted(content) + "=0", errUnsupported},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reads := serveLogo(f, logoHTML, "png", nil)
+				f.locked(func() {
+					f.structure = strings.Replace(f.structure, `"base64" 0`, fmt.Sprintf("%q %d", tc.encoding, len(tc.body)), 1)
+					f.bodies["2"] = tc.body
+					f.mimeFields["2.MIME"] = strings.Replace(logoHeader, "base64", tc.encoding, 1)
+				})
+				reads[len(reads)-1] = sectionPeek("2", len(tc.body))
+				result := saveFormatted(t, f, session, keep)
+				if tc.want != "" {
+					requireToolError(t, result, tc.want)
+					f.requireNoAppend(t, reads)
+					return
+				}
+				requireForwardOutcome(t, result, "accepted", 0, 0)
+				literal, _ := f.requirePartsAppend(t, reads)
+				_, formatted, picture := savedInline(t, literal)
+				requirePicture(t, picture, "image/png", "image-1.png", formatted, quoteHTML(inlineNotice)+"<p>Acme</p>%s")
+			})
+		}
+	})
+
 	// Every refusal leaves no draft at all, and comes as early as its reads.
 	t.Run("Refuse", func(t *testing.T) {
 		f, session := richFixture(t)
@@ -399,13 +442,28 @@ func TestRichInline(t *testing.T) {
 			{"no picture Content-ID", "2.MIME", "Content-ID: <logo@sender.test>\r\n", ""},
 			{"two picture Content-IDs", "2.MIME", "Content-ID", "Content-ID: <logo@sender.test>\r\nContent-ID"},
 			{"picture disposition", "2.MIME", "Content-ID", "Content-Disposition: attachment; filename=a.png\r\nContent-ID"},
-			{"picture transfer encoding", "2.MIME", "base64", "8bit"},
+			{"HTML disposition", "1.MIME", "Content-Type", "Content-Disposition: inline\r\nContent-Type"},
+			{"picture inline disposition", "2.MIME", "Content-ID", "Content-Disposition: inline\r\nContent-ID"},
+			{"picture transfer encoding", "2.MIME", "base64", "quoted-printable"},
 		} {
 			t.Run(tc.name+" header", func(t *testing.T) {
 				reads := serveLogo(f, logoHTML, "png", content)
 				f.locked(func() { f.mimeFields[tc.section] = strings.Replace(f.mimeFields[tc.section], tc.old, tc.new, 1) })
 				requireToolError(t, saveFormatted(t, f, session, keep), errUnsupported)
 				f.requireNoAppend(t, reads[:slices.Index(reads, "UID FETCH 1 (UID BODY.PEEK["+tc.section+"])")+1])
+			})
+		}
+
+		// The same holds for a disposition that only BODYSTRUCTURE has.
+		for _, tc := range []struct{ name, structure string }{
+			{"1", relatedStructure(strings.Replace(page, "NIL NIL NIL NIL)", `NIL ("inline" NIL) NIL NIL)`, 1), logo)},
+			{"2", relatedStructure(page, strings.Replace(logo, "NIL NIL NIL)", `("inline" NIL) NIL NIL)`, 1))},
+		} {
+			t.Run("disposition missing in header "+tc.name, func(t *testing.T) {
+				reads := serveLogo(f, logoHTML, "png", content)
+				f.locked(func() { f.structure = tc.structure })
+				requireToolError(t, saveFormatted(t, f, session, keep), errUnsupported)
+				f.requireNoAppend(t, reads[:slices.Index(reads, mimeRead(tc.name))+1])
 			})
 		}
 

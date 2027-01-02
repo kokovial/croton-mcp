@@ -3253,34 +3253,37 @@ the picture the second. That related body can be:
   alone in it or followed only by files.
 
 A `start` parameter must name the HTML part, and a `type` parameter must be
-`text/html`. The picture must be base64 `image/png` or `image/jpeg` with its
-own Content-ID in angle brackets, and the disposition `inline` or none. It may
-have a file name. Croton checks the MIME headers of the related body and both
-its parts against `BODYSTRUCTURE` before it reads either.
+`text/html`. The picture must be `image/png` or `image/jpeg`, encoded as
+`base64`, `quoted-printable` or `binary`, with its own Content-ID in angle
+brackets, and the disposition `inline` or none. It may have a file name. Croton
+checks the MIME headers of the related body and both its parts against
+`BODYSTRUCTURE`, dispositions included, before it reads either.
 
 The HTML must show the picture exactly once, as an `img` whose `src` is `cid:`
-and that Content-ID. These return `unsupported`, and the draft is never saved
-without the picture instead:
+and that Content-ID, read as a URL, so a `%` or `#` in the ID must be
+percent-encoded. It needs no visible text beside the picture. These return
+`unsupported`, and the draft is never saved without the picture instead:
 
 - a message without such a picture, or with a second one or any other related
   part;
 - a picture without a Content-ID, with the same one as the HTML, or with an
   `attachment` disposition;
 - HTML that does not show the picture, shows it only in an element that is
-  left out, or names its `cid:` address a second time anywhere but in a
-  comment, such as in a background;
-- GIF, WebP, SVG and every other type;
+  left out, or has its `cid:` address a second time, such as in another
+  `img`, a link or a background. An address that only contains that text, such
+  as one of a remote image, does not count;
+- GIF, WebP, SVG and every other type, and an animated PNG;
 - data that is broken or not of the declared type.
 
-The picture may have at most 2,097,152 bytes once its base64 is decoded, and
-at most 4,000,000 pixels, its width times its height. A larger one returns
-`bounds_exceeded` before its pixels are decoded and before any `APPEND`. It
-shares the 24,000,000-octet section read budget with the selected files.
+The picture may have at most 2,097,152 bytes once its transfer encoding is
+decoded, and at most 4,000,000 pixels, its width times its height. A larger one
+returns `bounds_exceeded` before its pixels are decoded and before any
+`APPEND`. It shares the 24,000,000-octet section read budget with the selected
+files.
 
 - Croton decodes the picture and encodes it again in the same format, without
-  its metadata. A PNG keeps its pixels, but an animated one only its still
-  picture. A JPEG is compressed again, and a rotation held only in its
-  metadata is lost.
+  its metadata. A PNG keeps its pixels. A JPEG is compressed again, and a
+  rotation held only in its metadata is lost.
 - The new `img` has only a `src` with a new Content-ID and the alternative
   text `Image`. The size the sender showed it at is lost, and so is a link
   around it, even with `keepLinks`. Every other image is left out.

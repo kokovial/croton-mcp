@@ -43,7 +43,7 @@ func forwardHTML(ctx context.Context, source string, images bool) (string, error
 // href of an anchor is refused, and text loses its directionControls, which
 // could show an address reversed. Like forwardHTML, it keeps text that CSS
 // would hide. More than MaxForwardMIMEBytes is refused, and so are source that
-// parse refuses and a result whose text has no visible character.
+// parse refuses and a result with neither a visible character nor a picture.
 //
 // A nonempty pictureID is the Content-ID of the one picture to keep. The source
 // must then refer to it exactly once, as the src of an img that stays, and that
@@ -71,44 +71,92 @@ func formattedHTML(ctx context.Context, source string, keepLinks bool, pictureID
 	return out.String(), nil
 }
 
-var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
-
-// pictureReferences counts the cid addresses of id, in any case, in the text
-// and attributes of source. It reads tokens, since the parsed tree can repeat
-// an attribute many times over.
+// pictureReferences counts the addresses in source that name id by its cid
+// address: each whole URL attribute, srcset candidate and CSS string or url().
+// It reads tokens, since the parsed tree can repeat an attribute many times
+// over.
 func pictureReferences(source, id string) int {
-	count, address := 0, "cid:"+strings.ToLower(id)
+	count, sheet := 0, false
+	add := func(addresses ...string) {
+		for _, address := range addresses {
+			if contentID(address) == id {
+				count++
+			}
+		}
+	}
 	tokenizer := html.NewTokenizer(strings.NewReader(source))
 	for kind := tokenizer.Next(); kind != html.ErrorToken; kind = tokenizer.Next() {
-		if kind == html.CommentToken {
-			continue
-		}
 		token := tokenizer.Token()
-		values := []string{token.Data}
-		for _, attr := range token.Attr {
-			values = append(values, attr.Val)
+		if sheet && kind == html.TextToken {
+			add(styleAddresses(token.Data)...)
 		}
-		for _, value := range values {
-			// A stray percent sign, as in a style, hides no escape beside it.
-			value = percentEscape.ReplaceAllStringFunc(value, func(escape string) string {
-				octet, _ := hex.DecodeString(escape[1:])
-				return string(octet)
-			})
-			count += strings.Count(strings.ToLower(value), address)
+		if kind == html.StartTagToken && token.Data == "noscript" {
+			// A mail client runs no script, so it shows what this holds.
+			tokenizer.NextIsNotRawText()
+		}
+		sheet = token.Data == "style" && (kind == html.StartTagToken || kind == html.SelfClosingTagToken)
+		for _, attr := range token.Attr {
+			switch attr.Key {
+			case "src", "href", "xlink:href", "background", "poster", "data", "action", "formaction", "cite",
+				"longdesc", "lowsrc", "dynsrc", "usemap", "classid", "codebase", "manifest", "profile":
+				add(attr.Val)
+			case "srcset", "imagesrcset":
+				for _, candidate := range sourceCandidate.FindAllStringSubmatch(attr.Val, -1) {
+					add(candidate[1])
+				}
+			case "style":
+				add(styleAddresses(attr.Val)...)
+			}
 		}
 	}
 	return count
 }
 
+var (
+	sourceCandidate = regexp.MustCompile(`[\s,]*(\S*[^\s,])(?:\s[^,]*)?`)
+	styleAddress    = regexp.MustCompile(`(?is)/\*.*?(?:\*/|\z)|\[[^\]]*\]|"((?:[^"\\\n]|\\.)*)"?|'((?:[^'\\\n]|\\.)*)'?|url\(\s*((?:[^"'()\\\s]|\\.)(?:[^()\\\s]|\\.)*)`)
+	styleEscape     = regexp.MustCompile(`(?s)\\(?:([0-9A-Fa-f]{1,6})\s?|(.))`)
+	percentEscape   = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+)
+
+// styleAddresses returns each string and url() of CSS source, where an address
+// can stand, without its escapes. An attribute selector only compares one.
+func styleAddresses(source string) []string {
+	var addresses []string
+	for _, match := range styleAddress.FindAllStringSubmatch(source, -1) {
+		addresses = append(addresses, styleEscape.ReplaceAllStringFunc(match[1]+match[2]+match[3], func(escape string) string {
+			if code, err := strconv.ParseInt(strings.TrimSpace(escape[1:]), 16, 32); err == nil {
+				return string(rune(code))
+			}
+			return escape[1:]
+		}))
+	}
+	return addresses
+}
+
+var addressBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")
+
+// contentID returns the Content-ID that address names as a cid URL, or "". Like
+// a URL parser, it ignores the controls and spaces around address, every tab
+// and line break in it and a fragment after it.
+func contentID(address string) string {
+	address = strings.TrimFunc(address, func(r rune) bool { return r <= ' ' })
+	scheme, id, _ := strings.Cut(addressBreaks.Replace(address), ":")
+	if !strings.EqualFold(scheme, "cid") {
+		return ""
+	}
+	id, _, _ = strings.Cut(id, "#")
+	return percentEscape.ReplaceAllStringFunc(id, func(escape string) string {
+		octet, _ := hex.DecodeString(escape[1:])
+		return string(octet)
+	})
+}
+
 // pictureSource returns the Content-ID that the src of an img names, or "".
 func pictureSource(img *html.Node) string {
 	for _, attr := range img.Attr {
-		scheme, id, ok := strings.Cut(strings.TrimSpace(attr.Val), ":")
-		if attr.Key != "src" || !ok || !strings.EqualFold(scheme, "cid") {
-			continue
-		}
-		if decoded, err := url.PathUnescape(id); err == nil {
-			return decoded
+		if attr.Key == "src" {
+			return contentID(attr.Val)
 		}
 	}
 	return ""
@@ -353,6 +401,7 @@ func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
 			if out.pictureID != "" && pictureSource(node) == out.pictureID {
 				out.WriteString(`<img src="cid:` + out.draftID + `" alt="Image">`)
 				out.pictures++
+				out.visible = true
 			}
 			return
 		case "a":

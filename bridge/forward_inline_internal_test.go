@@ -3,10 +3,13 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"slices"
 	"testing"
 )
 
@@ -14,7 +17,7 @@ import (
 // how encodePicture writes one again.
 func TestRichInline(t *testing.T) {
 	const pictureID, draftID = "logo+1@Sender.test", "new@croton.invalid"
-	const kept = `<img src="cid:` + draftID + `" alt="Image">`
+	const img, kept = `<img src="cid:logo+1@Sender.test">`, `<img src="cid:` + draftID + `" alt="Image">`
 
 	// The img keeps no attribute of its own, no link around it and no other
 	// picture, and shows as [Image] in the text.
@@ -25,6 +28,9 @@ func TestRichInline(t *testing.T) {
 			{"other pictures", `a<img src="https://image.test/x"><img src="cid:other@sender.test"><img src="data:image/png;base64,AAAA"><img><img src="cid:logo+1@Sender.test">`, "a" + kept, "a[Image]"},
 			{"link", `<a href="https://link.test/x"><img src="cid:logo+1@Sender.test"></a> Shop`, kept + " Shop", "[Image] Shop"},
 			{"comment", `a<!-- cid:logo+1@Sender.test --><img src="cid:logo+1@Sender.test">`, "a" + kept, "a[Image]"},
+			{"alone", img, kept, "[Image]"},
+			{"longer addresses", `<img src="https://image.test/assets/cid:logo+1@Sender.test.png" srcset="https://image.test/a,cid:logo+1@Sender.test 2x"><p style="background:url(https://image.test/cid:logo+1@Sender.test)">a</p>` + img, "<p>a</p>" + kept, "a\n[Image]"},
+			{"no addresses", `<style>/* "cid:logo+1@Sender.test" */ img[src="cid:logo+1@Sender.test"]{width:9px}</style><p title="cid:logo+1@Sender.test">cid:logo+1@Sender.test</p>` + img, "<p>cid:logo+1@Sender.test</p>" + kept, "cid:logo+1@Sender.test\n[Image]"},
 		} {
 			formatted, err := formattedHTML(t.Context(), tc.source, true, pictureID, draftID)
 			if err != nil || formatted != tc.html {
@@ -38,18 +44,21 @@ func TestRichInline(t *testing.T) {
 	})
 
 	t.Run("Refuse", func(t *testing.T) {
-		const img = `<img src="cid:logo+1@Sender.test">`
 		for name, source := range map[string]string{
 			"no reference":     `a<img src="cid:logo@sender.test">`,
 			"another case":     `a<img src="cid:LOGO+1@sender.test">`,
 			"two images":       "a" + img + img,
+			"split scheme":     "a" + img + `<img src="ci&#9;d:logo+1@Sender.test">`,
+			"split address":    "a" + img + "<img src=\"\x01 cid:logo+1@\r\nSender.test#x\">",
+			"without scripts":  "a" + img + "<noscript>" + img + "</noscript>",
+			"candidate":        "a" + img + `<img srcset="https://image.test/x 1x,cid:logo+1@Sender.test 2x">`,
 			"background":       `<p style="background:url(cid:logo+1@Sender.test)">a</p>` + img,
 			"background alone": `<p background="cid:logo+1@Sender.test">a</p>`,
-			"style sheet":      "<style>td{width:100%} p{background:url(cid:logo%2B1%40sender.test)}</style>a" + img,
-			"link to it":       `<a href="cid:logo%2B1@sender.test">a</a>` + img,
+			"style sheet":      "<style>td{width:100%} p{background:url(cid:logo%2B1%40Sender.test)}</style>a" + img,
+			"style escapes":    `<style>p{content:"it's"; background:url( 'ci\64 :logo\+1@Sender.test' )}</style>a` + img,
+			"link to it":       `<a href="cid:logo%2B1@Sender.test">a</a>` + img,
 			"left out":         "a<object>" + img + "</object>",
 			"longer address":   `a<img src="cid:logo+1@Sender.test.more">`,
-			"no text":          img,
 		} {
 			if formatted, err := formattedHTML(t.Context(), source, false, pictureID, draftID); CodeOf(err) != CodeUnsupported || formatted != "" {
 				t.Errorf("%s: HTML = %q, %v, want %s", name, formatted, err, CodeUnsupported)
@@ -57,8 +66,8 @@ func TestRichInline(t *testing.T) {
 		}
 	})
 
-	// A palette, transparency and a gray JPEG survive, and a decoder stops
-	// with its context.
+	// A palette, transparency and a gray JPEG survive, an animation is refused,
+	// and a decoder stops with its context.
 	t.Run("Encode", func(t *testing.T) {
 		paletted := image.NewPaletted(image.Rect(0, 0, 3, 2), color.Palette{color.NRGBA{}, color.NRGBA{R: 200, A: 128}})
 		paletted.Pix[4] = 1
@@ -78,6 +87,13 @@ func TestRichInline(t *testing.T) {
 			if x, y := index%3, index/3; color.NRGBAModel.Convert(again.At(x, y)) != color.NRGBAModel.Convert(paletted.At(x, y)) {
 				t.Errorf("pixel %d,%d = %v, want %v", x, y, again.At(x, y), paletted.At(x, y))
 			}
+		}
+
+		// The acTL chunk, here of two frames, follows the 33 bytes that end IHDR.
+		animation := []byte("\x00\x00\x00\x08acTL\x00\x00\x00\x02\x00\x00\x00\x00")
+		animation = binary.BigEndian.AppendUint32(animation, crc32.ChecksumIEEE(animation[4:]))
+		if content, err := encodePicture(t.Context(), slices.Insert(out.Bytes(), 33, animation...), "image/png"); CodeOf(err) != CodeUnsupported || content != nil {
+			t.Errorf("animated PNG: %d bytes, %v, want %s", len(content), err, CodeUnsupported)
 		}
 
 		out.Reset()

@@ -175,7 +175,10 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		}
 		converted := section.source == TextSourceHTML
 		var formatted string
-		draftID := rand.Text() + "@croton.invalid"
+		var draftID string
+		if plan.picture != nil {
+			draftID = rand.Text() + "@croton.invalid"
+		}
 		if converted {
 			if preserveHTML {
 				formatted, err = formattedHTML(ctx, body, keepLinks, plan.pictureID, draftID)
@@ -206,7 +209,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		}
 		var picture *ForwardPicture
 		if plan.picture != nil {
-			content, err := plan.picture.read(ctx, session, id.UID, budget, maxPictureBytes)
+			content, err := readPicture(ctx, session, id.UID, plan.picture, budget)
 			if err != nil {
 				return err
 			}
@@ -323,7 +326,10 @@ type inlineEntity struct {
 	mediaType string
 	rootID    string // Related container's start parameter or its child's Content-ID.
 	// embedded marks the related body that keepInline takes and both its parts.
-	embedded bool
+	// Their headers must also declare disposition, "" for none.
+	embedded    bool
+	disposition string
+	encoding    string // The picture's transfer encoding, in lower case.
 }
 
 type forwardSelection struct {
@@ -420,7 +426,7 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 	// Only inline entities need original declaration checks. File and nested
 	// message contents stay opaque, even with text-only consent.
 	if entity.mediaType == mixed || entity.mediaType == alternative || strings.HasPrefix(entity.mediaType, "text/") {
-		inline := inlineEntity{part: path, mediaType: entity.mediaType}
+		inline := inlineEntity{part: path, mediaType: entity.mediaType, disposition: entity.disposition}
 		if parent == "multipart/related" {
 			inline.rootID, inline.embedded = structure.(*singlePartStructure).ID, plan.keepInline
 		}
@@ -561,10 +567,13 @@ func (plan *forwardSelection) visitEmbedded(entity projectedEntity, path []int) 
 		return errorCode(CodeUnsupported)
 	}
 	child, err := structureEntity(picture)
+	// PNG and JPEG data is never valid 7bit or 8bit.
+	encoding := strings.ToLower(picture.Encoding)
 	id, opened := strings.CutPrefix(picture.ID, "<")
 	id, closed := strings.CutSuffix(id, ">")
 	if err != nil || (child.mediaType != "image/png" && child.mediaType != "image/jpeg") ||
-		(child.disposition != "" && child.disposition != "inline") || !strings.EqualFold(picture.Encoding, "base64") ||
+		(child.disposition != "" && child.disposition != "inline") ||
+		(encoding != "base64" && encoding != "quoted-printable" && encoding != "binary") ||
 		!opened || !closed || id == "" || strings.EqualFold(picture.ID, root.ID) ||
 		strings.ContainsFunc(id, func(r rune) bool { return r <= ' ' || r >= 127 || r == '<' || r == '>' }) {
 		return errorCode(CodeUnsupported)
@@ -572,13 +581,14 @@ func (plan *forwardSelection) visitEmbedded(entity projectedEntity, path []int) 
 
 	rootPath, picturePath := append(slices.Clone(path), 1), append(slices.Clone(path), 2)
 	plan.pairHTML, plan.pictureID = rootPath, id
-	plan.picture = &attachmentLeaf{part: picturePath, encoding: "base64", size: picture.Size, mediaType: child.mediaType}
-	plan.inline = append(plan.inline, inlineEntity{part: path, mediaType: entity.mediaType, rootID: start, embedded: true})
+	plan.picture = &attachmentLeaf{part: picturePath, encoding: encoding, size: picture.Size, mediaType: child.mediaType}
+	plan.inline = append(plan.inline, inlineEntity{part: path, mediaType: entity.mediaType, rootID: start, embedded: true, disposition: entity.disposition})
 	if err := plan.visit(root, rootPath, entity.mediaType); err != nil {
 		return err
 	}
 	plan.remaining--
-	plan.inline = append(plan.inline, inlineEntity{part: picturePath, mediaType: child.mediaType, rootID: picture.ID, embedded: true})
+	plan.inline = append(plan.inline, inlineEntity{part: picturePath, mediaType: child.mediaType, rootID: picture.ID,
+		embedded: true, disposition: child.disposition, encoding: encoding})
 	return nil
 }
 
@@ -704,11 +714,16 @@ func (entity inlineEntity) validHeader(header mail.Header, section *textSection)
 	// inlineMediaType still returns the type of a part with a file name, which
 	// only the picture may have.
 	picture := strings.HasPrefix(entity.mediaType, "image/")
-	if disposition := header.Get("Content-Disposition"); disposition != "" {
+	disposition := header.Get("Content-Disposition")
+	if disposition != "" {
 		kind, _, ok := inlineMediaType(disposition, "filename")
 		if (!ok && !picture) || kind != "inline" {
 			return false
 		}
+		disposition = kind
+	}
+	if entity.embedded && disposition != entity.disposition {
+		return false
 	}
 
 	kind, params, ok := inlineMediaType(cmp.Or(header.Get("Content-Type"), "text/plain"), "name")
@@ -728,7 +743,7 @@ func (entity inlineEntity) validHeader(header mail.Header, section *textSection)
 		return strings.EqualFold(transfer, "7bit") || strings.EqualFold(transfer, "8bit") || strings.EqualFold(transfer, "binary")
 	}
 	if picture {
-		return strings.EqualFold(transfer, "base64")
+		return strings.EqualFold(transfer, entity.encoding)
 	}
 	// HTML beside a selected plain section is never read.
 	if kind != "text/plain" && (kind != "text/html" || section.source != TextSourceHTML) {
@@ -810,9 +825,33 @@ const (
 	maxPicturePixels = 4_000_000
 )
 
+// readPicture reads the picture's exact section, charged to budget, and decodes
+// it from its transfer encoding to at most maxPictureBytes.
+func readPicture(ctx context.Context, session bridgeSession, uid uint32, leaf *attachmentLeaf, budget *sectionBudget) ([]byte, error) {
+	if leaf.encoding == "base64" {
+		return leaf.read(ctx, session, uid, budget, maxPictureBytes)
+	}
+	content, err := session.fetchExactBody(ctx, uid, leaf.part, int(leaf.size), budget)
+	if err != nil {
+		return nil, err
+	}
+	if len(content) != int(leaf.size) {
+		return nil, errorCode(CodeIMAPProtocol)
+	}
+	if leaf.encoding == "quoted-printable" {
+		if content, err = decodeForwardQP(content); err != nil {
+			return nil, err
+		}
+	}
+	if len(content) > maxPictureBytes {
+		return nil, errPreflightBounds
+	}
+	return content, nil
+}
+
 // encodePicture decodes content, which must be of mediaType, and encodes its
 // pixels again in the same format, so nothing else of it remains. An animated
-// PNG keeps only the still picture that a viewer without animation shows.
+// PNG is refused, since the decoder would take its still picture alone.
 func encodePicture(ctx context.Context, content []byte, mediaType string) ([]byte, error) {
 	config, decode, encode := png.DecodeConfig, png.Decode, png.Encode
 	if mediaType == "image/jpeg" {
@@ -829,6 +868,9 @@ func encodePicture(ctx context.Context, content []byte, mediaType string) ([]byt
 	if int64(size.Width)*int64(size.Height) > maxPicturePixels {
 		return nil, errPreflightBounds
 	}
+	if mediaType == "image/png" && animatedPNG(content) {
+		return nil, errorCode(CodeUnsupported)
+	}
 	picture, err := decode(&pictureReader{ctx: ctx, content: bytes.NewReader(content)})
 	if ctx.Err() != nil {
 		return nil, mapIMAPError(ctx, ctx.Err())
@@ -838,6 +880,23 @@ func encodePicture(ctx context.Context, content []byte, mediaType string) ([]byt
 		return nil, errorCode(CodeUnsupported)
 	}
 	return out.Bytes(), nil
+}
+
+// animatedPNG reports whether content, which has a valid PNG header, holds the
+// acTL chunk that declares an animation.
+func animatedPNG(content []byte) bool {
+	// Each chunk is its data's size, its type, the data and a checksum.
+	for rest := content[8:]; len(rest) >= 12; {
+		size, kind := binary.BigEndian.Uint32(rest), string(rest[4:8])
+		if kind == "acTL" {
+			return true
+		}
+		if kind == "IEND" || uint64(size) > uint64(len(rest)-12) {
+			return false
+		}
+		rest = rest[12+int(size):]
+	}
+	return false
 }
 
 // pictureReader stops a decoder when ctx ends: each of the many scans that a
