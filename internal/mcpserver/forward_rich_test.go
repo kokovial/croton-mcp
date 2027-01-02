@@ -6,10 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
-	"io"
 	"maps"
-	"mime"
-	"mime/multipart"
 	"net/mail"
 	"slices"
 	"strings"
@@ -26,35 +23,6 @@ const (
 	richNotice     = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]"
 	richHTMLHeader = "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n"
 )
-
-// richMixed decodes one multipart/mixed draft of an alternative, returned as
-// its plain and HTML parts, and then one file.
-func richMixed(t *testing.T, literal string) (string, string, []byte) {
-	t.Helper()
-	msg, err := mail.ReadMessage(strings.NewReader(literal))
-	requireForwardSetup(t, err)
-	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
-	if err != nil || kind != "multipart/mixed" {
-		t.Fatalf("Content-Type = %q, want multipart/mixed", msg.Header.Get("Content-Type"))
-	}
-	reader := multipart.NewReader(msg.Body, params["boundary"])
-	first, err := reader.NextRawPart()
-	requireForwardSetup(t, err)
-	body, err := io.ReadAll(first)
-	requireForwardSetup(t, err)
-	plain, formatted := alternative(t, "Content-Type: "+first.Header.Get("Content-Type")+"\r\n\r\n"+string(body))
-	file, err := reader.NextRawPart()
-	requireForwardSetup(t, err)
-	if file.Header.Get("Content-Disposition") != `attachment; filename="attachment-1.bin"` || file.Header.Get("Content-Transfer-Encoding") != "base64" {
-		t.Fatalf("file header = %v", file.Header)
-	}
-	content, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, file))
-	requireForwardSetup(t, err)
-	if _, err := reader.NextRawPart(); err != io.EOF {
-		t.Fatal("the draft has more than two parts")
-	}
-	return plain, formatted, content
-}
 
 // richNodes parses formatted again and returns its elements, without the
 // html, head and body the parser adds.
@@ -128,9 +96,11 @@ func TestRichReceipt(t *testing.T) {
 			t.Fatalf("%d complete APPENDs, want one", len(appended))
 		}
 
-		plain, formatted, file := richMixed(t, appended[0])
-		if !bytes.Equal(file, pdf) {
-			t.Fatal("the saved PDF differs from the source's bytes")
+		msg, err := mail.ReadMessage(strings.NewReader(appended[0]))
+		requireForwardSetup(t, err)
+		plain, formatted := leadingAlternative(t, msg)
+		if files := savedFiles(t, appended[0]); len(files) != 1 || files[0].name != "attachment-1.bin" || !bytes.Equal(files[0].content, pdf) {
+			t.Fatalf("saved files = %+v, want the source's PDF alone", files)
 		}
 		const header = "My note\n\n" + richNotice + "\n---------- Forwarded message ----------\nFrom: source@sender.test\nDate: Thu, 01 Jan 2026 00:00:00 +0000\nSubject: Receipt\n\n"
 		want := header + "Your receipt\nItem\tQty\tPrice\nWidget\t1\t€ 5.00\nBolt\t2\t€ 0.50\nShipping\t€ 3.25\nTotal € 8.75"
@@ -160,9 +130,7 @@ func TestRichReceipt(t *testing.T) {
 		if want := []string{"th:Item|th:Qty|th:Price", "td:Widget|td:1|td:€ 5.00", "td:Bolt|td:2|td:€ 0.50", "td colspan=2:Shipping|td:€ 3.25", "b:€ 8.75"}; !slices.Equal(rows, want) {
 			t.Fatalf("rows and bold text = %q, want %q", rows, want)
 		}
-		if peer.connections.Load() != 0 {
-			t.Fatal("saving a formatted draft reached SMTP")
-		}
+		requireNoSMTP(t, peer, "saving a formatted draft")
 	})
 
 	// Hostile HTML leaves only the listed elements and spans, and its link
