@@ -148,9 +148,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		if err != nil {
 			return err
 		}
-		// The preview shows the text, so it keeps only line ends and tabs.
-		control := func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }
-		if strings.ContainsFunc(body, control) {
+		// The preview shows the text, so it keeps only line ends and tabs. With
+		// keepLinks, formattedHTML makes this check.
+		if !(preserveHTML && keepLinks) && strings.ContainsFunc(body, forwardControl) {
 			return errorCode(CodeUnsupported)
 		}
 		converted := section.source == TextSourceHTML
@@ -163,7 +163,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 				body = formatted
 			}
 			// A character reference can still name a control.
-			if body, err = forwardHTML(body); err != nil || strings.ContainsFunc(body, control) {
+			if body, err = forwardHTML(body); err != nil || strings.ContainsFunc(body, forwardControl) {
 				return errorCode(CodeUnsupported)
 			}
 		}

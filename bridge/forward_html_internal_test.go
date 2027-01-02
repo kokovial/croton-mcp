@@ -136,6 +136,7 @@ func TestRichLinks(t *testing.T) {
 		longest := "https://link.test/" + strings.Repeat("a", 2048-len("https://link.test/"))
 		for _, tc := range []struct{ name, source, html, text string }{
 			{"host alone", `<a href="https://link.test">Shop</a>.`, `<a href="https://link.test">Shop</a> [https://link.test].`, "Shop [https://link.test]."},
+			{"root", `<a href="https://news.link.test./a">Shop</a>`, `<a href="https://news.link.test./a">Shop</a> [https://news.link.test./a]`, "Shop [https://news.link.test./a]"},
 			{"case", `<A HREF="HTTPS://Link.TEST/A">Shop</A>`, `<a href="HTTPS://Link.TEST/A">Shop</a> [HTTPS://Link.TEST/A]`, "Shop [HTTPS://Link.TEST/A]"},
 			{"markup in the path", `<a href='https://link.test/"&gt;&lt;b&gt;&amp;amp;@:'>Shop</a>`,
 				`<a href="https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:">Shop</a> [https://link.test/&#34;&gt;&lt;b&gt;&amp;amp;@:]`, `Shop [https://link.test/"><b>&amp;@:]`},
@@ -161,7 +162,7 @@ func TestRichLinks(t *testing.T) {
 	t.Run("Address", func(t *testing.T) {
 		for _, address := range []string{
 			"", "https://", "https:link.test/a", "https:/link.test/a", "https:///link.test/a", " https://link.test/a", "https://link.test/a ", "https://link.test/a b",
-			"https://localhost/a", "https://link.test./a", "https://.test/a", "https://-link.test/a", "https://li_nk.test/a", "https://192.0.2.1/a", "https://[2001:db8::1]/a", "https://192.0.2.0x1/a",
+			"https://localhost/a", "https://localhost./a", "https://link.test../a", "https://192.0.2.1./a", "https://.test/a", "https://-link.test/a", "https://li_nk.test/a", "https://192.0.2.1/a", "https://[2001:db8::1]/a", "https://192.0.2.0x1/a",
 			"https://l%69nk.test/a", "https://@link.test/a", "https://link.test:/a", "https://link.test/a?", "https://link.test/a#", "https://link.test?a", "https://link.test#a",
 			`https://link.test/a\b`, `https://link.test\a`, "https://link.test/é", "https://link。test/a", "https://link.test/a\x7f", "https://link.test/a‮",
 			"https://link.test/%", "https://link.test/%2", "https://link.test/%zz", "https://link.test/%+1", "https://link.test/%2f", "https://link.test/%5C", "https://link.test/%25", "https://link.test/%00", "https://link.test/%7F",
@@ -173,8 +174,7 @@ func TestRichLinks(t *testing.T) {
 		}
 	})
 
-	// The parser keeps only the first of two href attributes, but the anchor
-	// still has two, and so has each copy that the parser makes of it.
+	// The parser keeps only the first of two href attributes.
 	t.Run("Two addresses", func(t *testing.T) {
 		const address = "https://link.test/a"
 		for _, attributes := range []string{
@@ -183,8 +183,7 @@ func TestRichLinks(t *testing.T) {
 			"id=1 HREF=" + address + " title='a>b' hReF",
 			"title='" + strings.Repeat(">", 9000) + "' href=" + address + "\n/\thref =\"\"/",
 		} {
-			source := "<div><a " + attributes + ">Shop</div><div>now</div>"
-			if formatted, err := formattedHTML(t.Context(), source, true); err != nil || formatted != "<div>Shop</div><div>now</div>" {
+			if formatted, err := formattedHTML(t.Context(), "<a "+attributes+">Shop</a>", true); err != nil || formatted != "Shop" {
 				t.Errorf("%.80q: HTML = %q, %v", attributes, formatted, err)
 			}
 		}
@@ -196,6 +195,66 @@ func TestRichLinks(t *testing.T) {
 			want := `1<a href="` + address + `">Shop</a> [` + address + `]2`
 			if formatted, err := formattedHTML(t.Context(), source, true); err != nil || formatted != want {
 				t.Errorf("%q: HTML = %q, %v, want %q", attributes, formatted, err, want)
+			}
+		}
+	})
+
+	// A link around a block stays nowhere, even where the block closes its
+	// anchor and the parser leaves only anchors with text.
+	t.Run("Split", func(t *testing.T) {
+		const link = `<a href="https://link.test/a">`
+		for _, tc := range []struct{ source, html string }{
+			{"<p>" + link + "Order <div>details</div></a></p>", "<p>Order </p><div>details</div><p></p>"},
+			{"<p>" + link + "Order <div></div></a></p>", "<p>Order </p><div></div><p></p>"},
+			{"<p>" + link + "Order<hr></a></p>", "<p>Order</p><p></p>"},
+			{"<!DOCTYPE html><p>" + link + "Order<table><tr><td>details</table></a>", "<p>Order</p><table><tbody><tr><td>details</td></tr></tbody></table>"},
+			{"<table>" + link + "Order<td>details</td></a></table>", "Order<table><tbody><tr><td>details</td></tr></tbody></table>"},
+			{"<div>" + link + "<b>Order</b><div>details</a></div></div>", "<div><b>Order</b><div>details</div></div>"},
+			{"<p>" + link + "Order</p> and <p>details</a></p>", "<p>Order</p> and <p>details</p>"},
+			{"<nobr>" + link + "Order<nobr>details</a>", "Orderdetails"},
+			// These links end with their own caption, however they are nested.
+			{"<p>" + link + "Order</p></A>", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
+			{"<font>" + link + "Order</font></a>", link + "Order</a> [https://link.test/a]"},
+			{"<table><tr><td>" + link + "Order</td><td>details</table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td><td>details</td></tr></tbody></table>"},
+			{link + "<b>Order" + link + "now</a>", link + "<b>Order</b></a> [https://link.test/a]<b>" + link + "now</a> [https://link.test/a]</b>"},
+		} {
+			if formatted, err := formattedHTML(t.Context(), tc.source, true); err != nil || formatted != tc.html {
+				t.Errorf("%q: HTML = %q, %v, want %q", tc.source, formatted, err, tc.html)
+			}
+		}
+	})
+
+	// A control is accepted only where it goes with an anchor's attributes.
+	t.Run("Controls", func(t *testing.T) {
+		for _, control := range []string{"\x00", "\x1b", "\r", "\x7f", "\u0085"} {
+			for _, attributes := range []string{`href="https://link.test/a` + control + `b"`, `href=x href="` + control + `"`} {
+				if formatted, err := formattedHTML(t.Context(), "<p><a "+attributes+">Shop</a></p>", true); err != nil || formatted != "<p>Shop</p>" {
+					t.Errorf("%q: HTML = %q, %v", attributes, formatted, err)
+				}
+			}
+			for _, source := range []string{
+				`<a href="https://link.test/` + control + `">Shop` + control + "</a>",
+				`<p title="` + control + `">Shop</p>`,
+				"<!--<a href=" + control + ">-->Shop",
+			} {
+				if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != CodeUnsupported {
+					t.Errorf("%q: HTML = %q, %v, want unsupported", source, formatted, err)
+				}
+			}
+		}
+	})
+
+	// A repeated href that the parser drops does not count as its work, here
+	// 62 for each of the last tags.
+	t.Run("Work", func(t *testing.T) {
+		source := "<a href=x href=y>Shop"
+		for size := range 30 {
+			source += fmt.Sprintf("<font size=%d>", size)
+		}
+		source += strings.Repeat("</x>", maxParseWork/62-50)
+		for _, keepLinks := range []bool{false, true} {
+			if formatted, err := formattedHTML(t.Context(), source, keepLinks); err != nil || formatted != "Shop" {
+				t.Errorf("keepLinks %t: HTML = %q, %v", keepLinks, formatted, err)
 			}
 		}
 	})

@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -46,8 +47,12 @@ func TestRichLinks(t *testing.T) {
 		var audit auditLog
 		server, peer, session, sourceID := forwardMailbox(t, sourceHeader+richHTMLHeader+"\r\n"+button, audit.Auditor())
 		audit.Reset()
-		requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": sourceID, "to": forwardTo,
-			"preserveHtml": true, "keepLinks": true, "returnId": true}), 0)
+		result := callTool(t, session, createForwardDraftTool, map[string]any{"messageId": sourceID, "to": forwardTo,
+			"preserveHtml": true, "keepLinks": true, "returnId": true})
+		requireForwardReceipt(t, result, 0)
+		if encoded, err := json.Marshal(result); err != nil || strings.Contains(string(encoded), "other.test") {
+			t.Errorf("result = %s, %v, want no address", encoded, err)
+		}
 		if want := strings.Replace(forwardDraftAccepted, `,"client_id":"o","client_name":""`, "", 1); audit.String() != want {
 			t.Errorf("audit = %s, want %s", audit.String(), want)
 		}
@@ -83,6 +88,7 @@ func TestRichLinks(t *testing.T) {
 			`href="https://link.test/trap?a=1"`,
 			`href="https://link.test/trap#a"`,
 			`href="https://link.test/trap&#9;a"`,
+			"href=\"https://link.test/trap\x1ba\"",
 			`href="https://link.test/trap%0Aa"`,
 			`href="https://link.test/trap%2Fa"`,
 			`href="https://link.test/trap" href="https://link.test/trap"`,
@@ -114,17 +120,18 @@ func TestRichLinks(t *testing.T) {
 		_, _, session, sourceID := forwardMailbox(t, sourceHeader+"Content-Type: multipart/alternative; boundary=pair\r\n\r\n"+
 			"--pair\r\n"+plainMIME+"\r\nNo plain\r\n--pair\r\n"+richHTMLHeader+"\r\n"+button+"\r\n--pair--\r\n", nil)
 		for _, tc := range []struct {
-			keep bool
+			args map[string]any
 			want string
 		}{
-			{false, richPairNotice + sourceQuote + "bank.test"},
-			{true, linkPairNotice + sourceQuote + "bank.test [" + address + "]"},
+			{map[string]any{}, richPairNotice + sourceQuote + "bank.test"},
+			{map[string]any{"keepLinks": true}, linkPairNotice + sourceQuote + "bank.test [" + address + "]"},
 		} {
-			id := requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": sourceID, "preserveHtml": true, "keepLinks": tc.keep, "returnId": true}), 0)
+			tc.args["messageId"], tc.args["preserveHtml"], tc.args["returnId"] = sourceID, true, true
+			id := requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, tc.args), 0)
 			var message getMessageResult
 			callJSON(t, session, "get_message", map[string]any{"messageId": id}, &message)
 			if got := strings.TrimSpace(strings.ReplaceAll(message.Text, "\r\n", "\n")); message.Mailbox != "Entwürfe" || got != tc.want {
-				t.Errorf("keepLinks %t: reopened draft in %s = %q, want %q", tc.keep, message.Mailbox, got, tc.want)
+				t.Errorf("%v: reopened draft in %s = %q, want %q", tc.args, message.Mailbox, got, tc.want)
 			}
 		}
 	})

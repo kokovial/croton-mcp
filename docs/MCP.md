@@ -3189,16 +3189,21 @@ never implies it, and a later call without it keeps no link address.
 A link is kept only when all of this is true:
 
 - It is an `a` element with exactly one `href`, and its caption is visible text
-  with no element inside but `strong`, `b`, `em` and `i`.
+  with no element inside but `strong`, `b`, `em` and `i`. A link that other
+  markup, such as a block, breaks up before it ends is not kept, not even in
+  part.
 - The address is absolute `https`, at most 2048 bytes of printable ASCII
   without spaces.
-- Its host is a DNS name that contains a dot, not an IP address.
+- Its host is a DNS name that contains a dot, not counting a final one, and is
+  not an IP address.
 - It has no user name, port, query, fragment or backslash, even an empty one.
 - Every `%` in it starts a two-digit hex escape, and none stands for a slash,
   backslash, percent sign or ASCII control character.
 
 Every other link keeps only its caption, including `http`, `mailto` and
 relative links, a linked image, and a link around a table or another block.
+With `keepLinks`, a control character in an `href` costs only that link,
+unless the transfer encoding of the message forbids the character.
 The address is saved exactly as the message's HTML gives it: Croton never
 opens, checks, rates, rewrites or shortens it, and a kept link is no sign of
 safety. The added addresses count towards both size limits above, and a draft
