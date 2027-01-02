@@ -181,8 +181,7 @@ func TestThreadDigestRecheck(t *testing.T) {
 	})
 
 	// Over HTTP, a grant revoked during the last read, with no later lease to
-	// recheck it, fails the call without its rows,
-	// counts or IDs.
+	// recheck it, fails the call without its rows, counts or IDs.
 	t.Run("Grant", func(t *testing.T) {
 		t.Parallel()
 
