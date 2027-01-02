@@ -531,6 +531,118 @@ The counts are not proof of delivery:
 - One failed check ends the watch with an error, as does a rebuilt Inbox or
   reconnecting under another Bridge login. It never restarts by itself.
 
+### Test a signed local webhook
+
+To check an app of yours that is to receive signed events on this machine, send
+it one test event. This is the only event Croton sends. The test holds no mail:
+it reads no mail configuration, runs no credential helper and never connects to
+Bridge.
+
+First make a private file with the receiver's port, from 1024 to 65535, and a
+new random key. This refuses to replace an existing file:
+
+```sh
+(umask 077; set -C; mkdir -p ~/.config/croton && key=$(openssl rand -base64 32) &&
+  printf '{"port": 8788, "key": "%s"}\n' "$key" > ~/.config/croton/hook.json)
+```
+
+The key is the standard padded base64 of exactly 32 random bytes. The file
+follows the same rules as [the mail configuration](#4-write-the-configuration):
+an absolute path with no symlink, owned by you, no group or world bits, strict
+JSON. It takes no other field, so it cannot name a host or URL. Anyone who can
+read the key can sign events: give it only to the receiver, and never put it on
+a command line or in a log.
+
+Start the receiver, then run this in a terminal and type `yes` once the
+destination shown is right:
+
+```sh
+~/bin/croton-mcp webhook-test --hook /home/you/.config/croton/hook.json
+```
+
+It sends one request to `127.0.0.1` on that port, straight there whatever the
+proxy settings, and waits up to five seconds. Only a 2xx reply succeeds. It
+follows no redirect, never sends the event again and saves nothing; after a
+failure, the receiver may still have had the event.
+
+```text
+POST /croton/events HTTP/1.1
+Content-Type: application/json
+X-Croton-Signature: <64 lowercase hex digits>
+
+{"type":"webhook_test","eventId":"<32 lowercase hex digits>","issuedAt":1798848000,"count":0}
+```
+
+- `X-Croton-Signature` is the HMAC-SHA256 of the exact body bytes, keyed with
+  the 32 decoded bytes, not with the base64 text.
+- `eventId` is 128 random bits, new for each event.
+- `issuedAt` is the time of sending in Unix seconds.
+- `count` is always 0 in a test.
+
+The receiver must do these in order, and refuse the event if any fails:
+
+1. Compute the signature over the body exactly as received and compare it in
+   constant time, before it parses or uses the body.
+2. Refuse an `issuedAt` more than 60 seconds from its own clock, either way.
+3. Refuse an `eventId` it has already seen, even if it has restarted since.
+   Save each accepted ID before replying, and keep it as long as you use the
+   key: if the clock is set back, an old event can look fresh again.
+
+This receiver does so with only the Python standard library:
+
+```python
+import base64, hashlib, hmac, json, os, re, sqlite3, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+with open(os.path.expanduser("~/.config/croton/hook.json")) as file:
+    hook = json.load(file)
+key = base64.b64decode(hook["key"], validate=True)
+# Every eventId accepted with this key. Without a transaction open, each
+# statement is on disk before the receiver replies.
+seen = sqlite3.connect(os.path.expanduser("~/.config/croton/hook-seen.db"), isolation_level=None)
+seen.execute("CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY)")
+
+
+def accept(body, signature):
+    expected = hmac.new(key, body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
+        return False
+    # Only now is the body known to come from a holder of the key.
+    event = json.loads(body)
+    if abs(time.time() - event["issuedAt"]) > 60:
+        return False
+    added = seen.execute("INSERT OR IGNORE INTO seen VALUES (?)", (event["eventId"],))
+    return added.rowcount == 1
+
+
+class Receiver(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def do_POST(self):
+        length = self.headers.get("Content-Length", "")
+        if self.path != "/croton/events" or not re.fullmatch("[0-9]{1,4}", length):
+            self.send_error(400)
+            return
+        body = self.rfile.read(int(length))
+        ok = accept(body, self.headers.get("X-Croton-Signature", ""))
+        self.send_response(204 if ok else 401)
+        self.end_headers()
+
+
+HTTPServer(("127.0.0.1", hook["port"]), Receiver).serve_forever()
+```
+
+It keeps the IDs in `hook-seen.db` next to the key file, so neither a restart
+nor a clock set back lets an event be replayed. Delete that file only when you
+replace the key, with the receiver stopped.
+
+A signature proves the sender, not the receiver. It shows that a holder of the
+key made the event, and nothing about what answered: another program on this
+machine could hold the port and get the test event, and a receiver that never
+checks the signature also passes with a 2xx. To see that yours does check, make
+a second file with the same port and another key, and run the test with that
+one: it must fail.
+
 ## 7. Mail writes
 
 One owner setting, `writes.enabled` in the private configuration, controls

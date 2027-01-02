@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"io"
 	"path/filepath"
@@ -28,6 +29,35 @@ func Load(path string) (bridge.Config, error) {
 	}
 
 	return loaded, nil
+}
+
+// Hook is the owner's signed webhook: the loopback port of its receiver and
+// the key that signs events.
+type Hook struct {
+	Port int
+	Key  []byte
+}
+
+// LoadHook reads one absolute-path JSON webhook file. It names only a port and
+// a key, so no file can send events to another host or path.
+func LoadHook(path string) (Hook, error) {
+	var file struct {
+		Port int    `json:"port"`
+		Key  string `json:"key"`
+	}
+	if err := load(path, &file); err != nil {
+		return Hook{}, err
+	}
+
+	// Decoding skips line breaks and ignores stray trailing bits, so only a
+	// key that encodes back to the same text is canonical.
+	key, err := base64.StdEncoding.DecodeString(file.Key)
+	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != file.Key ||
+		file.Port < 1024 || file.Port > 65535 {
+		return Hook{}, ErrConfigInvalid
+	}
+
+	return Hook{Port: file.Port, Key: key}, nil
 }
 
 // load applies Croton's platform-specific secure-file policy before strictly
