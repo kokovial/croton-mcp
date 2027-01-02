@@ -226,37 +226,53 @@ func TestInboxHook(t *testing.T) {
 			})
 		}
 
-		// A shell that stops the installed command during a retry wait and brings
-		// it back to the foreground once that wait is over still ends it.
-		t.Run("Shell", func(t *testing.T) {
-			python, err := exec.LookPath("python3")
-			if err != nil {
-				t.Fatal(err)
-			}
-			f := newWatchFixture(t)
-			waiting := make(chan struct{}, 3)
-			receiver := newHookReceiver(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				// The wait is well under way by then, with most of its second left.
-				time.AfterFunc(200*time.Millisecond, func() { waiting <- struct{}{} })
-			})
-			var bridge sync.WaitGroup
-			t.Cleanup(bridge.Wait)
-			bridge.Go(func() {
-				// The baseline is complete once a second check starts.
-				for f.count("EXAMINE") < 2 && t.Context().Err() == nil {
-					time.Sleep(time.Millisecond)
+		// A shell that gets the installed command back stopped, during a retry
+		// wait or the pause after it, and resumes it once that is over ends it.
+		for _, test := range []struct {
+			name, resume string
+			pause        bool
+		}{
+			{"ShellForeground", "fg", false},
+			{"ShellForegroundPause", "fg", true},
+			{"ShellBackground", "bg", false},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				python, err := exec.LookPath("python3")
+				if err != nil {
+					t.Fatal(err)
 				}
-				if _, err := f.server.InsertMessage("INBOX", testkit.MessageSeed{Body: watchBody}); err != nil {
-					t.Error(err)
+				f := newWatchFixture(t)
+				var ready chan struct{}
+				if test.pause {
+					t.Setenv(watchStopEnv, "1")
+				} else {
+					ready = make(chan struct{}, 3)
 				}
+				receiver := newHookReceiver(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					if ready != nil {
+						// The wait is well under way by then, with most of its second left.
+						time.AfterFunc(200*time.Millisecond, func() { ready <- struct{}{} })
+					}
+				})
+				var bridge sync.WaitGroup
+				t.Cleanup(bridge.Wait)
+				bridge.Go(func() {
+					// The baseline is complete once a second check starts.
+					for f.count("EXAMINE") < 2 && t.Context().Err() == nil {
+						time.Sleep(time.Millisecond)
+					}
+					if _, err := f.server.InsertMessage("INBOX", testkit.MessageSeed{Body: watchBody}); err != nil {
+						t.Error(err)
+					}
+				})
+				terminal, err := f.signalInstalled(t, ready, []string{"--hook", writeHook(t, receiver.port, hookTestKey, "")}, python, "-I", "-c", watchShell, test.resume)
+				if !isExitCode(err, 1, new(*exec.ExitError)) || !strings.Contains(terminal, "croton-mcp: "+watchBackground) {
+					t.Errorf("resumed watch = %v, %q", err, terminal)
+				}
+				receiver.requireConnections(t, 1)
 			})
-			terminal, err := f.signalInstalled(t, waiting, []string{"--hook", writeHook(t, receiver.port, hookTestKey, "")}, python, "-I", "-c", watchShell, "fg")
-			if !isExitCode(err, 1, new(*exec.ExitError)) || !strings.Contains(terminal, "croton-mcp: "+watchBackground) {
-				t.Errorf("watch back in the foreground = %v, %q", err, terminal)
-			}
-			receiver.requireConnections(t, 1)
-		})
+		}
 
 		// The first attempt also needs the foreground.
 		t.Run("FirstAttempt", func(t *testing.T) {

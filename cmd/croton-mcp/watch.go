@@ -26,7 +26,8 @@ const (
 	watchInterval     = 60 * time.Second
 	watchContinuation = time.Second
 	watchPageLimit    = 20
-	watchRetry        = 50 * time.Millisecond
+	watchRetry        = 10 * time.Millisecond
+	watchRetryParts   = 5
 )
 
 var errWatchBackground = errors.New("watch-inbox runs only in the terminal's foreground; run it there to count from then on")
@@ -75,7 +76,9 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 			case <-ctx.Done():
 				return
 			case received := <-suspensions:
-				if received == syscall.SIGTSTP || hookPath != nil || !foreground() {
+				// Asked first, as in the background it also ignores SIGTTOU.
+				held := foreground()
+				if received == syscall.SIGTSTP || hookPath != nil || !held {
 					leave(errWatchBackground)
 				}
 			}
@@ -206,6 +209,23 @@ func (tty watchTerminal) foreground() bool {
 	return held
 }
 
+// pauseRetry pauses before another attempt, so that a signal that resumed the
+// watch ends it first. A wait can run out while the watch is stopped, and so can
+// part of this pause: only parts that end on time count, so one always follows.
+func pauseRetry(ctx context.Context, after func(time.Duration) <-chan time.Time) {
+	for parts := 0; parts < watchRetryParts; {
+		start := time.Now()
+		select {
+		case <-ctx.Done():
+			return
+		case <-after(watchRetry):
+		}
+		if time.Since(start) < 2*watchRetry {
+			parts++
+		}
+	}
+}
+
 // deliverCount sends one page's count to hook until the receiver accepts it. No
 // valid reply, 429 and 5xx are tried again with the same signed event.
 func deliverCount(ctx context.Context, hook config.Hook, count int, foreground func() bool, after func(time.Duration) <-chan time.Time) error {
@@ -230,12 +250,7 @@ func deliverCount(ctx context.Context, hook config.Hook, count int, foreground f
 		select {
 		case <-ctx.Done():
 		case <-after(wait):
-			// If the wait ran out while the watch was stopped, this lets the
-			// signal that resumed it end it before another attempt.
-			select {
-			case <-ctx.Done():
-			case <-time.After(watchRetry):
-			}
+			pauseRetry(ctx, after)
 		}
 	}
 	return errors.New("watch-inbox stopped: three attempts to deliver an event failed, and it is not sent again; run it again to count from then on")

@@ -39,13 +39,31 @@ var watchGate = regexp.MustCompile(`^(\{"event":"bridge_gate","operation":"(inbo
 // watchFastEnv makes the installed command check again 100 times sooner.
 const watchFastEnv = "CROTON_TEST_WATCH_FAST"
 
+// watchStopEnv makes the installed command stop itself during the last part of
+// its first pause before a retry.
+const watchStopEnv = "CROTON_TEST_WATCH_STOP"
+
 func init() {
 	if os.Getenv(watchFastEnv) == "1" {
+		parts := 0
 		watchAfter = func(wait time.Duration) <-chan time.Time {
 			if wait == watchInterval {
 				wait /= 100
 			}
-			return time.After(wait)
+			over := time.After(wait)
+			if wait != watchRetry || os.Getenv(watchStopEnv) != "1" {
+				return over
+			}
+			if parts++; parts == watchRetryParts {
+				last := time.Now()
+				_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+				// Return as soon as the shell resumes it, after 1.5 seconds: a sleep
+				// here would let the signal that does so win.
+				for now := last; now.Sub(last) < time.Second; now = time.Now() {
+					last = now
+				}
+			}
+			return over
 		}
 	}
 }
@@ -192,6 +210,9 @@ func (f watchFixture) startWith(t *testing.T, prompt string, arguments ...string
 	w := &inboxWatch{prompt: prompt, stalled: make(chan struct{}, 1), cancel: cancel, waits: make(chan time.Duration, 1), ticks: make(chan time.Time), done: make(chan error, 1)}
 	go func() {
 		w.done <- runWatchInbox(ctx, append([]string{"--config", f.config}, arguments...), terminalIO{strings.NewReader("yes\n"), w}, w.foreground, &w.stderr, func(wait time.Duration) <-chan time.Time {
+			if wait == watchRetry {
+				return time.After(wait)
+			}
 			w.waits <- wait
 			return w.ticks
 		})
@@ -258,19 +279,15 @@ func signalWatch(t *testing.T, signal syscall.Signal) {
 	}
 }
 
-// watchShell stops its job on SIGTERM, takes back the terminal and resumes the
-// job, as bg does or, after a while, as fg does.
+// watchShell runs its job on a terminal that stops background writers. Once the
+// job stops, for which SIGTERM asks, it takes back the terminal and resumes the
+// job, as bg does or, after a while, as fg does. A second stop is a failure.
 const watchShell = `
-import os, signal, sys, time
-def suspend(*_):
-    os.kill(job, signal.SIGSTOP)
-    os.waitpid(job, os.WUNTRACED)
-    os.tcsetpgrp(0, os.getpgrp())
-    if sys.argv[1] == "fg":
-        time.sleep(1.5)
-        os.tcsetpgrp(0, job)
-    os.kill(job, signal.SIGCONT)
-signal.signal(signal.SIGTERM, suspend)
+import os, signal, sys, termios, time
+signal.signal(signal.SIGTERM, lambda *_: os.kill(job, signal.SIGSTOP))
+modes = termios.tcgetattr(0)
+modes[3] |= termios.TOSTOP
+termios.tcsetattr(0, termios.TCSANOW, modes)
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
 job = os.fork()
 if job == 0:
@@ -278,7 +295,17 @@ if job == 0:
     os.tcsetpgrp(0, os.getpgrp())
     signal.signal(signal.SIGTTOU, signal.SIG_DFL)
     os.execv(sys.argv[2], sys.argv[2:])
-_, status = os.waitpid(job, 0)
+_, status = os.waitpid(job, os.WUNTRACED)
+if os.WIFSTOPPED(status):
+    os.tcsetpgrp(0, os.getpgrp())
+    if sys.argv[1] == "fg":
+        time.sleep(1.5)
+        os.tcsetpgrp(0, job)
+    os.kill(job, signal.SIGCONT)
+    _, status = os.waitpid(job, os.WUNTRACED)
+    if os.WIFSTOPPED(status):
+        os.kill(job, signal.SIGKILL)
+        sys.exit(f"job stopped again by signal {os.WSTOPSIG(status)}")
 sys.exit(os.waitstatus_to_exitcode(status))
 `
 
@@ -292,8 +319,8 @@ func endHeldWatch(t *testing.T, shell ...string) (string, error) {
 }
 
 // signalInstalled confirms the installed command on a terminal, under shell if
-// any, and sends SIGTERM there once ready. It returns all the terminal showed
-// and how the command ended.
+// any, and sends SIGTERM there once ready, or never if that is nil. It returns
+// all the terminal showed and how the command ended.
 func (f watchFixture) signalInstalled(t *testing.T, ready <-chan struct{}, arguments []string, shell ...string) (string, error) {
 	t.Helper()
 	executable, err := os.Executable()
@@ -314,13 +341,15 @@ func (f watchFixture) signalInstalled(t *testing.T, ready <-chan struct{}, argum
 	go func() { exited <- cmd.Wait() }()
 	select {
 	case <-ready:
-	case err := <-exited:
-		t.Fatalf("watch-inbox ended too soon: %v, %q", err, terminal.String())
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		err = <-exited
+	case err = <-exited:
+		if ready != nil {
+			t.Fatalf("watch-inbox ended too soon: %v, %q", err, terminal.String())
+		}
 	}
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	err = <-exited
 	return terminal.String(), err
 }
 
