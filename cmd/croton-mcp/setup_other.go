@@ -3,8 +3,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
+	"os"
+	"time"
 )
 
 // Setup publishes through descriptor-relative, no-follow opens that only
@@ -12,3 +15,10 @@ import (
 func runSetup([]string, io.ReadWriter) error {
 	return errors.New("setup is unavailable on this platform")
 }
+
+// The watch needs the terminal's foreground process group.
+func runWatchInbox(context.Context, []string, io.ReadWriter, func() bool, io.Writer, func(time.Duration) <-chan time.Time) error {
+	return errors.New("watch-inbox is unavailable on this platform")
+}
+
+func inForeground(*os.File) bool { return false }

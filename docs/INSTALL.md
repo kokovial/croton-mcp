@@ -517,9 +517,11 @@ nothing.
 
 It runs only while this command runs in that terminal: nothing starts it or
 keeps it going in the background, and it saves nothing. Press Ctrl-C to stop
-it. It uses its own Bridge connection, so a running server is unaffected. With
-audit on, the usual content-free audit lines go to standard error, which is
-normally the same terminal.
+it. Suspended with Ctrl-Z, it checks nothing; resumed with `bg` rather than
+`fg`, it ends with an error at its next check. It uses its own Bridge
+connection, so a running server is unaffected. With audit on, the usual
+content-free audit lines go to standard error, which is normally the same
+terminal.
 
 The counts are not proof of delivery:
 
