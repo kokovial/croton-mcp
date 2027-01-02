@@ -25,11 +25,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/kokovial/croton-mcp/internal/config"
 )
 
 var (
 	hookTestKey = bytes.Repeat([]byte{0xfb}, 32)
-	hookBody    = regexp.MustCompile(`^\{"type":"webhook_test","eventId":"([0-9a-f]{32})","issuedAt":([0-9]+),"count":0\}$`)
+	hookBody    = regexp.MustCompile(`^\{"type":"([a-z_]+)","eventId":"([0-9a-f]{32})","issuedAt":([0-9]+),"count":([0-9]+)\}$`)
 )
 
 type hookRequest struct {
@@ -88,6 +90,29 @@ func (r *hookReceiver) requireConnections(t *testing.T, want int32) {
 	}
 }
 
+// requireEvent requires one signed event of this type and count, issued from
+// before until now, and returns its eventId.
+func (got hookRequest) requireEvent(t *testing.T, kind string, count int, before int64) string {
+	t.Helper()
+	after := time.Now().Unix()
+	mac := hmac.New(sha256.New, hookTestKey)
+	mac.Write(got.body)
+	if signature := got.Header.Values("X-Croton-Signature"); len(signature) != 1 || signature[0] != hex.EncodeToString(mac.Sum(nil)) {
+		t.Fatalf("signature = %q, which does not match the body", signature)
+	}
+	if contentType := got.Header.Get("Content-Type"); got.Method != http.MethodPost || got.URL.Path != "/croton/events" || contentType != "application/json" {
+		t.Fatalf("request = %s %s as %q", got.Method, got.URL.Path, contentType)
+	}
+	fields := hookBody.FindSubmatch(got.body)
+	if fields == nil || string(fields[1]) != kind || string(fields[4]) != strconv.Itoa(count) {
+		t.Fatalf("body = %q, want %s with count %d", got.body, kind, count)
+	}
+	if issued, err := strconv.ParseInt(string(fields[3]), 10, 64); err != nil || issued < before || issued > after {
+		t.Fatalf("issuedAt = %s, want from %d to %d", fields[3], before, after)
+	}
+	return string(fields[2])
+}
+
 // countedConn counts the bytes read from it and reports its first close.
 type countedConn struct {
 	net.Conn
@@ -108,6 +133,21 @@ func (c *countedConn) Close() error {
 	return err
 }
 
+const hookReply = "synthetic-reply-text"
+
+// notHTTP replies with text that is no HTTP response.
+func notHTTP(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(conn, hookReply+"\r\n\r\n")
+		_ = conn.Close()
+	}
+}
+
 func writeHook(t *testing.T, port int, key []byte, extra string) string {
 	t.Helper()
 	path := filepath.Join(canonicalTempDir(t), "hook.json")
@@ -116,6 +156,30 @@ func writeHook(t *testing.T, port int, key []byte, extra string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+type refusedHook struct{ name, path, want string }
+
+// refusedHooks returns hook files that break the file policy, each with the
+// error it gets.
+func refusedHooks(t *testing.T, receiver *hookReceiver) []refusedHook {
+	t.Helper()
+	link := filepath.Join(canonicalTempDir(t), "link.json")
+	if err := os.Symlink(writeHook(t, receiver.port, hookTestKey, ""), link); err != nil {
+		t.Fatal(err)
+	}
+	readable := writeHook(t, receiver.port, hookTestKey, "")
+	if err := os.Chmod(readable, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const unreadable, invalid = "configuration file is unreadable", "configuration file is invalid"
+	return []refusedHook{
+		{"symlink", link, unreadable},
+		{"world-readable", readable, unreadable},
+		{"URL field", writeHook(t, receiver.port, hookTestKey, `,"url":"`+receiver.URL+`"`), invalid},
+		{"zero port", writeHook(t, 0, hookTestKey, ""), invalid},
+		{"short key", writeHook(t, receiver.port, hookTestKey[1:], ""), invalid},
+	}
 }
 
 func hookPrompt(port int) string {
@@ -157,29 +221,12 @@ func TestHookTest(t *testing.T) {
 		for range 2 {
 			before := time.Now().Unix()
 			terminal, stderr, err := runHook(t, []string{"HOME=" + home}, "yes\n", path)
-			after := time.Now().Unix()
 			want := hookPrompt(receiver.port) + "\nThe receiver answered HTTP 204. That alone does not prove that it checked the signature.\n"
 			if err != nil || stderr != "" || terminal != want {
 				t.Fatalf("webhook-test = %v, terminal %q, stderr %q; want %q", err, terminal, stderr, want)
 			}
 
-			got := <-receiver.requests
-			mac := hmac.New(sha256.New, hookTestKey)
-			mac.Write(got.body)
-			if signature := got.Header.Values("X-Croton-Signature"); len(signature) != 1 || signature[0] != hex.EncodeToString(mac.Sum(nil)) {
-				t.Fatalf("signature = %q, which does not match the body", signature)
-			}
-			if contentType := got.Header.Get("Content-Type"); got.Method != http.MethodPost || got.URL.Path != "/croton/events" || contentType != "application/json" {
-				t.Fatalf("request = %s %s as %q", got.Method, got.URL.Path, contentType)
-			}
-			fields := hookBody.FindSubmatch(got.body)
-			if fields == nil {
-				t.Fatalf("body = %q", got.body)
-			}
-			if issued, err := strconv.ParseInt(string(fields[2]), 10, 64); err != nil || issued < before || issued > after {
-				t.Fatalf("issuedAt = %s, want from %d to %d", fields[2], before, after)
-			}
-			ids[string(fields[1])] = true
+			ids[(<-receiver.requests).requireEvent(t, "webhook_test", 0, before)] = true
 		}
 		if len(ids) != 2 {
 			t.Fatal("two events had the same eventId")
@@ -187,18 +234,17 @@ func TestHookTest(t *testing.T) {
 		bridge.requireConnections(t, 0)
 	})
 
-	// Not parallel: it replaces the client's dialer and the log output.
+	// Not parallel: it replaces the transport's dialer and the log output.
 	t.Run("Body", func(t *testing.T) {
 		defer log.SetOutput(log.Writer())
 		const headers = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"
 		client, receiver := net.Pipe()
 		defer receiver.Close()
 		conn := &countedConn{Conn: client, closed: make(chan struct{})}
-		original := hookClient.Transport
-		defer func() { hookClient.Transport = original }()
-		transport := original.(*http.Transport).Clone()
-		transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
-		hookClient.Transport = transport
+		original := hookTransport
+		defer func() { hookTransport = original }()
+		hookTransport = original.Clone()
+		hookTransport.DialContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
 
 		go func() {
 			request, err := http.ReadRequest(bufio.NewReader(receiver))
@@ -212,9 +258,8 @@ func TestHookTest(t *testing.T) {
 				t.Error(err)
 			}
 		}()
-		status, err := sendHookTest(t.Context(), "http://127.0.0.1:8788/croton/events", hookTestKey)
-		if err != nil || status != http.StatusOK {
-			t.Fatalf("sendHookTest = %d, %v", status, err)
+		if status := newHookEvent(config.Hook{Port: 8788, Key: hookTestKey}, "webhook_test", 0).post(t.Context()); status != http.StatusOK {
+			t.Fatalf("post = %d", status)
 		}
 		// The body comes only now. The write fails once the client has closed.
 		_, _ = io.WriteString(receiver, "late")
@@ -226,7 +271,6 @@ func TestHookTest(t *testing.T) {
 
 	t.Run("Failure", func(t *testing.T) {
 		t.Parallel()
-		const reply = "synthetic-reply-text"
 		const noReply = "no valid HTTP reply from the receiver within 5 seconds. It may still have received the event, which is not sent again"
 		redirected := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
 		for _, test := range []struct {
@@ -234,27 +278,25 @@ func TestHookTest(t *testing.T) {
 			reply      http.HandlerFunc
 		}{
 			{"redirect", "the receiver answered HTTP 307, not 2xx. The event is not sent again", func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Location", redirected.URL+"/"+reply)
+				w.Header().Set("Location", redirected.URL+"/"+hookReply)
 				w.WriteHeader(http.StatusTemporaryRedirect)
-				_, _ = io.WriteString(w, reply)
+				_, _ = io.WriteString(w, hookReply)
 			}},
 			{"bad request", "the receiver answered HTTP 400, not 2xx. The event is not sent again", func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("X-Reply", reply)
-				http.Error(w, reply, http.StatusBadRequest)
+				w.Header().Set("X-Reply", hookReply)
+				http.Error(w, hookReply, http.StatusBadRequest)
 			}},
-			{"timeout", noReply, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() }},
-			{"large headers", noReply, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("X-Reply", strings.Repeat(reply, 2000))
-			}},
-			{"not HTTP", noReply, func(w http.ResponseWriter, _ *http.Request) {
-				conn, _, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					t.Error(err)
-					return
+			{"timeout", noReply, func(_ http.ResponseWriter, request *http.Request) {
+				start := time.Now()
+				<-request.Context().Done()
+				if waited := time.Since(start); waited < 4*time.Second || waited > 8*time.Second {
+					t.Errorf("webhook-test waited %v for a reply, want about 5s", waited)
 				}
-				_, _ = io.WriteString(conn, reply+"\r\n\r\n")
-				_ = conn.Close()
 			}},
+			{"large headers", noReply, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Reply", strings.Repeat(hookReply, 2000))
+			}},
+			{"not HTTP", noReply, notHTTP(t)},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				receiver := newHookReceiver(t, test.reply)
@@ -273,26 +315,17 @@ func TestHookTest(t *testing.T) {
 		t.Parallel()
 		receiver := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
 		good := writeHook(t, receiver.port, hookTestKey, "")
-		link := filepath.Join(filepath.Dir(good), "link.json")
-		if err := os.Symlink(good, link); err != nil {
-			t.Fatal(err)
-		}
-		readable := writeHook(t, receiver.port, hookTestKey, "")
-		if err := os.Chmod(readable, 0o644); err != nil {
-			t.Fatal(err)
-		}
 
-		const unreadable, invalid = "configuration file is unreadable", "configuration file is invalid"
 		const cancelled = "webhook-test cancelled; nothing was sent"
-		for _, test := range []struct{ name, path, input, terminal, want string }{
-			{"symlink", link, "yes\n", "", unreadable},
-			{"world-readable", readable, "yes\n", "", unreadable},
-			{"URL field", writeHook(t, receiver.port, hookTestKey, `,"url":"`+receiver.URL+`"`), "yes\n", "", invalid},
-			{"zero port", writeHook(t, 0, hookTestKey, ""), "yes\n", "", invalid},
-			{"short key", writeHook(t, receiver.port, hookTestKey[1:], ""), "yes\n", "", invalid},
+		type run struct{ name, path, input, terminal, want string }
+		tests := []run{
 			{"no", good, "no\n", hookPrompt(receiver.port), cancelled},
 			{"y", good, "y\n", hookPrompt(receiver.port), cancelled},
-		} {
+		}
+		for _, refused := range refusedHooks(t, receiver) {
+			tests = append(tests, run{refused.name, refused.path, "yes\n", "", refused.want})
+		}
+		for _, test := range tests {
 			t.Run(test.name, func(t *testing.T) {
 				terminal, stderr, err := runHook(t, nil, test.input, test.path)
 				if want := "croton-mcp: " + test.want + "\n"; err == nil || stderr != want || terminal != test.terminal {
@@ -304,8 +337,8 @@ func TestHookTest(t *testing.T) {
 
 		// Go itself never proxies loopback, so the run below cannot tell whether
 		// the transport would.
-		if hookClient.Transport.(*http.Transport).Proxy != nil || hookClient.Timeout != 5*time.Second {
-			t.Fatal("the webhook client takes a proxy or has another deadline")
+		if hookTransport.Proxy != nil {
+			t.Fatal("the webhook transport takes a proxy")
 		}
 		proxy := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
 		env := []string{"NO_PROXY=", "no_proxy="}

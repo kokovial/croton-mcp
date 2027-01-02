@@ -20,14 +20,11 @@ import (
 	"github.com/kokovial/croton-mcp/internal/config"
 )
 
-// hookClient reaches only the address it is given: its transport takes no
-// proxy from the environment, and it follows no redirect. Each request has a
-// new connection, which the transport never retries.
-var hookClient = &http.Client{
-	Timeout:       5 * time.Second,
-	Transport:     &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+// hookTransport reaches only the address it is given: it takes no proxy from
+// the environment. Each request has a new connection, which it never retries.
+// An http.Client would parse a redirect's Location even if told not to follow
+// it, and lose the reply's status when that fails.
+var hookTransport = &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10}
 
 // runHookTest sends one synthetic event to the owner's loopback receiver after
 // confirmation on the owner's terminal. It reads no mail configuration.
@@ -46,9 +43,8 @@ func runHookTest(ctx context.Context, arguments []string, tty io.ReadWriter) err
 	if err != nil {
 		return err
 	}
-	destination := fmt.Sprintf("http://127.0.0.1:%d/croton/events", hook.Port)
 
-	if _, err := fmt.Fprintf(tty, "webhook-test sends one signed test event, which holds no mail, to\n%s\n\nType yes to send it: ", destination); err != nil {
+	if _, err := fmt.Fprintf(tty, "webhook-test sends one signed test event, which holds no mail, to\n%s\n\nType yes to send it: ", hookDestination(hook)); err != nil {
 		return errNoOwnerTerminal
 	}
 	line, err := bufio.NewReader(tty).ReadSlice('\n')
@@ -56,9 +52,9 @@ func runHookTest(ctx context.Context, arguments []string, tty io.ReadWriter) err
 		return errors.New("webhook-test cancelled; nothing was sent")
 	}
 
-	status, err := sendHookTest(ctx, destination, hook.Key)
-	if err != nil {
-		return err
+	status := newHookEvent(hook, "webhook_test", 0).post(ctx)
+	if status == 0 {
+		return errors.New("webhook-test failed: no valid HTTP reply from the receiver within 5 seconds. It may still have received the event, which is not sent again")
 	}
 	if status < 200 || status > 299 {
 		return fmt.Errorf("webhook-test failed: the receiver answered HTTP %d, not 2xx. The event is not sent again", status)
@@ -69,29 +65,45 @@ func runHookTest(ctx context.Context, arguments []string, tty io.ReadWriter) err
 	return nil
 }
 
-func sendHookTest(ctx context.Context, destination string, key []byte) (int, error) {
+func hookDestination(hook config.Hook) string {
+	return fmt.Sprintf("http://127.0.0.1:%d/croton/events", hook.Port)
+}
+
+// hookEvent is one signed event. Every post of it sends the same bytes.
+type hookEvent struct {
+	destination, signature string
+	body                   []byte
+}
+
+func newHookEvent(hook config.Hook, kind string, count int) hookEvent {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
-	body := fmt.Appendf(nil, `{"type":"webhook_test","eventId":"%x","issuedAt":%d,"count":0}`, id, time.Now().Unix())
-	mac := hmac.New(sha256.New, key)
+	body := fmt.Appendf(nil, `{"type":%q,"eventId":"%x","issuedAt":%d,"count":%d}`, kind, id, time.Now().Unix(), count)
+	mac := hmac.New(sha256.New, hook.Key)
 	mac.Write(body)
+	return hookEvent{hookDestination(hook), hex.EncodeToString(mac.Sum(nil)), body}
+}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, destination, bytes.NewReader(body))
+// post sends the event once and returns the reply's status, or 0 without a
+// valid reply. The transport's own error can quote the reply, so it is dropped.
+func (e hookEvent) post(ctx context.Context) int {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, e.destination, bytes.NewReader(e.body))
 	if err != nil {
-		return 0, err
+		return 0
 	}
 	// Without this, closing an unread reply reads on into its body.
 	request.Close = true
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Croton-Signature", hex.EncodeToString(mac.Sum(nil)))
+	request.Header.Set("X-Croton-Signature", e.signature)
 
 	// The transport logs what a receiver sends before it gets the request.
 	log.SetOutput(io.Discard)
-	response, err := hookClient.Do(request)
+	response, err := hookTransport.RoundTrip(request)
 	if err != nil {
-		// The client's own error can quote the reply.
-		return 0, errors.New("webhook-test failed: no valid HTTP reply from the receiver within 5 seconds. It may still have received the event, which is not sent again")
+		return 0
 	}
 	_ = response.Body.Close()
-	return response.StatusCode, nil
+	return response.StatusCode
 }
