@@ -110,10 +110,7 @@ func (f watchFixture) start(t *testing.T) *inboxWatch {
 	t.Cleanup(cancel)
 	w := &inboxWatch{cancel: cancel, waits: make(chan time.Duration, 1), ticks: make(chan time.Time), done: make(chan error, 1)}
 	go func() {
-		w.done <- runWatchInbox(ctx, []string{"--config", f.config}, struct {
-			io.Reader
-			io.Writer
-		}{strings.NewReader("yes\n"), &w.terminal}, &w.stderr, func(wait time.Duration) <-chan time.Time {
+		w.done <- runWatchInbox(ctx, []string{"--config", f.config}, terminalIO{strings.NewReader("yes\n"), &w.terminal}, &w.stderr, func(wait time.Duration) <-chan time.Time {
 			w.waits <- wait
 			return w.ticks
 		})
@@ -333,10 +330,7 @@ func TestInboxWatch(t *testing.T) {
 		defer typist.Close()
 		canceled, cancel := context.WithCancel(t.Context())
 		cancel()
-		err = runWatchInbox(canceled, []string{"--config", f.config}, struct {
-			io.Reader
-			io.Writer
-		}{silent, io.Discard}, io.Discard, time.After)
+		err = runWatchInbox(canceled, []string{"--config", f.config}, terminalIO{silent, io.Discard}, io.Discard, time.After)
 		if err == nil || err.Error() != "watch-inbox cancelled; nothing was checked" || len(f.server.Commands()) != 0 {
 			t.Fatalf("canceled prompt = %v", err)
 		}

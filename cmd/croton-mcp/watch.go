@@ -24,8 +24,6 @@ const (
 	watchPageLimit    = 20
 )
 
-var errWatchNoTerminal = errors.New("owner terminal unavailable")
-
 // runWatchInbox counts new Inbox entries on the owner's terminal until it is
 // stopped, over its own adapter and Bridge connection. Nothing runs the
 // credential helper or dials Bridge before the owner types yes. after starts
@@ -71,7 +69,7 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, s
 func confirmWatch(ctx context.Context, tty io.ReadWriter) error {
 	if _, err := fmt.Fprintf(tty, "watch-inbox checks the Inbox through Bridge every %d seconds and shows only counts of new entries on this\n"+
 		"terminal, until you stop it with Ctrl-C.\n\nType yes to start: ", watchInterval/time.Second); err != nil {
-		return errWatchNoTerminal
+		return errNoOwnerTerminal
 	}
 
 	// The signal context holds off Ctrl-C, so the prompt watches it instead.
@@ -115,7 +113,7 @@ func watchInbox(ctx context.Context, adapter *bridge.Adapter, tty io.Writer, aft
 		}
 		if count := len(page.Messages); count > 0 {
 			if _, err := fmt.Fprintf(tty, "New Inbox entries: %d%s\n", count, more); err != nil {
-				return errWatchNoTerminal
+				return errNoOwnerTerminal
 			}
 		}
 

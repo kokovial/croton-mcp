@@ -31,6 +31,8 @@ import (
 	"github.com/kokovial/croton-mcp/internal/stdioframe"
 )
 
+var errNoOwnerTerminal = errors.New("owner terminal unavailable")
+
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stderr, owneroauth.Defaults()); err != nil {
 		// An audit line stalled on stderr may still hold its write lock, so
@@ -53,7 +55,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 		case "setup", "pair", "approve", "clients", "unpair", "upload-pair", "upload-unpair", "watch-inbox":
 			tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 			if err != nil {
-				return errors.New("owner terminal unavailable")
+				return errNoOwnerTerminal
 			}
 			defer tty.Close()
 
