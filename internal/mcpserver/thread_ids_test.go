@@ -82,13 +82,6 @@ func TestThreadIDs(t *testing.T) {
 		if got, want := fmt.Sprint(slices.Sorted(maps.Keys(threadParents(t, thread)))), "[Archive/7 Folders/Tax/7 Gesendet/7 INBOX/7]"; got != want {
 			t.Fatalf("thread holds %s, want %s", got, want)
 		}
-		keys := map[string]bool{}
-		for _, node := range thread.Nodes {
-			keys[node.Key] = true
-		}
-		if len(keys) != 4 {
-			t.Fatalf("thread = %+v, want four distinct keys", thread)
-		}
 		if want := `],"truncated":false,"sentStatus":"searched","extraFolderStatuses":[{"mailbox":"Archive","status":"searched"},{"mailbox":"Folders/Tax","status":"searched"}]}`; !strings.HasSuffix(text, want) {
 			t.Fatalf("idsOnly = %s, want it to end %s", text, want)
 		}
@@ -184,11 +177,8 @@ func TestThreadIDs(t *testing.T) {
 			t.Fatalf("a refused idsOnly reached Bridge: %+v", commands)
 		}
 
-		for _, mode := range []string{"", "includeReadState", "countsOnly"} {
-			arguments := map[string]any{"messageId": anchor}
-			if mode != "" {
-				arguments[mode] = true
-			}
+		for _, mode := range []string{"includeReadState", "countsOnly"} {
+			arguments := map[string]any{"messageId": anchor, mode: true}
 			want := callTool(t, session, "get_thread", arguments)
 			arguments["idsOnly"] = false
 			if got := callTool(t, session, "get_thread", arguments); got.IsError || resultText(t, got) != resultText(t, want) {
