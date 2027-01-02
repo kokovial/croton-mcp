@@ -69,11 +69,9 @@ func runHookTest(ctx context.Context, arguments []string, tty io.ReadWriter) err
 	return nil
 }
 
-// sendHookTest posts one signed test event and returns only the status of the
-// reply.
 func sendHookTest(ctx context.Context, destination string, key []byte) (int, error) {
 	id := make([]byte, 16)
-	_, _ = rand.Read(id) // never fails
+	_, _ = rand.Read(id)
 	body := fmt.Appendf(nil, `{"type":"webhook_test","eventId":"%x","issuedAt":%d,"count":0}`, id, time.Now().Unix())
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
