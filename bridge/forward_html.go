@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ func forwardHTML(source string) (string, error) {
 // it keeps text that CSS would hide. More than MaxForwardMIMEBytes is refused,
 // and so is a result whose text has no visible character.
 func formattedHTML(source string) (string, error) {
-	document, err := html.Parse(strings.NewReader(strings.TrimPrefix(source, "\ufeff")))
+	document, err := html.Parse(strings.NewReader(boundedHTML(strings.TrimPrefix(source, "\ufeff"))))
 	if err != nil {
 		return "", errorCode(CodeUnsupported)
 	}
@@ -46,6 +47,24 @@ func formattedHTML(source string) (string, error) {
 		return "", errorCode(CodeUnsupported)
 	}
 	return out.String(), nil
+}
+
+var (
+	growingTag = regexp.MustCompile(`(?i)<(html|body|a|b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u)([ \t\r\n\f/])`)
+	styledFont = regexp.MustCompile(`(?i)<font><link([^<>]*[ \t\r\n\f/"'](?:color|face|size)[ \t\r\n\f/=>])`)
+)
+
+// boundedHTML keeps the work of html.Parse in proportion to source. The parser
+// copies each formatting element left open into every later block, up to three
+// of a kind with equal attributes, and merges those of every html and body tag.
+// So their attributes move here to an empty link, which is neither copied nor
+// merged and, unlike most elements, ends neither a head nor an svg. That is
+// done wherever such a tag could start, even inside an attribute or literal
+// text, as only the parser knows which are tags. A font that had a color, face
+// or size keeps an empty color, as only then does it end an svg.
+func boundedHTML(source string) string {
+	source = growingTag.ReplaceAllString(source, "<$1><link$2")
+	return styledFont.ReplaceAllString(source, "<font color><link$1")
 }
 
 type forwardFormatter struct {

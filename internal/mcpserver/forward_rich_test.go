@@ -16,6 +16,7 @@ import (
 	"github.com/kokovial/croton-mcp/bridge"
 	"github.com/kokovial/croton-mcp/internal/owneroauth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -117,6 +118,29 @@ func TestRichReceipt(t *testing.T) {
 			`<table><thead><tr><th>Item</th></tr></thead><tfoot><tr><td rowspan="2">Sum</td></tr></tfoot></table>Hidden`
 		if formatted != want {
 			t.Fatalf("HTML part = %q, want %q", formatted, want)
+		}
+
+		// want shares normalHTML with the draft, so check the parsed part too.
+		document, err := html.Parse(strings.NewReader(formatted))
+		requireForwardSetup(t, err)
+		listed := strings.Fields("table thead tbody tfoot tr td th h1 h2 h3 h4 h5 h6 p div br ul ol li pre strong b em i")
+		var spans []string
+		for node := range document.Descendants() {
+			// The parser adds html, head and body itself.
+			if node.Type == html.ElementNode && !slices.Contains([]string{"html", "head", "body"}, node.Data) && !slices.Contains(listed, node.Data) {
+				t.Errorf("the HTML part holds a %s element", node.Data)
+			}
+			for _, attr := range node.Attr {
+				spans = append(spans, fmt.Sprintf("%s %s=%s", node.Data, attr.Key, attr.Val))
+			}
+		}
+		if !slices.Equal(spans, []string{"td rowspan=2"}) {
+			t.Errorf("attributes = %q, want only the valid span", spans)
+		}
+		for _, trap := range []string{"href", "src", "http", "data:", "javascript", "run()", "No "} {
+			if strings.Contains(formatted, trap) || strings.Contains(plain, trap) {
+				t.Errorf("a part holds %q: %q, %q", trap, plain, formatted)
+			}
 		}
 	})
 

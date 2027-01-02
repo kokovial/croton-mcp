@@ -1,8 +1,11 @@
 package bridge
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 )
 
 func TestRichReceipt(t *testing.T) {
@@ -23,6 +26,14 @@ func TestRichReceipt(t *testing.T) {
 			{"removed elements", `<center><a href="https://link.test">Pay</a><hr><font color=red>now</font></center><!-- no --><title>T</title>`, "PaynowT", "PaynowT"},
 			{"kept elements", "<h1>1</h1><h6>6</h6><ol><li>o</ol><div><strong>s</strong><em>e</em><i>i</i><br>t</div>",
 				"<h1>1</h1><h6>6</h6><ol><li>o</li></ol><div><strong>s</strong><em>e</em><i>i</i><br>t</div>", "1\n6\n- o\nsei\nt"},
+			{"markup as text", `<textarea><b title="</textarea>a<xmp><b>&amp;</xmp><!-- <b x> -->b`, `a&lt;b&gt;&amp;amp;b`, `a<b>&amp;b`},
+			{"foreign elements", `<a href="#"><svg><style/><title/><a href="#"><text>1</a><![CDATA[<p>2]]></svg>a</a><font color=red><svg><text>3</font>b`, "ab", "ab"},
+			{"after unclosed svg", "<svg><path><p>1</p><style><!-- .a{} </style><p>2</p><svg><path><font face=x>3", "<p>1</p><p>2</p>3", "1\n2\n3"},
+			{"svg font", `1<svg><font id="f" style="color:red"/><style/></svg><p>2</p>`, "1<p>2</p>", "1\n2"},
+			{"script in svg", "1<svg><foreignObject><div><script>if(i<n)a()</script></div></foreignObject></svg><p>2</p>", "1<p>2</p>", "1\n2"},
+			{"page attributes", `<!DOCTYPE html><html lang="en"><head><title>T</title></head><body class="x"><p>1`, "<p>1</p>", "1"},
+			{"open four times", "<p><b a=1><b a=2><b a=3><b a=4>1</p><p>2", "<p><b><b><b><b>1</b></b></b></b></p><p><b><b><b>2</b></b></b></p>", "1\n2"},
+			{"open formatting", "<p><b class=x><u>a</p><p>b</u></b>c</p>", "<p><b>a</b></p><p><b>b</b>c</p>", "a\nbc"},
 			{"left out", `a<iframe>1</iframe><noembed>2</noembed><noframes>3</noframes><textarea>4</textarea><select><option>5</select><object>6</object><svg><text>7</text></svg><math><mi>8</mi></math><template>9</template><noscript>0</noscript>b`, "ab", "ab"},
 		} {
 			formatted, err := formattedHTML(tc.source)
@@ -32,6 +43,42 @@ func TestRichReceipt(t *testing.T) {
 			}
 			if text, err := forwardHTML(formatted); err != nil || text != tc.text {
 				t.Errorf("%s: text = %q, %v, want %q", tc.name, text, err, tc.text)
+			}
+		}
+	})
+
+	// The parser copies formatting elements left open into every later block
+	// and merges the attributes of repeated html and body tags. Few stay open
+	// and with no attributes of the source, so the work stays in proportion.
+	t.Run("Bounded", func(t *testing.T) {
+		const blocks = 1000
+		kinds := strings.Fields("a b big BODY code em Font html i nobr s small strike strong tt u")
+		var open strings.Builder
+		for i := range 400 {
+			fmt.Fprintf(&open, "<%s%ccolor=%d a%d>", kinds[i%len(kinds)], " \t\r\n\f/"[i/len(kinds)%6], i, i)
+		}
+		attack := "<p>" + open.String() + "</p>" + strings.Repeat("<p>x", blocks)
+		for name, source := range map[string]string{
+			"open elements":    attack,
+			"in foreign style": "<svg><style>" + attack,
+			"after stale svg":  "<svg><p><style><!--</style>" + attack,
+			"in an attribute":  `<textarea><p title="</textarea>` + attack + `">`,
+		} {
+			document, err := html.Parse(strings.NewReader(boundedHTML(source)))
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			nodes := 0
+			for node := range document.Descendants() {
+				nodes++
+				if node.Data != "link" && len(node.Attr) > 1 {
+					t.Fatalf("%s: a %s element keeps %d attributes", name, node.Data, len(node.Attr))
+				}
+			}
+			// A paragraph, its text and three of each kind that may stay open.
+			if limit := blocks*(2+3*len(kinds)) + 1000; nodes > limit {
+				t.Errorf("%s: %d nodes, want at most %d", name, nodes, limit)
 			}
 		}
 	})
