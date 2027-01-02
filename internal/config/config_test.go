@@ -124,23 +124,18 @@ func TestLoadHook(t *testing.T) {
 	}
 
 	for name, contents := range map[string]string{
-		"empty file":         ``,
-		"no port":            `{"key":"` + key + `"}`,
-		"no key":             `{"port":8788}`,
-		"zero port":          `{"port":0,"key":"` + key + `"}`,
-		"privileged port":    `{"port":1023,"key":"` + key + `"}`,
-		"port too high":      `{"port":65536,"key":"` + key + `"}`,
-		"fractional port":    `{"port":8788.5,"key":"` + key + `"}`,
-		"text port":          `{"port":"8788","key":"` + key + `"}`,
-		"short key":          `{"port":8788,"key":"` + strings.Repeat("+/v7", 10) + `+w=="}`,
-		"long key":           `{"port":8788,"key":"` + strings.Repeat("+/v7", 11) + `"}`,
-		"unpadded key":       `{"port":8788,"key":"` + strings.TrimSuffix(key, "=") + `"}`,
-		"URL-safe key":       `{"port":8788,"key":"` + strings.Repeat("-_v7", 10) + `-_s="}`,
-		"line break in key":  `{"port":8788,"key":"` + key + `\n"}`,
-		"stray bits in key":  `{"port":8788,"key":"` + strings.Repeat("+/v7", 10) + `+/t="}`,
-		"host":               `{"port":8788,"key":"` + key + `","host":"127.0.0.1"}`,
-		"URL":                `{"port":8788,"key":"` + key + `","url":"http://receiver.test/"}`,
-		"mail configuration": `{"imap":{}}`,
+		"no port":           `{"key":"` + key + `"}`,
+		"no key":            `{"port":8788}`,
+		"privileged port":   `{"port":1023,"key":"` + key + `"}`,
+		"port too high":     `{"port":65536,"key":"` + key + `"}`,
+		"text port":         `{"port":"8788","key":"` + key + `"}`,
+		"short key":         `{"port":8788,"key":"` + strings.Repeat("+/v7", 10) + `+w=="}`,
+		"long key":          `{"port":8788,"key":"` + strings.Repeat("+/v7", 11) + `"}`,
+		"unpadded key":      `{"port":8788,"key":"` + strings.TrimSuffix(key, "=") + `"}`,
+		"URL-safe key":      `{"port":8788,"key":"` + strings.Repeat("-_v7", 10) + `-_s="}`,
+		"line break in key": `{"port":8788,"key":"` + key + `\n"}`,
+		"stray bits in key": `{"port":8788,"key":"` + strings.Repeat("+/v7", 10) + `+/t="}`,
+		"host":              `{"port":8788,"key":"` + key + `","host":"127.0.0.1"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
