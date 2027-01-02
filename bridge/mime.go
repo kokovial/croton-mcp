@@ -506,11 +506,10 @@ func decodeCharset(content []byte, label string, limit int) (string, bool, error
 // reported as truncated, and no links. The only error is that of ctx ending.
 func htmlText(ctx context.Context, source string, limit int, cut bool) (string, bool, []LinkHost, LinkStatus, error) {
 	document, err := parseHTML(ctx, source)
-	switch code := CodeOf(err); code {
-	case "":
-	case CodeBoundsExceeded, CodeUnsupported:
+	if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeUnsupported {
 		return "", code == CodeBoundsExceeded, nil, LinkStatusUnavailable, nil
-	default:
+	}
+	if err != nil {
 		return "", false, nil, LinkStatusUnavailable, err
 	}
 

@@ -150,11 +150,10 @@ func (links *linkCollector) collectCut(ctx context.Context, source string) error
 	links.partial = true
 	nonce := strconv.FormatUint(rand.Uint64(), 36)
 	document, err := parseHTML(ctx, source[:completeTokens(source)]+`<template data-croton-cut="`+nonce+`"></template>`)
-	switch CodeOf(err) {
-	case "":
-	case CodeBoundsExceeded, CodeUnsupported:
+	if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeUnsupported {
 		return nil
-	default:
+	}
+	if err != nil {
 		return err
 	}
 
