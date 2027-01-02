@@ -58,16 +58,6 @@ func threadIDs(t *testing.T, server *testkit.Server, session *mcp.ClientSession,
 	return thread, ids
 }
 
-// threadLocations is each node's "mailbox/uid", sorted.
-func threadLocations(thread getThreadResult) []string {
-	var locations []string
-	for _, node := range thread.Nodes {
-		locations = append(locations, fmt.Sprintf("%s/%d", node.Mailbox, node.UID))
-	}
-	slices.Sort(locations)
-	return locations
-}
-
 func TestThreadIDs(t *testing.T) {
 	t.Parallel()
 
@@ -89,7 +79,7 @@ func TestThreadIDs(t *testing.T) {
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 
 		thread, text := threadIDs(t, server, session, map[string]any{"messageId": recheckAnchor(t, session), "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax"}})
-		if got, want := fmt.Sprint(threadLocations(thread)), "[Archive/7 Folders/Tax/7 Gesendet/7 INBOX/7]"; got != want {
+		if got, want := fmt.Sprint(slices.Sorted(maps.Keys(threadParents(t, thread)))), "[Archive/7 Folders/Tax/7 Gesendet/7 INBOX/7]"; got != want {
 			t.Fatalf("thread holds %s, want %s", got, want)
 		}
 		keys := map[string]bool{}
@@ -131,7 +121,7 @@ func TestThreadIDs(t *testing.T) {
 		} {
 			test.arguments["messageId"] = anchor
 			thread, text := threadIDs(t, f.server, session, test.arguments)
-			if got := fmt.Sprint(threadLocations(thread)); got != test.locations || !strings.HasSuffix(text, test.suffix) {
+			if got := fmt.Sprint(slices.Sorted(maps.Keys(threadParents(t, thread)))); got != test.locations || !strings.HasSuffix(text, test.suffix) {
 				t.Fatalf("idsOnly for %v = %s of %s, want %s ending %s", test.arguments, text, got, test.locations, test.suffix)
 			}
 		}
