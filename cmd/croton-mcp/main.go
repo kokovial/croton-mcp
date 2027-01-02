@@ -50,7 +50,7 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 	if len(arguments) > 0 && !strings.HasPrefix(arguments[0], "-") {
 		command, arguments = arguments[0], arguments[1:]
 		switch command {
-		case "setup", "pair", "approve", "clients", "unpair", "upload-pair", "upload-unpair":
+		case "setup", "pair", "approve", "clients", "unpair", "upload-pair", "upload-unpair", "watch-inbox":
 			tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 			if err != nil {
 				return errors.New("owner terminal unavailable")
@@ -59,6 +59,9 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 
 			if command == "setup" {
 				return runSetup(arguments, tty)
+			}
+			if command == "watch-inbox" {
+				return runWatchInbox(ctx, arguments, tty, stderr, time.After)
 			}
 			if strings.HasPrefix(command, "upload-") {
 				return runUpload(ctx, command, arguments, tty, uploadClient, openKeychain)

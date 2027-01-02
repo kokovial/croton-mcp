@@ -493,6 +493,43 @@ Bridge connection and live read; `server_status` does neither.
 A local preview handle expires after two minutes. Preparing another forward,
 reconnecting to Bridge, or restarting the stdio session invalidates it.
 
+### Watch the Inbox from a terminal
+
+To see when new Inbox entries appear, without an MCP client, run:
+
+```sh
+~/bin/croton-mcp watch-inbox --config /home/you/.config/croton/mail.json
+```
+
+Type `yes` at the prompt. Only then does it run the credential helper, connect
+to Bridge and record where the Inbox ends; mail already there is not counted.
+It checks again 60 seconds after each check ends and shows only counts, never a
+sender, subject, address or message ID:
+
+```text
+New Inbox entries: 20, more remaining to check
+New Inbox entries: 1
+```
+
+Each line counts up to 20 entries not counted before. When more remain to
+check, it continues after one second. A check that finds nothing new shows
+nothing.
+
+It runs only while this command runs in that terminal: nothing starts it or
+keeps it going in the background, and it saves nothing. Press Ctrl-C to stop
+it. It uses its own Bridge connection, so a running server is unaffected. With
+audit on, the usual content-free audit lines go to standard error, which is
+normally the same terminal.
+
+The counts are not proof of delivery:
+
+- Mail moved or restored into the Inbox counts as new.
+- Mail that leaves the Inbox before a check is missed.
+- Mail that arrives while the watch is stopped is missed: each start counts
+  from the Inbox as it is then.
+- One failed check ends the watch with an error, as does a rebuilt Inbox or
+  reconnecting under another Bridge login. It never restarts by itself.
+
 ## 7. Mail writes
 
 One owner setting, `writes.enabled` in the private configuration, controls

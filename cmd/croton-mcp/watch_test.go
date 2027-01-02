@@ -1,0 +1,385 @@
+//go:build linux || darwin
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kokovial/croton-mcp/internal/testkit"
+)
+
+const watchPrompt = "watch-inbox checks the Inbox through Bridge every 60 seconds and shows only counts of new entries on this\n" +
+	"terminal, until you stop it with Ctrl-C.\n\nType yes to start: "
+
+// watchFixture is a stateful synthetic Bridge whose login is read from
+// credentials, and the configuration that reaches it.
+type watchFixture struct {
+	server              *testkit.Server
+	config, credentials string
+}
+
+func newWatchFixture(t *testing.T) watchFixture {
+	t.Helper()
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
+		{Name: "INBOX", UIDValidity: 7301, Messages: []testkit.MessageSeed{
+			{Body: watchBody("Existing one")}, {Body: watchBody("Existing two"), Flags: []string{`\Seen`}},
+		}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := watchFixture{server: server, config: writeServerConfig(t, server), credentials: filepath.Join(t.TempDir(), "credentials.json")}
+	f.login(t, "owner@example.test")
+	editConfig(t, f.config, func(cfg map[string]any) {
+		cfg["imap"].(map[string]any)["credentialCommand"] = []string{cat, f.credentials}
+	})
+	return f
+}
+
+func watchBody(subject string) string {
+	return "From: sender@example.test\r\nSubject: " + subject + "\r\n\r\nSynthetic arrival\r\n"
+}
+
+func (f watchFixture) login(t *testing.T, username string) {
+	t.Helper()
+	if err := os.WriteFile(f.credentials, []byte(`{"username":"`+username+`","password":"synthetic-password"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f watchFixture) deliver(t *testing.T, seed testkit.MessageSeed) {
+	t.Helper()
+	seed.Body = watchBody("Arrival")
+	if _, err := f.server.InsertMessage("INBOX", seed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f watchFixture) dropExamine(t *testing.T) {
+	t.Helper()
+	if _, err := f.server.InjectFault(testkit.MutationFault{Command: "EXAMINE"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// count returns how many commands with verb the Bridge has received.
+func (f watchFixture) count(verb string) int {
+	count := 0
+	for _, command := range f.server.Commands() {
+		if testkit.ParseTranscriptCommand(command).Verb == verb {
+			count++
+		}
+	}
+	return count
+}
+
+// inboxWatch is a confirmed watch-inbox whose waits the test ends.
+type inboxWatch struct {
+	terminal, stderr syncBuffer
+	cancel           context.CancelFunc
+	waits            chan time.Duration
+	ticks            chan time.Time
+	done             chan error
+}
+
+// start runs the command and returns once it waits after the baseline.
+func (f watchFixture) start(t *testing.T) *inboxWatch {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	w := &inboxWatch{cancel: cancel, waits: make(chan time.Duration, 1), ticks: make(chan time.Time), done: make(chan error, 1)}
+	go func() {
+		w.done <- runWatchInbox(ctx, []string{"--config", f.config}, struct {
+			io.Reader
+			io.Writer
+		}{strings.NewReader("yes\n"), &w.terminal}, &w.stderr, func(wait time.Duration) <-chan time.Time {
+			w.waits <- wait
+			return w.ticks
+		})
+	}()
+	w.requireWait(t, 60*time.Second, "")
+	return w
+}
+
+// requireWait waits for the running check to complete, then requires the wait
+// it started and every count shown so far.
+func (w *inboxWatch) requireWait(t *testing.T, want time.Duration, counts string) {
+	t.Helper()
+	select {
+	case wait := <-w.waits:
+		if terminal := w.terminal.String(); wait != want || terminal != watchPrompt+counts {
+			t.Fatalf("wait %v, terminal %q; want %v after %q", wait, terminal, want, counts)
+		}
+	case err := <-w.done:
+		t.Fatalf("watch ended early: %v", err)
+	}
+}
+
+func (w *inboxWatch) tick(t *testing.T) {
+	t.Helper()
+	select {
+	case w.ticks <- time.Time{}:
+	case err := <-w.done:
+		t.Fatalf("watch ended early: %v", err)
+	}
+}
+
+// requireEnd requires the exact result, no further count and a stderr of only
+// content-free gate lines.
+func (w *inboxWatch) requireEnd(t *testing.T, want, counts string) {
+	t.Helper()
+	got := ""
+	if err := <-w.done; err != nil {
+		got = err.Error()
+	}
+	if terminal := w.terminal.String(); got != want || terminal != watchPrompt+counts || len(w.waits) != 0 {
+		t.Fatalf("watch ended with %q, terminal %q, %d waits; want %q after %q", got, terminal, len(w.waits), want, counts)
+	}
+	gate := regexp.MustCompile(`^(\{"event":"bridge_gate","operation":"(inbox_arrivals|close)","outcome":"acquired","wait_us":\d+,"hold_us":\d+(,"worker":1)?\}\n)+$`)
+	if stderr := w.stderr.String(); !gate.MatchString(stderr) {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+func TestInboxWatch(t *testing.T) {
+	t.Run("Pages", func(t *testing.T) {
+		f := newWatchFixture(t)
+		// Full send settings name a listener that no one may dial.
+		smtp, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer smtp.Close()
+		var dialed atomic.Bool
+		go func() {
+			if conn, err := smtp.Accept(); err == nil {
+				dialed.Store(true)
+				_ = conn.Close()
+			}
+		}()
+		editConfig(t, f.config, func(cfg map[string]any) {
+			cfg["forward"] = map[string]any{"enabled": true, "smtpPort": smtp.Addr().(*net.TCPAddr).Port, "stateDir": filepath.Join(filepath.Dir(f.config), "forward")}
+		})
+
+		w := f.start(t)
+		for range 21 {
+			f.deliver(t, testkit.MessageSeed{})
+		}
+		delivered := f.server.Snapshot()
+		w.tick(t)
+		counts := "New Inbox entries: 20, more remaining to check\n"
+		w.requireWait(t, time.Second, counts)
+		w.tick(t)
+		counts += "New Inbox entries: 1\n"
+		w.requireWait(t, 60*time.Second, counts)
+		w.tick(t)
+		w.requireWait(t, 60*time.Second, counts)
+		if got := f.server.Snapshot(); !reflect.DeepEqual(got, delivered) {
+			t.Fatalf("mailboxes = %+v, want %+v", got, delivered)
+		}
+
+		// A page that ends inside a long run of unused UIDs finds nothing but
+		// is continued all the same.
+		f.deliver(t, testkit.MessageSeed{UID: 50_000})
+		w.tick(t)
+		w.requireWait(t, time.Second, counts)
+		for wait := time.Second; wait == time.Second; {
+			w.tick(t)
+			select {
+			case wait = <-w.waits:
+			case err := <-w.done:
+				t.Fatalf("watch ended early: %v", err)
+			}
+		}
+		counts += "New Inbox entries: 1\n"
+
+		w.cancel()
+		w.requireEnd(t, "", counts)
+		if err := f.server.AssertReadOnlyCommands(); err != nil {
+			t.Fatal(err)
+		}
+		if f.count("UID FETCH") == 0 {
+			t.Fatal("no metadata was fetched")
+		}
+		for _, command := range f.server.Commands() {
+			if testkit.ParseTranscriptCommand(command).Verb == "UID FETCH" && (!strings.Contains(command.Raw, "BODY.PEEK[HEADER") || strings.Count(command.Raw, "BODY") != 1) {
+				t.Fatalf("watch fetched more than headers: %s", command.Raw)
+			}
+		}
+		if dialed.Load() {
+			t.Fatal("watch connected to SMTP")
+		}
+	})
+
+	t.Run("Stop", func(t *testing.T) {
+		for _, test := range []struct {
+			name, code string
+			change     func(*testing.T, watchFixture)
+			// examines is what the failing check sends: a dropped one is
+			// replayed once, and another login is refused before any.
+			examines int
+		}{
+			{"UIDVALIDITY", "stale_message_id", func(t *testing.T, f watchFixture) {
+				if err := f.server.ReplaceUIDValidity("INBOX", 7302); err != nil {
+					t.Fatal(err)
+				}
+			}, 1},
+			{"Login", "stale_message_id", func(t *testing.T, f watchFixture) {
+				f.login(t, "other@example.test")
+				f.dropExamine(t)
+			}, 1},
+			{"Read", "bridge_unreachable", func(t *testing.T, f watchFixture) {
+				f.dropExamine(t)
+				f.dropExamine(t)
+			}, 2},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				f := newWatchFixture(t)
+				w := f.start(t)
+				f.deliver(t, testkit.MessageSeed{})
+				test.change(t, f)
+				before := f.count("EXAMINE")
+				w.tick(t)
+				w.requireEnd(t, fmt.Sprintf("watch-inbox stopped: an Inbox check failed (%s); run it again to count from then on", test.code), "")
+				if got := f.count("EXAMINE") - before; got != test.examines {
+					t.Fatalf("failing check sent %d EXAMINEs, want %d", got, test.examines)
+				}
+			})
+		}
+
+		t.Run("Cancel", func(t *testing.T) {
+			f := newWatchFixture(t)
+			w := f.start(t)
+			f.deliver(t, testkit.MessageSeed{})
+			before := len(f.server.Commands())
+			// Ctrl-C reaches the command as SIGINT, which it holds while it runs.
+			if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			w.requireEnd(t, "", "")
+			after := f.server.Commands()[before:]
+			if len(after) != 1 || testkit.ParseTranscriptCommand(after[0]).Verb != "LOGOUT" {
+				t.Fatalf("commands after cancel = %+v, want one LOGOUT", after)
+			}
+		})
+	})
+
+	t.Run("Consent", func(t *testing.T) {
+		f := newWatchFixture(t)
+		sentinel := filepath.Join(t.TempDir(), "helper-ran")
+		touch, err := exec.LookPath("touch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		editConfig(t, f.config, func(cfg map[string]any) {
+			cfg["imap"].(map[string]any)["credentialCommand"] = []string{touch, sentinel}
+		})
+		requireRefused := func(err error, stderr, want string) {
+			t.Helper()
+			if !isExitCode(err, 1, new(*exec.ExitError)) || stderr != "croton-mcp: "+want+"\n" {
+				t.Fatalf("watch-inbox = %v, stderr %q; want %q", err, stderr, want)
+			}
+			if _, err := os.Lstat(sentinel); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal("a refused watch-inbox ran the credential helper")
+			}
+			if sent := f.server.Commands(); len(sent) != 0 {
+				t.Fatalf("a refused watch-inbox sent %+v", sent)
+			}
+		}
+
+		var stderr bytes.Buffer
+		cmd := serverCommand(t, f.config, &stderr)
+		cmd.Args = []string{cmd.Path, "watch-inbox", "--config", f.config}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		requireRefused(cmd.Run(), stderr.String(), "owner terminal unavailable")
+
+		transcript, _, diagnostics, err := ownerTerminal(t, os.Environ(), "yes\n", "", "watch-inbox", "--config", f.config, "extra")
+		requireRefused(err, diagnostics, "invalid arguments")
+		if strings.Contains(transcript, "Type yes") {
+			t.Fatalf("an extra argument reached the prompt: %q", transcript)
+		}
+
+		for _, input := range []string{"\x04", "\n", "no\n", "y\n", "YES\n", "yes\x04\x04"} {
+			transcript, _, diagnostics, err := ownerTerminal(t, os.Environ(), input, "", "watch-inbox", "--config", f.config)
+			requireRefused(err, diagnostics, "watch-inbox cancelled; nothing was checked")
+			if !strings.Contains(transcript, strings.ReplaceAll(watchPrompt, "\n", "\r\n")) {
+				t.Fatalf("answer %q: terminal %q", input, transcript)
+			}
+		}
+
+		// Canceling leaves an unanswered prompt.
+		silent, typist := io.Pipe()
+		defer typist.Close()
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		err = runWatchInbox(canceled, []string{"--config", f.config}, struct {
+			io.Reader
+			io.Writer
+		}{silent, io.Discard}, io.Discard, time.After)
+		if err == nil || err.Error() != "watch-inbox cancelled; nothing was checked" || len(f.server.Commands()) != 0 {
+			t.Fatalf("canceled prompt = %v", err)
+		}
+	})
+
+	// The installed command starts a baseline on a yes, and SIGTERM cancels
+	// that check while Bridge holds its reply.
+	t.Run("Consent/Yes", func(t *testing.T) {
+		examined, release := make(chan struct{}), make(chan struct{})
+		server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{
+			Mailboxes:     []testkit.MailboxSeed{{Name: "INBOX"}},
+			BeforeExamine: func() { close(examined); <-release },
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer server.Close()
+		defer close(release)
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd := setupTerminal(ctx, executable, "yes\n", "watch-inbox", "--config", writeServerConfig(t, server))
+		cmd.Env = append(os.Environ(), runMainEnv+"=1")
+		var terminal bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &terminal, &terminal
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+		select {
+		case <-examined:
+		case err := <-exited:
+			t.Fatalf("watch-inbox ended before its baseline: %v, %q", err, terminal.String())
+		}
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-exited; err != nil {
+			t.Fatalf("SIGTERM = %v, %q", err, terminal.String())
+		}
+	})
+}
