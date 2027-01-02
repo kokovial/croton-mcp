@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -72,7 +73,7 @@ func formattedHTML(ctx context.Context, source string, keepLinks bool, pictureID
 		if pictureID == "" {
 			break
 		}
-		references, err := pictureReferences(ctx, reader.source, pictureID, scripting)
+		references, err := (&pictureCounter{id: pictureID, scripting: scripting}).page(ctx, reader.source)
 		if err != nil {
 			return "", err
 		}
@@ -83,16 +84,22 @@ func formattedHTML(ctx context.Context, source string, keepLinks bool, pictureID
 	return out.String(), nil
 }
 
-// pictureReferences counts the places in source that can name id by its cid
-// address, in any attribute that is not plain text and in CSS. Where it knows
-// no syntax, it counts wherever an address can start, even in a comment or
-// selector of CSS: that refuses a picture, and a miss would not. Scripting
-// decides whether a noscript holds text or elements.
-func pictureReferences(ctx context.Context, source, id string, scripting bool) (int, error) {
-	document, err := (&parseReader{ctx: ctx, source: source}).parse(html.ParseOptionEnableScripting(scripting))
+// pictureCounter counts the places in HTML that name id by its cid address.
+// Scripting decides whether a noscript holds text or elements. All the pages
+// in srcdoc attributes share the one limit on work.
+type pictureCounter struct {
+	id        string
+	scripting bool
+	work      int
+}
+
+func (counter *pictureCounter) page(ctx context.Context, source string) (int, error) {
+	reader := &parseReader{ctx: ctx, source: source, work: counter.work}
+	document, err := reader.parse(html.ParseOptionEnableScripting(counter.scripting))
 	if err != nil {
 		return 0, err
 	}
+	counter.work = reader.work
 	count := 0
 	// The parser can copy an element, with its attributes, many times over.
 	counted := map[html.Attribute]int{}
@@ -107,12 +114,19 @@ func pictureReferences(ctx context.Context, source, id string, scripting bool) (
 					sheet.WriteString(child.Data)
 				}
 			}
-			count += countAddresses(sheet.String(), id)
+			count += styleReferences(sheet.String(), counter.id)
 		}
 		for _, attr := range node.Attr {
 			references, ok := counted[attr]
 			if !ok {
-				references = attributeReferences(attr, id)
+				if attr.Key == "srcdoc" {
+					references, err = counter.page(ctx, attr.Val)
+				} else {
+					references = attributeReferences(attr, counter.id)
+				}
+				if err != nil {
+					return 0, err
+				}
 				counted[attr] = references
 			}
 			count += references
@@ -121,101 +135,231 @@ func pictureReferences(ctx context.Context, source, id string, scripting bool) (
 	return count, nil
 }
 
-// attributeReferences counts the references to id in one attribute.
+// attributeReferences counts the references to id in one attribute. An
+// attribute it does not know can hold one address or CSS.
 func attributeReferences(attr html.Attribute, id string) int {
-	value := attr.Val
+	addresses := []string{attr.Val}
 	switch attr.Key {
-	case "alt", "title", "id", "class", "name", "label", "summary", "placeholder", "originalsrc":
-		// Text, or a mail client's own note of the src beside it.
+	case "alt", "title", "id", "class", "name", "label", "summary", "placeholder", "abbr", "download",
+		"originalsrc", "mce_src", "_mce_src", "_cke_saved_src", "_fcksavedurl", "dfsrc", "pnsrc":
+		// Text, or the note of the src beside it that a mail client or an
+		// editor keeps for itself.
 		return 0
-	case "src", "href", "background":
-		if contentID(value) == id {
-			return 1
-		}
-		return 0
+	case "src", "href", "background", "action", "formaction", "cite", "data", "poster", "longdesc":
 	case "srcset", "imagesrcset":
-		count := 0
-		for _, candidate := range sourceCandidate.FindAllStringSubmatch(value, -1) {
-			if contentID(candidate[1]) == id {
-				count++
-			}
+		addresses = nil
+		for _, candidate := range sourceCandidate.FindAllStringSubmatch(attr.Val, -1) {
+			addresses = append(addresses, candidate[1])
 		}
-		return count
-	case "srcdoc":
-		// A page of its own, which is not read, so it counts as a reference.
-		return 1
-	case "archive", "values":
-		value = listSeparators.Replace(value)
+	case "ping", "itemtype", "itemprop":
+		addresses = strings.Fields(attr.Val)
+	case "archive":
+		addresses = strings.Fields(strings.ReplaceAll(attr.Val, ",", " "))
 	case "content":
-		value = refreshDelay.ReplaceAllString(value, "")
+		address := refreshDelay.ReplaceAllString(attr.Val, "")
+		if address != "" && (address[0] == '"' || address[0] == '\'') {
+			address, _, _ = strings.Cut(address[1:], address[:1])
+		}
+		addresses[0] = address
 	default:
-		if strings.HasPrefix(attr.Key, "data-") || strings.HasPrefix(attr.Key, "aria-") {
+		// Scripts never run here or in a mail client.
+		if strings.HasPrefix(attr.Key, "data-") || strings.HasPrefix(attr.Key, "aria-") || strings.HasPrefix(attr.Key, "on") {
 			return 0
 		}
+		if attr.Key == "values" {
+			addresses = strings.Split(attr.Val, ";")
+		}
+		if count := styleReferences(attr.Val, id); count > 0 {
+			return count
+		}
 	}
-	return countAddresses(value, id)
+	count := 0
+	for _, address := range addresses {
+		if contentID(address) == id {
+			count++
+		}
+	}
+	return count
 }
 
 var (
-	listSeparators = strings.NewReplacer(",", " ", ";", " ")
-	refreshDelay   = regexp.MustCompile(`(?i)^[\s\d.]*[;,]?\s*(?:url\s*=)?`)
+	// refreshDelay matches what stands before the address in a meta refresh.
+	refreshDelay = regexp.MustCompile(`(?i)^[\s\d.]*[;,]?\s*(?:url\s*=\s*)?`)
 	// sourceCandidate matches an address and its descriptors, in which a comma
 	// inside parentheses does not end them.
 	sourceCandidate = regexp.MustCompile(`[\s,]*(\S*[^\s,])(?:\s(?:[^,(]|\([^)]*\)?)*)?`)
-	// addressStart finds a cid scheme that starts a value or follows a space, a
-	// quote or a bracket. After any other character it is part of a longer
-	// address.
-	addressStart  = regexp.MustCompile(`(?i)(?:^|[\x00-\x20"'(])c[\t\n\r]*i[\t\n\r]*d[\t\n\r]*:`)
-	styleEscape   = regexp.MustCompile(`(?s)\\(?:[0-9A-Fa-f]{1,6}(?:\r\n|\s)?|\r\n|.)`)
-	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	percentEscape   = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	styleInput      = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\f", "\n", "\x00", "�")
 )
 
-// countAddresses counts the cid addresses of id in value, as it is or without
-// its CSS escapes, whichever has more.
-func countAddresses(value, id string) int {
-	plain := styleEscape.ReplaceAllStringFunc(value, func(escape string) string {
-		if code, err := strconv.ParseInt(strings.TrimSpace(escape[1:]), 16, 32); err == nil {
-			return string(rune(code))
-		}
-		// CSS joins the lines around an escaped line end.
-		return strings.TrimLeft(escape[1:], "\r\n\f")
-	})
-	most := 0
-	for _, text := range []string{value, plain} {
-		count := 0
-		for _, match := range addressStart.FindAllStringIndex(text, -1) {
-			if startsWithID(text[match[1]:], id) {
+const styleSpace = " \t\n"
+
+// styleReferences counts the references to id in a style sheet, a list of
+// declarations or one value, split into tokens as CSS Syntax Level 3 does. An
+// address is a url() or a string that can stand for one: in parentheses, such
+// as those of image-set(), in an @import or in a custom property. A string in
+// an attribute selector or any other property is text.
+func styleReferences(css, id string) int {
+	css = styleInput.Replace(css)
+	count := 0
+	open := []byte{0} // The brackets around css, innermost last.
+	property, addressed := "", false
+	for css != "" {
+		inner := open[len(open)-1]
+		switch octet := css[0]; octet {
+		case '"', '\'':
+			text, rest, ok := styleString(css)
+			if ok && (inner == '(' || (addressed && inner != '[')) && contentID(text) == id {
 				count++
 			}
-		}
-		most = max(most, count)
-	}
-	return most
-}
-
-// startsWithID reports whether address, after its scheme, is id up to its end
-// or a character that can end it, read as contentID reads it.
-func startsWithID(address, id string) bool {
-	for address != "" {
-		octet, size := address[0], 1
-		if octet == '\t' || octet == '\n' || octet == '\r' {
-			address = address[1:]
+			css = rest
+			continue
+		case '#', '@':
+			name, rest := styleName(css[1:])
+			if octet == '@' {
+				addressed = strings.EqualFold(name, "import")
+			}
+			css = rest
+			continue
+		case '(', '[', '{':
+			open = append(open, octet)
+			addressed = addressed && octet != '{'
+		case ')', ']', '}':
+			if (octet == ')' && inner == '(') || (octet == ']' && inner == '[') || (octet == '}' && inner == '{') {
+				open = open[:len(open)-1]
+			}
+			addressed = addressed && octet != '}'
+		case ';':
+			addressed = addressed && (inner == '(' || inner == '[')
+		case ':':
+			addressed = addressed || strings.HasPrefix(property, "--")
+		case '/':
+			if strings.HasPrefix(css, "/*") {
+				_, css, _ = strings.Cut(css[2:], "*/")
+				continue
+			}
+		case '<':
+			if strings.HasPrefix(css, "<!--") {
+				css = css[len("<!--"):]
+				continue
+			}
+		default:
+			name, rest := styleName(css)
+			if name == "" {
+				break
+			}
+			property, css = name, rest
+			if !strings.EqualFold(name, "url") || !strings.HasPrefix(css, "(") {
+				continue
+			}
+			// A quoted address is a string in parentheses.
+			if value := strings.TrimLeft(css[1:], styleSpace); value == "" || (value[0] != '"' && value[0] != '\'') {
+				address, rest, ok := styleURL(value)
+				if ok && contentID(address) == id {
+					count++
+				}
+				css = rest
+			}
 			continue
 		}
-		if id == "" {
-			return octet <= ' ' || strings.IndexByte(`"'),;#`, octet) >= 0
-		}
-		if octet == '%' && len(address) >= 3 {
-			if decoded, err := hex.DecodeString(address[1:3]); err == nil {
-				octet, size = decoded[0], 3
-			}
-		}
-		if octet != id[0] {
-			return false
-		}
-		address, id = address[size:], id[1:]
+		css = css[1:]
 	}
-	return id == ""
+	return count
+}
+
+// styleName reads the name that css starts with, or "", without its escapes.
+func styleName(css string) (string, string) {
+	var name strings.Builder
+	for css != "" {
+		octet := css[0]
+		if octet == '\\' && !strings.HasPrefix(css, "\\\n") {
+			var text string
+			text, css = styleEscape(css)
+			name.WriteString(text)
+			continue
+		}
+		if octet != '-' && octet != '_' && octet < utf8.RuneSelf &&
+			(octet < '0' || octet > '9') && (octet|0x20 < 'a' || octet|0x20 > 'z') {
+			break
+		}
+		name.WriteByte(octet)
+		css = css[1:]
+	}
+	return name.String(), css
+}
+
+// styleString reads the string that css starts with. One that a line end cuts
+// off is not valid.
+func styleString(css string) (string, string, bool) {
+	var text strings.Builder
+	quote := css[0]
+	css = css[1:]
+	for css != "" {
+		switch octet := css[0]; {
+		case octet == quote:
+			return text.String(), css[1:], true
+		case octet == '\n':
+			return "", css, false
+		case css == "\\":
+			css = ""
+		case strings.HasPrefix(css, "\\\n"):
+			css = css[2:]
+		case octet == '\\':
+			var escaped string
+			escaped, css = styleEscape(css)
+			text.WriteString(escaped)
+		default:
+			text.WriteByte(octet)
+			css = css[1:]
+		}
+	}
+	return text.String(), "", true
+}
+
+// styleURL reads the rest of a url() without quotes, up to its closing
+// parenthesis even when it is not valid.
+func styleURL(css string) (string, string, bool) {
+	var address strings.Builder
+	valid := true
+	for css != "" {
+		switch octet := css[0]; {
+		case octet == ')':
+			return address.String(), css[1:], valid
+		case octet == '\\' && !strings.HasPrefix(css, "\\\n"):
+			var text string
+			text, css = styleEscape(css)
+			address.WriteString(text)
+			continue
+		case strings.IndexByte(styleSpace, octet) >= 0:
+			css = strings.TrimLeft(css, styleSpace)
+			valid = valid && (css == "" || css[0] == ')')
+			continue
+		case octet < ' ' || octet == 0x7f || strings.IndexByte("\"'(\\", octet) >= 0:
+			valid = false
+		}
+		address.WriteByte(css[0])
+		css = css[1:]
+	}
+	return address.String(), "", valid
+}
+
+// styleEscape reads the escape that css starts with.
+func styleEscape(css string) (string, string) {
+	css = css[1:]
+	digits := 0
+	for digits < min(len(css), 6) && strings.IndexByte("0123456789abcdefABCDEF", css[digits]) >= 0 {
+		digits++
+	}
+	if digits == 0 {
+		_, size := utf8.DecodeRuneInString(css)
+		return cmp.Or(css[:size], "�"), css[size:]
+	}
+	code, _ := strconv.ParseInt(css[:digits], 16, 32)
+	css = css[digits:]
+	if css != "" && strings.IndexByte(styleSpace, css[0]) >= 0 {
+		css = css[1:]
+	}
+	return string(cmp.Or(rune(code), utf8.RuneError)), css
 }
 
 var addressBreaks = strings.NewReplacer("\t", "", "\n", "", "\r", "")

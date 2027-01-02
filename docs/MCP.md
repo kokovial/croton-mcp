@@ -3266,15 +3266,14 @@ percent-encoded. It needs no visible text beside the picture. These return
 
 - a message without such a picture, or with a second one or any other related
   part;
-- a picture without a Content-ID, with one of more than 998 characters or the
-  same one as the HTML, or with an `attachment` disposition;
+- a picture without a Content-ID, with the same one as the HTML, whatever
+  comments or quotes either field has, or with an `attachment` disposition;
 - HTML that does not show the picture, shows it only in an element that is
-  left out, or has its `cid:` address a second time, such as in another
-  `img`, a link or a style sheet, where one in a comment or a selector can
-  count too. An `iframe` with a page of its own in `srcdoc` counts as one,
-  whatever it holds. The address does not count in visible text, an HTML
-  comment, alternative text, a title, a class or a `data-` attribute, nor does
-  the longer address of a remote image that contains it;
+  left out, or refers to it a second time, such as in another `img`, a link,
+  CSS that loads it or the page in an `iframe`'s `srcdoc`. The same characters
+  are no reference in visible text, a comment, alternative text, a title, a
+  CSS selector or the longer address of a remote image. An address
+  that is the whole value of an attribute Croton does not know does count;
 - GIF, WebP, SVG and every other type, and an animated PNG;
 - data that is broken or not of the declared type.
 

@@ -405,8 +405,9 @@ func TestRichInline(t *testing.T) {
 		for _, tc := range []struct{ name, structure string }{
 			{"no Content-ID", relatedStructure(page, strings.Replace(logo, `"<logo@sender.test>"`, "NIL", 1))},
 			{"empty Content-ID", relatedStructure(page, strings.Replace(logo, "<logo@sender.test>", "<>", 1))},
-			{"long Content-ID", relatedStructure(page, strings.Replace(logo, "logo@", strings.Repeat("a", 998-len("sender.test"))+"@", 1))},
 			{"shared Content-ID", relatedStructure(identified, logo)},
+			{"shared Content-ID after a comment", relatedStructure(strings.Replace(identified, "<logo", "(a \\\\) <b>) <logo", 1), logo)},
+			{"shared Content-ID in quotes", relatedStructure(strings.Replace(identified, "<logo", `<\"logo\"`, 1), logo)},
 			{"second picture", relatedStructure(page, logo, logo)},
 			{"picture first", relatedStructure(logo, page)},
 			{"picture alone", relatedStructure(logo)},

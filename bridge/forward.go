@@ -574,7 +574,7 @@ func (plan *forwardSelection) visitEmbedded(entity projectedEntity, path []int) 
 	if err != nil || (child.mediaType != "image/png" && child.mediaType != "image/jpeg") ||
 		(child.disposition != "" && child.disposition != "inline") ||
 		(encoding != "base64" && encoding != "quoted-printable" && encoding != "binary") ||
-		!opened || !closed || id == "" || len(id) > maxPictureID || strings.EqualFold(picture.ID, root.ID) ||
+		!opened || !closed || id == "" || strings.EqualFold(plainID(picture.ID), plainID(root.ID)) ||
 		strings.ContainsFunc(id, func(r rune) bool { return r <= ' ' || r >= 127 || r == '<' || r == '>' }) {
 		return errorCode(CodeUnsupported)
 	}
@@ -819,9 +819,33 @@ func forwardFileParam(params map[string]string, name string) bool {
 	return false
 }
 
-// maxPictureID limits a Content-ID to what one header line can hold, since each
-// address in the HTML is compared with it.
-const maxPictureID = 998
+// plainID returns the ID in a Content-ID field without the comments, spaces,
+// quotes and angle brackets that are not part of it.
+func plainID(field string) string {
+	var id strings.Builder
+	comments, quoted := 0, false
+	for i := 0; i < len(field); i++ {
+		octet := field[i]
+		switch {
+		case octet == '\\' && (quoted || comments > 0) && i+1 < len(field):
+			i++
+			if comments == 0 {
+				id.WriteByte(field[i])
+			}
+		case octet == '"' && comments == 0:
+			quoted = !quoted
+		case quoted:
+			id.WriteByte(octet)
+		case octet == '(':
+			comments++
+		case octet == ')' && comments > 0:
+			comments--
+		case comments == 0 && octet > ' ' && octet != '<' && octet != '>':
+			id.WriteByte(octet)
+		}
+	}
+	return id.String()
+}
 
 // Limits on a picture, both checked before any of its pixels are decoded.
 const (
