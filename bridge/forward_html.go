@@ -252,17 +252,13 @@ const maxLinkBytes = 2048
 // link may be kept, or "". Its caption must show some text and hold no element
 // but strong, b, em and i.
 func linkAddress(anchor *html.Node) string {
-	address, found := "", false
+	var hrefs []string
 	for _, attr := range anchor.Attr {
-		if attr.Key != "href" {
-			continue
+		if attr.Key == "href" {
+			hrefs = append(hrefs, attr.Val)
 		}
-		if found {
-			return ""
-		}
-		address, found = attr.Val, true
 	}
-	if !plainHTTPS(address) {
+	if len(hrefs) != 1 || !plainHTTPS(hrefs[0]) {
 		return ""
 	}
 
@@ -280,7 +276,7 @@ func linkAddress(anchor *html.Node) string {
 	if !visible {
 		return ""
 	}
-	return address
+	return hrefs[0]
 }
 
 // plainHTTPS reports whether address is an absolute https address of printable
@@ -288,14 +284,13 @@ func linkAddress(anchor *html.Node) string {
 // optional path. No escape in it may hide a slash, backslash, percent sign or
 // control.
 func plainHTTPS(address string) bool {
-	const scheme = "https://"
-	if len(address) > maxLinkBytes || len(address) < len(scheme) ||
-		strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r >= 127 || strings.ContainsRune(`?#\`, r) }) ||
-		!strings.EqualFold(address[:len(scheme)], scheme) {
+	scheme, rest, _ := strings.Cut(address, "://")
+	if len(address) > maxLinkBytes || !strings.EqualFold(scheme, "https") ||
+		strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r >= 127 || strings.ContainsRune(`?#\`, r) }) {
 		return false
 	}
 	// A user name, a port or an escape is no part of a DNS name.
-	host, _, _ := strings.Cut(address[len(scheme):], "/")
+	host, _, _ := strings.Cut(rest, "/")
 	if !strings.Contains(host, ".") || !dnsName(host) {
 		return false
 	}
