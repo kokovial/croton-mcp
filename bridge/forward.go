@@ -392,8 +392,8 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		if plan.section != nil {
 			return errorCode(CodeUnsupported)
 		}
-		if plan.preserveHTML && opening && entity.mediaType == alternative &&
-			slices.EqualFunc(entity.children, []string{"text/plain", "text/html"}, func(child bodyStructure, kind string) bool { return child.MediaType() == kind }) {
+		if plan.preserveHTML && opening && entity.mediaType == alternative && len(entity.children) == 2 &&
+			entity.children[0].MediaType() == "text/plain" && entity.children[1].MediaType() == "text/html" {
 			plan.pairHTML = append(slices.Clone(path), 2)
 		}
 
