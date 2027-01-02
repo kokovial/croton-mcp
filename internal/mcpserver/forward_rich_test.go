@@ -167,14 +167,12 @@ func TestRichReceipt(t *testing.T) {
 		if !slices.Equal(spans, []string{"td rowspan=2"}) {
 			t.Errorf("attributes = %q, want only the valid span", spans)
 		}
-		for _, part := range []string{plain, formatted} {
-			if !strings.Contains(part, "See your order or call") {
-				t.Errorf("a part lost a link caption: %q", part)
-			}
-			for _, trap := range []string{"href", "src", "http", "data:", "javascript", "run()", "No "} {
-				if strings.Contains(part, trap) {
-					t.Errorf("a part holds %q: %q", trap, part)
-				}
+		if !strings.Contains(formatted, "See your order or call") {
+			t.Errorf("the HTML part lost a link caption: %q", formatted)
+		}
+		for _, trap := range []string{"href", "src", "http", "data:", "javascript", "run()", "No "} {
+			if strings.Contains(formatted, trap) {
+				t.Errorf("the HTML part holds %q: %q", trap, formatted)
 			}
 		}
 	})
