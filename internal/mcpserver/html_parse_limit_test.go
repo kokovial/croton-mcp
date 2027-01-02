@@ -5,7 +5,6 @@ package mcpserver
 import (
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 
@@ -38,7 +37,7 @@ func TestHTMLParseLimit(t *testing.T) {
 		}
 	}
 	// read checks the message as get_message and get_messages return it.
-	read := func(t *testing.T, bounds bridge.BoundsPatch, statuses ...string) {
+	read := func(t *testing.T, bounds bridge.BoundsPatch) {
 		t.Helper()
 		_, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
 			{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source.String()}}},
@@ -64,7 +63,7 @@ func TestHTMLParseLimit(t *testing.T) {
 		}
 		for _, got := range []getMessageResult{message, *selected.Results[0].Message} {
 			if got.Headers.Subject != "Heavy" || got.Headers.From != "source@sender.test" || got.TextSource != "html" || got.Text != "" ||
-				!got.Truncated || got.Truncation != (messageTruncation{Text: true}) || len(got.Links) != 0 || !slices.Contains(statuses, got.LinkStatus) {
+				!got.Truncated || got.Truncation != (messageTruncation{Text: true}) || len(got.Links) != 0 || got.LinkStatus != "unavailable" {
 				t.Errorf("message = %+v, %d bytes of text", got.Headers, len(got.Text))
 				t.Errorf("truncation = %+v, links = %v %s", got.Truncation, got.Links, got.LinkStatus)
 			}
@@ -72,11 +71,11 @@ func TestHTMLParseLimit(t *testing.T) {
 	}
 
 	t.Run("Read", func(t *testing.T) {
-		read(t, bridge.BoundsPatch{}, "unavailable")
+		read(t, bridge.BoundsPatch{})
 	})
 
 	t.Run("CutLinks", func(t *testing.T) {
-		read(t, bridge.BoundsPatch{MaxBodyBytes: bridge.Int(size / 2)}, "unavailable", "partial")
+		read(t, bridge.BoundsPatch{MaxBodyBytes: bridge.Int(size / 2)})
 	})
 
 	t.Run("Convert", func(t *testing.T) {
