@@ -1,6 +1,12 @@
 package bridge
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -22,6 +28,184 @@ func forwardHTML(source string) (string, error) {
 		return "", errorCode(CodeUnsupported)
 	}
 	return out.text.String(), nil
+}
+
+// formattedHTML rebuilds the complete decoded HTML source, offline, from a
+// fixed list of elements. It writes every tag itself and the source's text
+// escaped, and no attribute but a small colspan or rowspan. Like forwardHTML,
+// it keeps text that CSS would hide. More than MaxForwardMIMEBytes is refused,
+// and so are source that takes more than maxParseWork to parse and a result
+// whose text has no visible character. Parsing stops when ctx ends.
+func formattedHTML(ctx context.Context, source string) (string, error) {
+	reader := &parseReader{ctx: ctx, source: strings.TrimPrefix(source, "\ufeff")}
+	document, err := html.ParseWithOptions(reader, reader.option())
+	if reader.err != nil {
+		return "", reader.err
+	}
+	if err != nil {
+		return "", errorCode(CodeUnsupported)
+	}
+	var out forwardFormatter
+	formatNode(&out, document, false)
+	if out.Len() > MaxForwardMIMEBytes {
+		return "", errorCode(CodeBoundsExceeded)
+	}
+	if !out.visible {
+		return "", errorCode(CodeUnsupported)
+	}
+	return out.String(), nil
+}
+
+// maxParseWork limits the elements and attributes that the parser may copy.
+// Ordinary mail leaves few elements open and stays far below it.
+const maxParseWork = 1 << 19
+
+// parseReader gives html.Parse its source one tag at a time and stops it when
+// ctx ends or its work passes maxParseWork. The parser copies each formatting
+// element left open, with its attributes, into every later block, and goes
+// through those of html and body again at each such tag. It reads on only once
+// it has handled all it was given, so its own lists then show what the next
+// tag can make it copy. It exports neither list, hence the reflection.
+type parseReader struct {
+	ctx    context.Context
+	source string
+	parser reflect.Value
+	work   int
+	err    error
+}
+
+func (reader *parseReader) option() html.ParseOption {
+	return reflect.MakeFunc(reflect.TypeFor[html.ParseOption](), func(args []reflect.Value) []reflect.Value {
+		reader.parser = args[0].Elem()
+		return nil
+	}).Interface().(html.ParseOption)
+}
+
+func (reader *parseReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		reader.err = mapIMAPError(reader.ctx, err)
+		return 0, reader.err
+	}
+	// Only the elements after the last marker, which is no element, are copied.
+	formatting := reader.parser.FieldByName("afe")
+	for i := formatting.Len() - 1; i >= 0; i-- {
+		node := formatting.Index(i).Elem()
+		if html.NodeType(node.FieldByName("Type").Uint()) != html.ElementNode {
+			break
+		}
+		reader.work += 1 + node.FieldByName("Attr").Len()
+	}
+	// The html and body elements are the first two open ones.
+	open := reader.parser.FieldByName("oe")
+	for i := range min(open.Len(), 2) {
+		reader.work += open.Index(i).Elem().FieldByName("Attr").Len()
+	}
+	if reader.work > maxParseWork {
+		reader.err = errorCode(CodeBoundsExceeded)
+		return 0, reader.err
+	}
+	if reader.source == "" {
+		return 0, io.EOF
+	}
+	end := strings.IndexByte(reader.source, '>') + 1
+	if end == 0 {
+		end = len(reader.source)
+	}
+	n := copy(buffer, reader.source[:end])
+	reader.source = reader.source[n:]
+	return n, nil
+}
+
+type forwardFormatter struct {
+	strings.Builder
+	visible bool
+}
+
+// visibleRune excludes spaces, controls and the characters that Unicode gives
+// no glyph, such as zero-width spaces, which pad mail that shows only images.
+func visibleRune(r rune) bool {
+	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && r != '\u2800' &&
+		!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+var spaceControls = strings.NewReplacer("\v", " ", "\f", " ", "\r", " ", "\u0085", " ")
+
+// formatNode writes nothing more once out is over the limit: misnested source
+// can parse into a far larger tree.
+func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
+	if out.Len() > MaxForwardMIMEBytes {
+		return
+	}
+	tag := ""
+	switch node.Type {
+	case html.TextNode:
+		text := node.Data
+		if !pre {
+			// forwardHTML collapses these, which only a character reference
+			// can name here, so the text check never sees them.
+			text = spaceControls.Replace(text)
+		}
+		out.visible = out.visible || strings.ContainsFunc(text, visibleRune)
+		out.WriteString(html.EscapeString(text))
+		return
+	case html.ElementNode:
+		switch node.Data {
+		case "head", "script", "style", "template", "noscript", "iframe", "noembed", "noframes",
+			"textarea", "select", "object", "svg", "math":
+			return
+		case "br":
+			out.WriteString("<br>")
+			return
+		case "table":
+			// Without its element, a caption's content is not valid in a table.
+			for child := range node.ChildNodes() {
+				if isCaption(child) {
+					formatNode(out, child, pre)
+				}
+			}
+			tag = "table"
+		case "thead", "tbody", "tfoot", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6",
+			"p", "div", "ul", "ol", "li", "pre", "strong", "b", "em", "i":
+			tag = node.Data
+		}
+	}
+
+	if tag != "" {
+		out.WriteString("<" + tag)
+		if tag == "td" || tag == "th" {
+			writeSpans(out, node)
+		}
+		out.WriteString(">")
+	}
+	if tag == "pre" {
+		// HTML drops one line end here, so a line end of the content stays.
+		out.WriteString("\n")
+		pre = true
+	}
+	for child := range node.ChildNodes() {
+		if tag != "table" || !isCaption(child) {
+			formatNode(out, child, pre)
+		}
+	}
+	if tag != "" {
+		out.WriteString("</" + tag + ">")
+	}
+}
+
+func isCaption(node *html.Node) bool {
+	return node.Type == html.ElementNode && node.Data == "caption"
+}
+
+func writeSpans(out *forwardFormatter, cell *html.Node) {
+	for _, name := range []string{"colspan", "rowspan"} {
+		index := slices.IndexFunc(cell.Attr, func(attr html.Attribute) bool { return attr.Key == name })
+		if index < 0 {
+			continue
+		}
+		if span, err := strconv.Atoi(cell.Attr[index].Val); err == nil && span >= 2 && span <= 20 {
+			fmt.Fprintf(out, ` %s="%d"`, name, span)
+		}
+	}
 }
 
 // forwardRenderer holds back separators until something follows them, so

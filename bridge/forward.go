@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"math"
 	"mime"
 	"net/mail"
 	"net/netip"
@@ -33,7 +34,10 @@ type ForwardSource struct {
 	Login, From, Date, Subject, Text string
 	Attachments                      [][]byte
 	// Converted reports that Text was rendered from an HTML body.
-	Converted        bool
+	Converted bool
+	// HTML is the formatted body that Text was rendered from. Only
+	// preserveHTML sets it.
+	HTML             string
 	Omissions        ForwardOmissions
 	ConnectionClosed <-chan struct{}
 }
@@ -70,7 +74,10 @@ type ForwardOmissions struct {
 // checks and rendered as text. A plain section is still taken as it is.
 // Without it, a message refused only for want of that conversion returns
 // CodeHTMLOnly, from its BODYSTRUCTURE alone.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
+//
+// With preserveHTML, only such an HTML body is taken, under the same checks.
+// formattedHTML rebuilds it, and Text is rendered from the rebuilt HTML.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -101,9 +108,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return err
 		}
 
-		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, sections, approved)
-		if !convertHTML && CodeOf(err) == CodeUnsupported {
-			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, sections, approved); convertErr == nil {
+		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, preserveHTML, sections, approved)
+		if !convertHTML && !preserveHTML && CodeOf(err) == CodeUnsupported {
+			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, false, sections, approved); convertErr == nil {
 				return errorCode(CodeHTMLOnly)
 			}
 		}
@@ -140,13 +147,24 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return errorCode(CodeUnsupported)
 		}
 		converted := section.source == TextSourceHTML
+		var formatted string
 		if converted {
+			if preserveHTML {
+				if formatted, err = formattedHTML(ctx, body); err != nil {
+					return err
+				}
+				body = formatted
+			}
 			// A character reference can still name a control.
 			if body, err = forwardHTML(body); err != nil || strings.ContainsFunc(body, control) {
 				return errorCode(CodeUnsupported)
 			}
 		}
 
+		// selectForward leaves both limits to here with preserveHTML.
+		if plan.remaining < 0 || slices.ContainsFunc(leaves, func(leaf *attachmentLeaf) bool { return int64(leaf.size) > MaxDraftMIMEBytes }) {
+			return errPreflightBounds
+		}
 		if err := approvedHeaders(ctx, session, id.UID, leaves, approved, bounds.MaxHeaderBytes, budget); err != nil {
 			return err
 		}
@@ -164,7 +182,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			closed = first
 		}
 		source = ForwardSource{Login: worker.login, ConnectionClosed: closed,
-			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted,
+			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted, HTML: formatted,
 			Attachments: attachments, Omissions: plan.omissions}
 		return nil
 	})
@@ -174,12 +192,28 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 
 // selectForward selects from structure the text section to forward and the
 // attachment leaves at sections, and refuses an omission without textOnly.
-func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
-	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML}
-	if err := plan.visit(structure, nil, ""); err != nil {
+// With preserveHTML, what is wrong with the layout or the HTML is reported
+// before a limit: every part is visited, no leaf is sized, and a structure
+// over the part limit leaves plan.remaining negative and no leaf selected.
+func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML, preserveHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
+	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML}
+	limit := MaxDraftMIMEBytes
+	if preserveHTML {
+		plan.remaining, limit = math.MaxInt, math.MaxInt
+	}
+	err := plan.visit(structure, nil, "")
+	if preserveHTML {
+		if err != nil || plan.section == nil || plan.section.source != TextSourceHTML {
+			return nil, nil, errorCode(CodeUnsupported)
+		}
+		if plan.remaining -= math.MaxInt - bounds.MaxMimeParts; plan.remaining < 0 {
+			return plan, nil, nil
+		}
+	}
+	if err != nil {
 		return nil, nil, err
 	}
-	leaves, err := plan.selectFiles(structure, bounds, sections, approved)
+	leaves, err := plan.selectFiles(structure, bounds, limit, sections, approved)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -211,8 +245,8 @@ func (adapter *Adapter) selectedSections(id messageIDPayload, partIDs []string) 
 // selectFiles returns, in order, the savable leaves at sections, each one
 // the plan counted as a file, and stops counting them as omitted. Before any
 // body read, it refuses a section that is not such a leaf or cannot be read
-// within MaxDraftMIMEBytes, or that the projection does not list as approved.
-func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds, sections []string, approved []AttachmentMetadata) ([]*attachmentLeaf, error) {
+// within limit, or that the projection does not list as approved.
+func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds, limit int, sections []string, approved []AttachmentMetadata) ([]*attachmentLeaf, error) {
 	if len(sections) == 0 {
 		return nil, nil
 	}
@@ -225,7 +259,7 @@ func (plan *forwardSelection) selectFiles(structure bodyStructure, bounds Bounds
 		if !slices.Contains(plan.files, section) {
 			return nil, errorCode(CodeUnsupported)
 		}
-		leaf, err := projector.leaf(section, MaxDraftMIMEBytes, MaxDraftMIMEBytes)
+		leaf, err := projector.leaf(section, limit, limit)
 		if err != nil {
 			return nil, err
 		}
