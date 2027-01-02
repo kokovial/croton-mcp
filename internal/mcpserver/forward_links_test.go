@@ -46,7 +46,6 @@ func TestRichLinks(t *testing.T) {
 		var audit auditLog
 		server, peer, session, sourceID := forwardMailbox(t, sourceHeader+richHTMLHeader+"\r\n"+button, audit.Auditor())
 		audit.Reset()
-		// The whole result is an outcome, an opaque ID and omissions.
 		requireForwardReceipt(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": sourceID, "to": forwardTo,
 			"preserveHtml": true, "keepLinks": true, "returnId": true}), 0)
 		if want := strings.Replace(forwardDraftAccepted, `,"client_id":"o","client_name":""`, "", 1); audit.String() != want {
