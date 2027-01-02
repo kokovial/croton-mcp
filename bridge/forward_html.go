@@ -34,11 +34,12 @@ func forwardHTML(source string) (string, error) {
 // fixed list of elements. It writes every tag itself and the source's text
 // escaped, and no attribute but a small colspan or rowspan. With keepLinks, an
 // anchor with a linkAddress also stays, with that address as its only
-// attribute and in brackets after it, and source with a forwardControl outside
-// the attributes of its anchors is refused. Like forwardHTML, it keeps text
-// that CSS would hide. More than MaxForwardMIMEBytes is refused, and so are
-// source that takes more than maxParseWork to parse and a result whose text has
-// no visible character. Parsing stops when ctx ends.
+// attribute and in brackets after it, source with a forwardControl outside the
+// first href of an anchor is refused, and text loses its directionControls,
+// which could show an address reversed. Like forwardHTML, it keeps text that
+// CSS would hide. More than MaxForwardMIMEBytes is refused, and so are source
+// that takes more than maxParseWork to parse and a result whose text has no
+// visible character. Parsing stops when ctx ends.
 func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, error) {
 	reader := &parseReader{ctx: ctx, source: strings.TrimPrefix(source, "\ufeff")}
 	if keepLinks {
@@ -80,10 +81,12 @@ type parseReader struct {
 	work   int
 	err    error
 	// links is nil without keepLinks. It holds the anchors that followLinks
-	// lets linkAddress see, link the one of them still open, if any, and
-	// controls counts the controls in the attributes of all anchors.
+	// lets linkAddress see, and link the last of them until its link ends.
+	// passed is set once other content follows a link that has no end tag yet.
+	// controls counts the controls in the first href of every anchor.
 	links    map[*html.Node]bool
 	link     *html.Node
+	passed   bool
 	controls int
 }
 
@@ -143,26 +146,29 @@ func (reader *parseReader) followLinks() {
 	if tokenizer.FieldByName("raw").FieldByName("end").Int() != 0 {
 		return // The source given so far ends inside a token.
 	}
-	started := html.TokenType(token.FieldByName("Type").Uint()) == html.StartTagToken
-	anchorTag := token.FieldByName("Data").String() == "a"
+	kind := html.TokenType(token.FieldByName("Type").Uint())
+	started := kind == html.StartTagToken
+	anchorTag := (started || kind == html.EndTagToken) && token.FieldByName("Data").String() == "a"
 	open := reader.parser.FieldByName("oe")
 
 	if reader.link != nil {
-		i, whole := open.Len()-1, true
+		i, around := open.Len()-1, false
 		for ; i >= 0 && openNode(open, i) != reader.link; i-- {
-			whole = whole && boldOrItalic(openNode(open, i))
+			around = around || !boldOrItalic(openNode(open, i))
 		}
-		if i < 0 {
-			// Its own end tag or the next link closed it, unless another tag
-			// did. Then the link goes on, except after an end tag that is
-			// followed by the link's own or ends a table cell.
-			rest := reader.source[reader.offset:]
-			whole = anchorTag || !started && (strings.EqualFold(rest[:min(4, len(rest))], "</a>") || !reader.formatting(reader.link))
-		}
-		if !whole {
+		switch closed := i < 0; {
+		case !closed && !around:
+			// Its caption goes on.
+		case closed && anchorTag && (started || !reader.passed):
+			reader.link = nil // The next link or its own end tag ends it.
+		case closed && !anchorTag && (reader.passed || !started && !reader.contentNext()):
+			// Its own end tag may still come.
+		case closed && !anchorTag && !started && !reader.copying():
+			// The end of a table cell or the like ended it, unless its end tag
+			// comes after this content.
+			reader.passed = true
+		default:
 			delete(reader.links, reader.link)
-		}
-		if i < 0 || !whole {
 			reader.link = nil
 		}
 	}
@@ -170,33 +176,44 @@ func (reader *parseReader) followLinks() {
 	// Between tokens, the spans of the last tag's attributes count back from
 	// offset.
 	attrs := tokenizer.FieldByName("attr")
-	if !started || !anchorTag || attrs.Len() == 0 {
+	if !started || !anchorTag {
 		return
 	}
 	span := func(attr, part int, end string) int {
 		return reader.offset + int(attrs.Index(attr).Index(part).FieldByName(end).Int())
 	}
-	reader.controls += countControls(reader.source[span(0, 0, "start"):reader.offset])
 	for i := range attrs.Len() {
 		if !strings.EqualFold(reader.source[span(i, 0, "start"):span(i, 0, "end")], "href") {
 			continue
 		}
+		reader.controls += countControls(reader.source[span(i, 1, "start"):span(i, 1, "end")])
 		// The byte after the value, such as its quote, belongs to no name.
 		later := html.NewTokenizer(strings.NewReader("<a " + reader.source[span(i, 1, "end")+1:reader.offset]))
 		later.Next()
 		repeated := slices.ContainsFunc(later.Token().Attr, func(attr html.Attribute) bool { return attr.Key == "href" })
 		if anchor := openNode(open, open.Len()-1); !repeated && isAnchor(anchor) {
-			reader.links[anchor], reader.link = true, anchor
+			reader.links[anchor], reader.link, reader.passed = true, anchor, false
 		}
 		return
 	}
 }
 
-// formatting reports whether the parser would copy node into what follows.
-func (reader *parseReader) formatting(node *html.Node) bool {
+// contentNext reports whether anything but space, a comment or an end tag is
+// next in the source.
+func (reader *parseReader) contentNext() bool {
+	next := html.NewTokenizer(strings.NewReader(reader.source[reader.offset:]))
+	kind := next.Next()
+	if kind == html.TextToken && strings.TrimSpace(string(next.Text())) == "" {
+		kind = next.Next()
+	}
+	return kind == html.TextToken || kind == html.StartTagToken || kind == html.SelfClosingTagToken
+}
+
+// copying reports whether the parser would copy an anchor into what follows.
+func (reader *parseReader) copying() bool {
 	list := reader.parser.FieldByName("afe")
 	for i := list.Len() - 1; i >= 0 && openNode(list, i).Type == html.ElementNode; i-- {
-		if openNode(list, i) == node {
+		if isAnchor(openNode(list, i)) {
 			return true
 		}
 	}
@@ -242,6 +259,11 @@ func visibleRune(r rune) bool {
 
 var spaceControls = strings.NewReplacer("\v", " ", "\f", " ", "\r", " ", "\u0085", " ")
 
+// directionControls are the invisible characters that embed, override or
+// isolate the direction of the text after them.
+var directionControls = strings.NewReplacer("\u202a", "", "\u202b", "", "\u202c", "", "\u202d", "", "\u202e", "",
+	"\u2066", "", "\u2067", "", "\u2068", "", "\u2069", "")
+
 // formatNode writes nothing more once out is over the limit: misnested source
 // can parse into a far larger tree.
 func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
@@ -256,6 +278,9 @@ func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
 			// forwardHTML collapses these, which only a character reference
 			// can name here, so the text check never sees them.
 			text = spaceControls.Replace(text)
+		}
+		if out.links != nil {
+			text = directionControls.Replace(text)
 		}
 		out.visible = out.visible || strings.ContainsFunc(text, visibleRune)
 		out.WriteString(html.EscapeString(text))

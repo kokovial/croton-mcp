@@ -212,8 +212,16 @@ func TestRichLinks(t *testing.T) {
 			{"<div>" + link + "<b>Order</b><div>details</a></div></div>", "<div><b>Order</b><div>details</div></div>"},
 			{"<p>" + link + "Order</p> and <p>details</a></p>", "<p>Order</p> and <p>details</p>"},
 			{"<nobr>" + link + "Order<nobr>details</a>", "Orderdetails"},
+			{"<table><td>" + link + "Order</td><td>details</a></table>", "<table><tbody><tr><td>Order</td><td>details</td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</table>details</a>", "<table><tbody><tr><td>Order</td></tr></tbody></table>details"},
+			{"<table><td>" + link + "Order</td></tr><!-- > --><tr><td><b>de</b>tails</td></tr></table></A >", "<table><tbody><tr><td>Order</td></tr><tr><td><b>de</b>tails</td></tr></tbody></table>"},
 			// These links end with their own caption, however they are nested.
 			{"<p>" + link + "Order</p></A>", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
+			{"<p>" + link + "Order</p></a >", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
+			{"<p>" + link + "Order</p>\n<!-- > --></a\n title='>'>", "<p>" + link + "Order</a> [https://link.test/a]</p>\n"},
+			{"<table><td>" + link + "Order</td></a/></table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td></tr></tbody></table>"},
+			{"<table><td>" + link + "Order</td><td>" + link + "now</a></table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td><td>" + link + "now</a> [https://link.test/a]</td></tr></tbody></table>"},
+			{"<p>" + link + "Order</p></div>", "<p>" + link + "Order</a> [https://link.test/a]</p>"},
 			{"<font>" + link + "Order</font></a>", link + "Order</a> [https://link.test/a]"},
 			{"<table><tr><td>" + link + "Order</td><td>details</table>", "<table><tbody><tr><td>" + link + "Order</a> [https://link.test/a]</td><td>details</td></tr></tbody></table>"},
 			{link + "<b>Order" + link + "now</a>", link + "<b>Order</b></a> [https://link.test/a]<b>" + link + "now</a> [https://link.test/a]</b>"},
@@ -224,22 +232,36 @@ func TestRichLinks(t *testing.T) {
 		}
 	})
 
-	// A control is accepted only where it goes with an anchor's attributes.
+	// A control is accepted only in the href that it costs its link.
 	t.Run("Controls", func(t *testing.T) {
 		for _, control := range []string{"\x00", "\x1b", "\r", "\x7f", "\u0085"} {
-			for _, attributes := range []string{`href="https://link.test/a` + control + `b"`, `href=x href="` + control + `"`} {
-				if formatted, err := formattedHTML(t.Context(), "<p><a "+attributes+">Shop</a></p>", true); err != nil || formatted != "<p>Shop</p>" {
-					t.Errorf("%q: HTML = %q, %v", attributes, formatted, err)
-				}
+			if formatted, err := formattedHTML(t.Context(), `<p><a title=a href="https://link.test/a`+control+`b">Shop</a></p>`, true); err != nil || formatted != "<p>Shop</p>" {
+				t.Errorf("%q: HTML = %q, %v", control, formatted, err)
 			}
 			for _, source := range []string{
 				`<a href="https://link.test/` + control + `">Shop` + control + "</a>",
+				`<a title="` + control + `" href="https://link.test/">Shop</a>`,
 				`<p title="` + control + `">Shop</p>`,
 				"<!--<a href=" + control + ">-->Shop",
 			} {
 				if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != CodeUnsupported {
 					t.Errorf("%q: HTML = %q, %v, want unsupported", source, formatted, err)
 				}
+			}
+		}
+	})
+
+	// No text before an address can turn it around. Without keepLinks, text
+	// stays as it is.
+	t.Run("Direction", func(t *testing.T) {
+		const controls = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+		source := "Your " + controls + `<a href="https://link.test/a">bank.test&#x202e;` + controls + "</a>"
+		for keepLinks, want := range map[bool]string{
+			false: "Your " + controls + "bank.test\u202e" + controls,
+			true:  `Your <a href="https://link.test/a">bank.test</a> [https://link.test/a]`,
+		} {
+			if formatted, err := formattedHTML(t.Context(), source, keepLinks); err != nil || formatted != want {
+				t.Errorf("keepLinks %t: HTML = %q, %v, want %q", keepLinks, formatted, err, want)
 			}
 		}
 	})

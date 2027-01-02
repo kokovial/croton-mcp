@@ -3202,8 +3202,10 @@ A link is kept only when all of this is true:
 
 Every other link keeps only its caption, including `http`, `mailto` and
 relative links, a linked image, and a link around a table or another block.
-With `keepLinks`, a control character in an `href` costs only that link,
-unless the transfer encoding of the message forbids the character.
+With `keepLinks`, a control character in the first `href` of an `a` costs only
+that link, unless the transfer encoding of the message forbids the character.
+The message text also loses the invisible Unicode characters that embed,
+override or isolate text direction, since one could show an address backwards.
 The address is saved exactly as the message's HTML gives it: Croton never
 opens, checks, rates, rewrites or shortens it, and a kept link is no sign of
 safety. The added addresses count towards both size limits above, and a draft
