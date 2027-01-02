@@ -219,6 +219,8 @@ func TestRichReceipt(t *testing.T) {
 		}{
 			{"plain", plainStructure("Hello"), plainMIME, "Hello", structureRead},
 			{"plain before a file", multiStructure("mixed", plainStructure("Hello"), pdf), "", "Hello", structureRead},
+			{"plain before too many files", multiStructure("mixed", append([]string{plainStructure("Hello")}, slices.Repeat([]string{pdf}, 60)...)...), "", "Hello", structureRead},
+			{"alternative of too many parts", multiStructure("alternative", fmt.Sprintf(`(%s %s "related" ("type" "text/html" "boundary" "r") NIL NIL NIL)`, structure(body), strings.Repeat(image, 60))), "", body, structureRead},
 			{"plain and HTML alternative", multiStructure("alternative", plainStructure("Hello"), structure(body)), "", "Hello", structureRead},
 			{"HTML-only alternative", multiStructure("alternative", structure(body)), "", body, structureRead},
 			{"HTML then plain", multiStructure("mixed", structure(body), plainStructure("Hello")), "", body, structureRead},
@@ -238,18 +240,44 @@ func TestRichReceipt(t *testing.T) {
 			})
 		}
 
-		// A plain body is refused before a selected file is found too large.
-		t.Run("plain before an oversized file", func(t *testing.T) {
+		// Each refusal comes before that of a selected file that is too large,
+		// and then no selected file is fetched.
+		t.Run("OversizedFile", func(t *testing.T) {
+			grow := func(encoded string) {
+				f.locked(func() {
+					f.structure = strings.Replace(f.structure, fmt.Sprintf(`"base64" %d `, len(encoded)), fmt.Sprintf(`"base64" %d `, bridge.MaxDraftMIMEBytes+1), 1)
+				})
+				f.takeLog()
+			}
 			encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)))
-			f.locked(func() {
-				f.structure = strings.Replace(f.structure, fmt.Sprintf(`"base64" %d `, len(encoded[0])), fmt.Sprintf(`"base64" %d `, bridge.MaxDraftMIMEBytes+1), 1)
-			})
-			args := map[string]any{"partIds": ids}
-			requireToolError(t, save(t, f, session, args), errUnsupported)
+			grow(encoded[0])
+			requireToolError(t, save(t, f, session, map[string]any{"partIds": ids}), errUnsupported)
 			f.requireNoAppend(t, structureRead)
-			args["preserveHtml"] = false
-			requireToolError(t, save(t, f, session, args), errBoundsExceeded)
+			requireToolError(t, save(t, f, session, map[string]any{"partIds": ids, "preserveHtml": false}), errBoundsExceeded)
 			f.requireNoAppend(t, structureRead)
+
+			headers := slices.Concat(header, []string{"UID FETCH 1 (UID BODY.PEEK[1.MIME])"})
+			for _, tc := range []struct {
+				name, header, body, want string
+				reads                    []string
+			}{
+				{"no text", richHTMLHeader, empty, errUnsupported, append(slices.Clip(headers), sectionPeek("1", len(empty)))},
+				{"only zero-width text", richHTMLHeader, padded, errUnsupported, append(slices.Clip(headers), sectionPeek("1", len(padded)))},
+				{"charset mismatch", strings.Replace(richHTMLHeader, "utf-8", "iso-8859-1", 1), body, errUnsupported, headers},
+				{"transfer mismatch", strings.Replace(richHTMLHeader, "8bit", "base64", 1), body, errUnsupported, headers},
+				{"receipt", richHTMLHeader, body, errBoundsExceeded, append(slices.Clip(headers), sectionPeek("1", len(body)))},
+			} {
+				encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "small.pdf", exportPayload(57)), namedFile("application/pdf", "report.pdf", exportPayload(600)))
+				f.locked(func() {
+					f.structure = strings.Replace(f.structure, plainStructure(forwardText), structure(tc.body), 1)
+					f.body, f.mimeFields["1.MIME"] = tc.body, tc.header
+				})
+				grow(encoded[1])
+				t.Run(tc.name, func(t *testing.T) {
+					requireToolError(t, save(t, f, session, map[string]any{"partIds": ids}), tc.want)
+					f.requireNoAppend(t, tc.reads)
+				})
+			}
 		})
 	})
 
