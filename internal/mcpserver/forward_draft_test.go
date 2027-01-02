@@ -76,7 +76,7 @@ const nestedMessage = `("message" "rfc822" NIL NIL NIL "7bit" 423 (NIL NIL NIL N
 // and submit, and source's ID.
 func forwardMailbox(t *testing.T, source string) (*testkit.Server, *smtpPeer, *mcp.ClientSession, string) {
 	t.Helper()
-	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 4096, Mailboxes: []testkit.MailboxSeed{
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{UIDPlus: true, MaxAppendBytes: 32 << 10, Mailboxes: []testkit.MailboxSeed{
 		{Name: "INBOX", Messages: []testkit.MessageSeed{{Body: source}}},
 		{Name: "Entw&APw-rfe", Attributes: []string{`\Drafts`}, UIDValidity: 9100},
 	}}})

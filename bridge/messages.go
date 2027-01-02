@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -48,7 +49,9 @@ func (adapter *Adapter) GetMessageMetadata(ctx context.Context, identifier strin
 // EXAMINE confirms its UIDVALIDITY generation and UID, then reads its
 // BODYSTRUCTURE, its header and at most MaxBodyBytes of its first text/plain
 // leaf, else its first text/html leaf. A Cc repeated anywhere in the
-// header is omitted. Attachment bytes are never read.
+// header is omitted. Attachment bytes are never read. HTML over the parse
+// limit gives empty text marked truncated. Parsing holds no session, but stops
+// when ctx or the read's own deadline ends.
 func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (NormalizedMessage, error) {
 	payload, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -61,7 +64,9 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	var headers MessageHeaders
 	var section *textSection
 	var raw []byte
+	var deadline time.Time
 	err = adapter.execute(ctx, "get_message", func(operationContext context.Context, worker *bridgeWorker) error {
+		deadline, _ = operationContext.Deadline()
 		session := worker.session
 		if err := adapter.checkMessage(operationContext, worker, payload); err != nil {
 			return err
@@ -106,7 +111,9 @@ func (adapter *Adapter) GetMessage(ctx context.Context, identifier string) (Norm
 	}
 
 	if section != nil {
-		if err := section.decode(&message, raw, int64(bounds.MaxBodyBytes), limits.MaxDecodedTextBytes); err != nil {
+		ctx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		if err := section.decode(ctx, &message, raw, int64(bounds.MaxBodyBytes), limits.MaxDecodedTextBytes); err != nil {
 			return NormalizedMessage{}, err
 		}
 	}
@@ -183,7 +190,7 @@ func (selector *textSelector) visit(structure bodyStructure, part []int) error {
 // quantum and a cut quoted-printable section drops only a trailing incomplete
 // escape, so a split quantum or escape is never decoded. A cut UTF-8, US-ASCII
 // or unlabelled section drops a trailing incomplete rune.
-func (section *textSection) decode(message *NormalizedMessage, raw []byte, fetchLimit int64, textLimit int) error {
+func (section *textSection) decode(ctx context.Context, message *NormalizedMessage, raw []byte, fetchLimit int64, textLimit int) error {
 	cut := int64(section.size) > fetchLimit
 	encoding := strings.ToLower(strings.TrimSpace(section.encoding))
 	switch {
@@ -228,7 +235,10 @@ func (section *textSection) decode(message *NormalizedMessage, raw []byte, fetch
 	inputCut := cut || transferTruncated || charsetTruncated
 	htmlTruncated := false
 	if section.source == TextSourceHTML {
-		text, htmlTruncated, message.Links, message.LinkStatus = htmlText(text, textLimit, inputCut)
+		text, htmlTruncated, message.Links, message.LinkStatus, err = htmlText(ctx, text, textLimit, inputCut)
+		if err != nil {
+			return err
+		}
 	}
 
 	message.Text = text

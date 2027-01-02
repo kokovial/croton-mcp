@@ -3,6 +3,7 @@ package bridge
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -15,7 +16,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 )
 
@@ -82,7 +82,10 @@ func normalizeMessage(reader io.Reader, limits NormalizeLimits) (NormalizedMessa
 	}
 
 	if normalized.TextSource == TextSourceHTML {
-		text, truncated, links, status := htmlText(normalized.Text, limits.MaxDecodedTextBytes, collector.htmlCut)
+		text, truncated, links, status, err := htmlText(context.Background(), normalized.Text, limits.MaxDecodedTextBytes, collector.htmlCut)
+		if err != nil {
+			return NormalizedMessage{}, err
+		}
 		normalized.Text, normalized.Links, normalized.LinkStatus = text, links, status
 		normalized.Truncation.Text = normalized.Truncation.Text || truncated
 	}
@@ -499,25 +502,31 @@ func decodeCharset(content []byte, label string, limit int) (string, bool, error
 // htmlText flattens source, one decoded HTML section, to at most limit bytes
 // of text in the same walk that lists its anchors' destination hosts. cut
 // reports that source is only a prefix of its section, so its anchors are
-// listed by collectCut instead.
-func htmlText(source string, limit int, cut bool) (string, bool, []LinkHost, LinkStatus) {
-	document, err := html.Parse(strings.NewReader(source))
+// listed by collectCut instead. Source over the parse limit gives no text,
+// reported as truncated, and no links. The only error is that of ctx ending.
+func htmlText(ctx context.Context, source string, limit int, cut bool) (string, bool, []LinkHost, LinkStatus, error) {
+	document, err := parseHTML(ctx, source)
+	if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeUnsupported {
+		return "", code == CodeBoundsExceeded, nil, LinkStatusUnavailable, nil
+	}
 	if err != nil {
-		return "", false, nil, LinkStatusUnavailable
+		return "", false, nil, LinkStatusUnavailable, err
 	}
 
 	var fragments []string
 	var links linkCollector
 	if cut {
 		walkHTML(document, &fragments, nil)
-		links.collectCut(source)
+		if err := links.collectCut(ctx, source); err != nil {
+			return "", false, nil, LinkStatusUnavailable, err
+		}
 	} else {
 		walkHTML(document, &fragments, &links)
 	}
 
 	text, truncated := truncateUTF8(strings.Join(strings.Fields(strings.Join(fragments, " ")), " "), limit)
 	hosts, status := links.result()
-	return text, truncated, hosts, status
+	return text, truncated, hosts, status, nil
 }
 
 func truncateUTF8(value string, limit int) (string, bool) {
