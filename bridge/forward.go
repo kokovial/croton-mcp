@@ -175,14 +175,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		}
 		converted := section.source == TextSourceHTML
 		var formatted string
-		var picture *ForwardPicture
+		draftID := rand.Text() + "@croton.invalid"
 		if converted {
 			if preserveHTML {
-				draftID := ""
-				if keepInline {
-					picture = &ForwardPicture{ContentID: rand.Text() + "@croton.invalid", MediaType: plan.picture.mediaType}
-					draftID = picture.ContentID
-				}
 				formatted, err = formattedHTML(ctx, body, keepLinks, plan.pictureID, draftID)
 				body = formatted
 			}
@@ -209,14 +204,17 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		if err := approvedHeaders(ctx, session, id.UID, leaves, approved, bounds.MaxHeaderBytes, budget); err != nil {
 			return err
 		}
-		if picture != nil {
+		var picture *ForwardPicture
+		if plan.picture != nil {
 			content, err := plan.picture.read(ctx, session, id.UID, budget, maxPictureBytes)
 			if err != nil {
 				return err
 			}
-			if picture.Content, err = encodePicture(ctx, content, picture.MediaType); err != nil {
+			content, err = encodePicture(ctx, content, plan.picture.mediaType)
+			if err != nil {
 				return err
 			}
+			picture = &ForwardPicture{ContentID: draftID, MediaType: plan.picture.mediaType, Content: content}
 		}
 		var attachments [][]byte
 		for _, leaf := range leaves {
@@ -816,8 +814,7 @@ const (
 // pixels again in the same format, so nothing else of it remains. An animated
 // PNG keeps only the still picture that a viewer without animation shows.
 func encodePicture(ctx context.Context, content []byte, mediaType string) ([]byte, error) {
-	config, decode := png.DecodeConfig, png.Decode
-	encode := png.Encode
+	config, decode, encode := png.DecodeConfig, png.Decode, png.Encode
 	if mediaType == "image/jpeg" {
 		config, decode = jpeg.DecodeConfig, jpeg.Decode
 		encode = func(out io.Writer, picture image.Image) error {

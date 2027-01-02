@@ -405,7 +405,7 @@ func TestRichInline(t *testing.T) {
 				reads := serveLogo(f, logoHTML, "png", content)
 				f.locked(func() { f.mimeFields[tc.section] = strings.Replace(f.mimeFields[tc.section], tc.old, tc.new, 1) })
 				requireToolError(t, saveFormatted(t, f, session, keep), errUnsupported)
-				f.requireNoAppend(t, reads[:slices.Index(reads, mimeReadOf(tc.section))+1])
+				f.requireNoAppend(t, reads[:slices.Index(reads, "UID FETCH 1 (UID BODY.PEEK["+tc.section+"])")+1])
 			})
 		}
 
@@ -497,9 +497,4 @@ func TestRichInline(t *testing.T) {
 		requirePicture(t, picture, "image/png", "image-1.png", formatted,
 			quoteHTML(inlineLinkNotice)+`<p><a href="https://link.test/shop">Shop</a> [https://link.test/shop]</p>%s`)
 	})
-}
-
-// mimeReadOf is the PEEK that reads the header setMIME keys by key.
-func mimeReadOf(key string) string {
-	return "UID FETCH 1 (UID BODY.PEEK[" + key + "])"
 }
