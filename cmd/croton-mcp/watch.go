@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -28,11 +29,17 @@ const (
 	watchRetry        = 50 * time.Millisecond
 )
 
-var errWatchBackground = errors.New("watch-inbox runs only in the terminal's foreground; run it there to count from then on")
+var (
+	errWatchBackground = errors.New("watch-inbox runs only in the terminal's foreground; run it there to count from then on")
+	errHookRefused     = errors.New("watch-inbox stopped: the receiver refused an event, which is not sent again; run it again to count from then on")
+	errHookFailed      = errors.New("watch-inbox stopped: three attempts to deliver an event failed, and it is not sent again; run it again to count from then on")
+)
 
 // runWatchInbox counts new Inbox entries on the owner's terminal until it is
 // stopped or loses the foreground, over its own adapter and Bridge connection.
-// Nothing runs the credential helper or dials Bridge before the owner types yes.
+// With --hook it also sends each count to the owner's loopback receiver.
+// Nothing runs the credential helper, dials Bridge or sends an event before the
+// owner types yes.
 func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, foreground func() bool, stderr io.Writer, after func(time.Duration) <-chan time.Time) error {
 	if !foreground() {
 		return errWatchBackground
@@ -40,11 +47,17 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 	flags := flag.NewFlagSet("watch-inbox", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	path := flags.String("config", "", "absolute path to the Croton configuration file")
+	// An empty path is refused like any other bad one, not taken as no hook.
+	var hookPath *string
+	flags.Func("hook", "absolute path to the webhook file", func(path string) error {
+		hookPath = &path
+		return nil
+	})
 	if err := flags.Parse(arguments); err != nil || flags.NArg() != 0 {
 		return errors.New("invalid arguments")
 	}
 	if *path == "" {
-		return errors.New("usage: croton-mcp watch-inbox --config <absolute path>")
+		return errors.New("usage: croton-mcp watch-inbox --config <absolute path> [--hook <absolute path>]")
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
@@ -80,7 +93,15 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 	if err != nil {
 		return err
 	}
-	if err := confirmWatch(ctx, tty, foreground); err != nil {
+	var hook *config.Hook
+	if hookPath != nil {
+		loaded, err := config.LoadHook(*hookPath)
+		if err != nil {
+			return err
+		}
+		hook = &loaded
+	}
+	if err := confirmWatch(ctx, tty, foreground, hook); err != nil {
 		return err
 	}
 
@@ -92,17 +113,22 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 		waitForCleanup(auditor.Flush)
 	}()
 
-	err = watchInbox(ctx, adapter, tty, foreground, after)
+	err = watchInbox(ctx, adapter, hook, tty, foreground, after)
 	if context.Cause(ctx) == errWatchBackground {
 		return errWatchBackground
 	}
 	return err
 }
 
-func confirmWatch(ctx context.Context, tty io.ReadWriter, foreground func() bool) error {
+func confirmWatch(ctx context.Context, tty io.ReadWriter, foreground func() bool, hook *config.Hook) error {
 	cancelled := errors.New("watch-inbox cancelled; nothing was checked")
+	delivery := ""
+	if hook != nil {
+		delivery = fmt.Sprintf("It also sends each count, signed, to\n%s\n"+
+			"The app there learns how many entries arrive and when. Any program holding that port would receive the same.\n\n", hookDestination(*hook))
+	}
 	err := writeTerminal(ctx, tty, foreground, fmt.Sprintf("watch-inbox checks the Inbox through Bridge every %d seconds and shows only counts of new entries on this\n"+
-		"terminal, until you stop it with Ctrl-C.\n\nType yes to start: ", watchInterval/time.Second))
+		"terminal, until you stop it with Ctrl-C.\n\n%sType yes to start: ", watchInterval/time.Second, delivery))
 	if ctx.Err() != nil {
 		return cancelled
 	}
@@ -183,11 +209,41 @@ func (tty watchTerminal) foreground() bool {
 	return held
 }
 
+// deliverCount sends one page's count to hook until the receiver accepts it. No
+// valid reply, 429 and 5xx are tried again with the same signed event.
+func deliverCount(ctx context.Context, hook config.Hook, count int, foreground func() bool, after func(time.Duration) <-chan time.Time) error {
+	event := newHookEvent(hook, "inbox_entries", count)
+	for _, wait := range []time.Duration{time.Second, 4 * time.Second, 0} {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !foreground() {
+			return errWatchBackground
+		}
+		status := event.post(ctx)
+		if status >= 200 && status <= 299 {
+			return nil
+		}
+		if status != 0 && status != http.StatusTooManyRequests && (status < 500 || status > 599) {
+			return errHookRefused
+		}
+		if wait == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-after(wait):
+		}
+	}
+	return errHookFailed
+}
+
 // watchInbox records where the Inbox ends, then prints the count of each page
-// of entries added since. Only a first check has no cursor, so a failed one
-// ends the watch rather than skipping mail behind a new baseline. Outside the
-// foreground it neither checks nor prints. It returns nil once ctx is canceled.
-func watchInbox(ctx context.Context, adapter *bridge.Adapter, tty io.Writer, foreground func() bool, after func(time.Duration) <-chan time.Time) error {
+// of entries added since and delivers it to any hook before the next check.
+// Only a first check has no cursor, so a failed one ends the watch rather than
+// skipping mail behind a new baseline. Outside the foreground it neither
+// checks, prints nor delivers. It returns nil once ctx is canceled.
+func watchInbox(ctx context.Context, adapter *bridge.Adapter, hook *config.Hook, tty io.Writer, foreground func() bool, after func(time.Duration) <-chan time.Time) error {
 	cursor := ""
 	for {
 		if !foreground() {
@@ -211,6 +267,9 @@ func watchInbox(ctx context.Context, adapter *bridge.Adapter, tty io.Writer, for
 		}
 		if count := len(page.Messages); count > 0 {
 			err := writeTerminal(ctx, tty, foreground, fmt.Sprintf("New Inbox entries: %d%s\n", count, more))
+			if err == nil && hook != nil {
+				err = deliverCount(ctx, *hook, count, foreground, after)
+			}
 			if ctx.Err() != nil {
 				return nil
 			}
