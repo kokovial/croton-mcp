@@ -21,4 +21,9 @@ func runWatchInbox(context.Context, []string, io.ReadWriter, func() bool, io.Wri
 	return errors.New("watch-inbox is unavailable on this platform")
 }
 
-func inForeground(*os.File) bool { return false }
+type watchTerminal struct {
+	*os.File
+	fd int
+}
+
+func (watchTerminal) foreground() bool { return false }

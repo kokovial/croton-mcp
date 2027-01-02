@@ -63,7 +63,8 @@ func runCLI(ctx context.Context, arguments []string, stderr io.Writer, settings 
 				return runSetup(arguments, tty)
 			}
 			if command == "watch-inbox" {
-				return runWatchInbox(ctx, arguments, tty, func() bool { return inForeground(tty) }, stderr, time.After)
+				terminal := watchTerminal{tty, int(tty.Fd())}
+				return runWatchInbox(ctx, arguments, terminal, terminal.foreground, stderr, time.After)
 			}
 			if strings.HasPrefix(command, "upload-") {
 				return runUpload(ctx, command, arguments, tty, uploadClient, openKeychain)

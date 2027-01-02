@@ -25,7 +25,10 @@ const (
 	watchInterval     = 60 * time.Second
 	watchContinuation = time.Second
 	watchPageLimit    = 20
+	watchRetry        = 50 * time.Millisecond
 )
+
+var errWatchBackground = errors.New("watch-inbox runs only in the terminal's foreground; run it there to count from then on")
 
 // runWatchInbox counts new Inbox entries on the owner's terminal until it is
 // stopped or loses the foreground, over its own adapter and Bridge connection.
@@ -44,6 +47,28 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
 	defer stop()
 
+	// Ctrl-Z ends the watch, so the shell never holds it suspended. After a
+	// stop that cannot be caught, resuming in the background cancels any check
+	// still running, though one whose reply came in meanwhile may send more
+	// reads first.
+	ctx, leave := context.WithCancelCause(ctx)
+	defer leave(nil)
+	suspensions := make(chan os.Signal, 1)
+	signal.Notify(suspensions, syscall.SIGTSTP, syscall.SIGCONT)
+	defer signal.Stop(suspensions)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case received := <-suspensions:
+				if received == syscall.SIGTSTP || !foreground() {
+					leave(errWatchBackground)
+				}
+			}
+		}
+	}()
+
 	loaded, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -52,7 +77,7 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 	if err != nil {
 		return err
 	}
-	if err := confirmWatch(ctx, tty); err != nil {
+	if err := confirmWatch(ctx, tty, foreground); err != nil {
 		return err
 	}
 
@@ -64,12 +89,16 @@ func runWatchInbox(ctx context.Context, arguments []string, tty io.ReadWriter, f
 		waitForCleanup(auditor.Flush)
 	}()
 
-	return watchInbox(ctx, adapter, tty, foreground, after)
+	err = watchInbox(ctx, adapter, tty, foreground, after)
+	if context.Cause(ctx) == errWatchBackground {
+		return errWatchBackground
+	}
+	return err
 }
 
-func confirmWatch(ctx context.Context, tty io.ReadWriter) error {
+func confirmWatch(ctx context.Context, tty io.ReadWriter, foreground func() bool) error {
 	cancelled := errors.New("watch-inbox cancelled; nothing was checked")
-	err := writeTerminal(ctx, tty, fmt.Sprintf("watch-inbox checks the Inbox through Bridge every %d seconds and shows only counts of new entries on this\n"+
+	err := writeTerminal(ctx, tty, foreground, fmt.Sprintf("watch-inbox checks the Inbox through Bridge every %d seconds and shows only counts of new entries on this\n"+
 		"terminal, until you stop it with Ctrl-C.\n\nType yes to start: ", watchInterval/time.Second))
 	if ctx.Err() != nil {
 		return cancelled
@@ -94,29 +123,53 @@ func confirmWatch(ctx context.Context, tty io.ReadWriter) error {
 	return cancelled
 }
 
-// writeTerminal writes text unless ctx ends first, because output paused with
-// Ctrl-S holds a terminal write until the owner resumes it.
-func writeTerminal(ctx context.Context, tty io.Writer, text string) error {
-	written := make(chan error, 1)
-	go func() {
-		_, err := io.WriteString(tty, text)
-		written <- err
-	}()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-written:
-		if err != nil {
+// writeTerminal writes text while the watch holds the foreground. Output paused
+// with Ctrl-S takes nothing until the owner resumes it, so each retry checks
+// again that the terminal is still the watch's to write to.
+func writeTerminal(ctx context.Context, tty io.Writer, foreground func() bool, text string) error {
+	for text != "" {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !foreground() {
+			return errWatchBackground
+		}
+		n, err := tty.Write([]byte(text))
+		text = text[n:]
+		if errors.Is(err, syscall.EAGAIN) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(watchRetry):
+			}
+		} else if err != nil {
 			return errNoOwnerTerminal
 		}
-		return nil
 	}
+	return nil
 }
 
-// inForeground reports whether this process's group holds tty's foreground,
-// which the shell takes back when the owner suspends the command.
-func inForeground(tty *os.File) bool {
-	group, err := unix.IoctlGetInt(int(tty.Fd()), unix.TIOCGPGRP)
+// watchTerminal is the owner's terminal, with its descriptor taken once
+// because File.Fd undoes nonblocking mode.
+type watchTerminal struct {
+	*os.File
+	fd int
+}
+
+// Write takes what fits now, possibly less than p, and fails with EAGAIN
+// rather than wait on paused output. Reads still block.
+func (tty watchTerminal) Write(p []byte) (int, error) {
+	if err := unix.SetNonblock(tty.fd, true); err != nil {
+		return 0, err
+	}
+	defer func() { _ = unix.SetNonblock(tty.fd, false) }()
+	n, err := unix.Write(tty.fd, p)
+	return max(n, 0), err
+}
+
+// foreground reports whether this process's group holds the terminal, which
+// the shell keeps from a background command and takes back from a stopped one.
+func (tty watchTerminal) foreground() bool {
+	group, err := unix.IoctlGetInt(tty.fd, unix.TIOCGPGRP)
 	return err == nil && group == unix.Getpgrp()
 }
 
@@ -125,11 +178,10 @@ func inForeground(tty *os.File) bool {
 // ends the watch rather than skipping mail behind a new baseline. Outside the
 // foreground it neither checks nor prints. It returns nil once ctx is canceled.
 func watchInbox(ctx context.Context, adapter *bridge.Adapter, tty io.Writer, foreground func() bool, after func(time.Duration) <-chan time.Time) error {
-	background := errors.New("watch-inbox stopped: it is no longer in the terminal's foreground; run it again to count from then on")
 	cursor := ""
 	for {
 		if !foreground() {
-			return background
+			return errWatchBackground
 		}
 		page, err := adapter.InboxArrivals(ctx, cursor, watchPageLimit)
 		if ctx.Err() != nil {
@@ -138,9 +190,6 @@ func watchInbox(ctx context.Context, adapter *bridge.Adapter, tty io.Writer, for
 		if err != nil {
 			// Bridge errors are fixed codes without mail or account details.
 			return fmt.Errorf("watch-inbox stopped: an Inbox check failed (%s); run it again to count from then on", bridge.CodeOf(err))
-		}
-		if !foreground() {
-			return background
 		}
 		cursor = page.NextCursor
 
@@ -151,7 +200,7 @@ func watchInbox(ctx context.Context, adapter *bridge.Adapter, tty io.Writer, for
 			wait, more = watchContinuation, ", more remaining to check"
 		}
 		if count := len(page.Messages); count > 0 {
-			err := writeTerminal(ctx, tty, fmt.Sprintf("New Inbox entries: %d%s\n", count, more))
+			err := writeTerminal(ctx, tty, foreground, fmt.Sprintf("New Inbox entries: %d%s\n", count, more))
 			if ctx.Err() != nil {
 				return nil
 			}

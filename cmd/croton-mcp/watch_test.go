@@ -14,20 +14,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/kokovial/croton-mcp/internal/testkit"
+	"golang.org/x/sys/unix"
 )
 
 const watchPrompt = "watch-inbox checks the Inbox through Bridge every 60 seconds and shows only counts of new entries on this\n" +
 	"terminal, until you stop it with Ctrl-C.\n\nType yes to start: "
 
-const watchBackground = "watch-inbox stopped: it is no longer in the terminal's foreground; run it again to count from then on"
+const watchBackground = "watch-inbox runs only in the terminal's foreground; run it there to count from then on"
 
 const watchBody = "From: sender@example.test\r\nSubject: Arrival\r\n\r\nSynthetic arrival\r\n"
 
@@ -36,22 +37,33 @@ const watchBody = "From: sender@example.test\r\nSubject: Arrival\r\n\r\nSyntheti
 type watchFixture struct {
 	server              *testkit.Server
 	config, credentials string
+	// hold makes Bridge keep each later EXAMINE unanswered, reported on held.
+	hold *atomic.Bool
+	held chan struct{}
 }
 
 func newWatchFixture(t *testing.T) watchFixture {
 	t.Helper()
-	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{
-		{Name: "INBOX", UIDValidity: 7301, Messages: []testkit.MessageSeed{{Body: watchBody}, {Body: watchBody}}},
-	}}})
+	hold, held, released := new(atomic.Bool), make(chan struct{}, 1), make(chan struct{})
+	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{
+		Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", UIDValidity: 7301, Messages: []testkit.MessageSeed{{Body: watchBody}, {Body: watchBody}}}},
+		BeforeExamine: func() {
+			if hold.Load() {
+				held <- struct{}{}
+				<-released
+			}
+		},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
+	t.Cleanup(func() { close(released) })
 	cat, err := exec.LookPath("cat")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := watchFixture{server: server, config: writeServerConfig(t, server), credentials: filepath.Join(t.TempDir(), "credentials.json")}
+	f := watchFixture{server: server, hold: hold, held: held, config: writeServerConfig(t, server), credentials: filepath.Join(t.TempDir(), "credentials.json")}
 	f.login(t, "owner@example.test")
 	editConfig(t, f.config, func(cfg map[string]any) {
 		cfg["imap"].(map[string]any)["credentialCommand"] = []string{cat, f.credentials}
@@ -94,8 +106,8 @@ func (f watchFixture) count(verb string) int {
 // inboxWatch is a confirmed watch-inbox whose waits the test ends.
 type inboxWatch struct {
 	terminal, stderr syncBuffer
-	// background takes the terminal's foreground away. paused stalls the next
-	// terminal write for good, once stalled has reported it.
+	// background takes the terminal's foreground away. paused refuses terminal
+	// writes, as Ctrl-S does, and stalled reports the first refusal.
 	background, paused atomic.Bool
 	stalled            chan struct{}
 	cancel             context.CancelFunc
@@ -106,10 +118,14 @@ type inboxWatch struct {
 
 func (w *inboxWatch) Write(p []byte) (int, error) {
 	if w.paused.Load() {
-		w.stalled <- struct{}{}
-		select {}
+		select {
+		case w.stalled <- struct{}{}:
+		default:
+		}
+		return 0, syscall.EAGAIN
 	}
-	return w.terminal.Write(p)
+	// A terminal may take less than it is given.
+	return w.terminal.Write(p[:min(len(p), 64)])
 }
 
 func (w *inboxWatch) foreground() bool { return !w.background.Load() }
@@ -119,7 +135,7 @@ func (f watchFixture) start(t *testing.T) *inboxWatch {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	w := &inboxWatch{stalled: make(chan struct{}), cancel: cancel, waits: make(chan time.Duration, 1), ticks: make(chan time.Time), done: make(chan error, 1)}
+	w := &inboxWatch{stalled: make(chan struct{}, 1), cancel: cancel, waits: make(chan time.Duration, 1), ticks: make(chan time.Time), done: make(chan error, 1)}
 	go func() {
 		w.done <- runWatchInbox(ctx, []string{"--config", f.config}, terminalIO{strings.NewReader("yes\n"), w}, w.foreground, &w.stderr, func(wait time.Duration) <-chan time.Time {
 			w.waits <- wait
@@ -153,6 +169,16 @@ func (w *inboxWatch) tick(t *testing.T) {
 	}
 }
 
+// await waits for event, which the running check must reach.
+func (w *inboxWatch) await(t *testing.T, event <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-event:
+	case err := <-w.done:
+		t.Fatalf("watch ended early: %v", err)
+	}
+}
+
 // requireEnd requires the exact result, no further count and a stderr of only
 // content-free gate lines.
 func (w *inboxWatch) requireEnd(t *testing.T, want, counts string) {
@@ -170,49 +196,68 @@ func (w *inboxWatch) requireEnd(t *testing.T, want, counts string) {
 	}
 }
 
-// heldWatch is the installed command on a terminal, confirmed, with its
-// baseline check held by Bridge until release.
-type heldWatch struct {
-	cmd      *exec.Cmd
-	terminal *bytes.Buffer // complete once exited has reported
-	exited   chan error
-	release  func()
-}
-
-// startHeldWatch runs the command under shell, if any.
-func startHeldWatch(t *testing.T, shell ...string) heldWatch {
+// endHeldWatch confirms the installed command on a terminal, under shell if
+// any, and sends SIGTERM there while Bridge holds its baseline check. It
+// returns all the terminal showed and how the command ended.
+func endHeldWatch(t *testing.T, shell ...string) (string, error) {
 	t.Helper()
-	examined, released := make(chan struct{}), make(chan struct{})
-	server, err := testkit.Start(testkit.Options{Mode: testkit.ImplicitTLS, Stateful: &testkit.StatefulOptions{
-		Mailboxes:     []testkit.MailboxSeed{{Name: "INBOX"}},
-		BeforeExamine: func() { close(examined); <-released },
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = server.Close() })
-	h := heldWatch{terminal: new(bytes.Buffer), exited: make(chan error, 1), release: sync.OnceFunc(func() { close(released) })}
-	t.Cleanup(h.release)
+	f := newWatchFixture(t)
+	f.hold.Store(true)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	command := append(shell, executable, "watch-inbox", "--config", writeServerConfig(t, server))
-	h.cmd = setupTerminal(ctx, command[0], "yes\n", command[1:]...)
-	h.cmd.Env = append(os.Environ(), runMainEnv+"=1")
-	h.cmd.Stdout, h.cmd.Stderr = h.terminal, h.terminal
-	if err := h.cmd.Start(); err != nil {
+	command := append(shell, executable, "watch-inbox", "--config", f.config)
+	cmd := setupTerminal(ctx, command[0], "yes\n", command[1:]...)
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	var terminal bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &terminal, &terminal
+	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	go func() { h.exited <- h.cmd.Wait() }()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 	select {
-	case <-examined:
-	case err := <-h.exited:
-		t.Fatalf("watch-inbox ended before its baseline: %v, %q", err, h.terminal.String())
+	case <-f.held:
+	case err := <-exited:
+		t.Fatalf("watch-inbox ended before its baseline: %v, %q", err, terminal.String())
 	}
-	return h
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err = <-exited
+	return terminal.String(), err
+}
+
+// requireNoOutput sends the process's own stdout and stderr to a file until the
+// returned function restores them and requires that nothing was written.
+func requireNoOutput(t *testing.T) (restore func()) {
+	t.Helper()
+	output, err := os.Create(filepath.Join(t.TempDir(), "output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved [2]int
+	for i, fd := range []int{1, 2} {
+		if saved[i], err = unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	redirect := func(stdout, stderr int) {
+		if err := errors.Join(unix.Dup2(stdout, 1), unix.Dup2(stderr, 2)); err != nil {
+			t.Error(err)
+		}
+	}
+	redirect(int(output.Fd()), int(output.Fd()))
+	return func() {
+		redirect(saved[0], saved[1])
+		_, _, _ = unix.Close(saved[0]), unix.Close(saved[1]), output.Close()
+		if written, err := os.ReadFile(output.Name()); err != nil || len(written) != 0 {
+			t.Errorf("stdout and stderr = %q, %v; want nothing", written, err)
+		}
+	}
 }
 
 func TestInboxWatch(t *testing.T) {
@@ -235,16 +280,7 @@ func TestInboxWatch(t *testing.T) {
 			cfg["forward"] = map[string]any{"enabled": true, "smtpPort": smtp.Addr().(*net.TCPAddr).Port, "stateDir": filepath.Join(filepath.Dir(f.config), "forward")}
 		})
 
-		// Nothing may reach the process's own output either.
-		output, err := os.Create(filepath.Join(t.TempDir(), "output"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer output.Close()
-		stdout, stderr := os.Stdout, os.Stderr
-		os.Stdout, os.Stderr = output, output
-		defer func() { os.Stdout, os.Stderr = stdout, stderr }()
-
+		defer requireNoOutput(t)()
 		w := f.start(t)
 		for range 21 {
 			f.deliver(t, testkit.MessageSeed{})
@@ -275,9 +311,6 @@ func TestInboxWatch(t *testing.T) {
 
 		w.cancel()
 		w.requireEnd(t, "", counts)
-		if written, err := os.ReadFile(output.Name()); err != nil || len(written) != 0 {
-			t.Fatalf("watch wrote %q to stdout or stderr: %v", written, err)
-		}
 		if err := f.server.AssertReadOnlyCommands(); err != nil {
 			t.Fatal(err)
 		}
@@ -330,7 +363,8 @@ func TestInboxWatch(t *testing.T) {
 			})
 		}
 
-		// The command holds SIGINT, which Ctrl-C sends, and SIGTERM while it runs.
+		// The command holds these signals while it runs; Ctrl-C and Ctrl-Z send
+		// the first two.
 		signal := func(t *testing.T, signal syscall.Signal) {
 			t.Helper()
 			if err := syscall.Kill(os.Getpid(), signal); err != nil {
@@ -340,42 +374,70 @@ func TestInboxWatch(t *testing.T) {
 		for _, test := range []struct {
 			name, want string
 			// stop ends a waiting watch that has one entry left to count.
-			stop func(*testing.T, *inboxWatch)
-			// examines is how many checks run before the watch ends.
-			examines int
+			stop func(*testing.T, watchFixture, *inboxWatch)
+			// sent is every command from then on.
+			sent []string
 		}{
-			{"Cancel", "", func(t *testing.T, w *inboxWatch) { signal(t, syscall.SIGINT) }, 0},
-			{"Background", watchBackground, func(t *testing.T, w *inboxWatch) {
+			{"Cancel", "", func(t *testing.T, _ watchFixture, w *inboxWatch) { signal(t, syscall.SIGINT) }, []string{"LOGOUT"}},
+			{"Suspend", watchBackground, func(t *testing.T, _ watchFixture, w *inboxWatch) { signal(t, syscall.SIGTSTP) }, []string{"LOGOUT"}},
+			{"Background", watchBackground, func(t *testing.T, _ watchFixture, w *inboxWatch) {
 				w.background.Store(true)
 				w.tick(t)
-			}, 0},
-			{"Stalled", "", func(t *testing.T, w *inboxWatch) {
+			}, []string{"LOGOUT"}},
+			// Resumed in the background, a check reads nothing more.
+			{"BackgroundCheck", watchBackground, func(t *testing.T, f watchFixture, w *inboxWatch) {
+				f.hold.Store(true)
+				w.tick(t)
+				w.await(t, f.held)
+				w.background.Store(true)
+				signal(t, syscall.SIGCONT)
+			}, []string{"EXAMINE"}},
+			{"Stalled", "", func(t *testing.T, _ watchFixture, w *inboxWatch) {
 				w.paused.Store(true)
 				w.tick(t)
-				select {
-				case <-w.stalled:
-				case err := <-w.done:
-					t.Fatalf("watch ended early: %v", err)
-				}
+				w.await(t, w.stalled)
 				signal(t, syscall.SIGTERM)
-			}, 1},
+			}, []string{"EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}},
+			{"StalledBackground", watchBackground, func(t *testing.T, _ watchFixture, w *inboxWatch) {
+				w.paused.Store(true)
+				w.tick(t)
+				w.await(t, w.stalled)
+				w.background.Store(true)
+			}, []string{"EXAMINE", "UID SEARCH", "UID FETCH", "LOGOUT"}},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				f := newWatchFixture(t)
 				w := f.start(t)
 				f.deliver(t, testkit.MessageSeed{})
-				before, examines := len(f.server.Commands()), f.count("EXAMINE")
-				test.stop(t, w)
+				before := len(f.server.Commands())
+				test.stop(t, f, w)
 				w.requireEnd(t, test.want, "")
-				after := f.server.Commands()[before:]
-				if got := f.count("EXAMINE") - examines; got != test.examines {
-					t.Fatalf("%d checks before the end, want %d", got, test.examines)
+				var sent []string
+				for _, command := range f.server.Commands()[before:] {
+					sent = append(sent, testkit.ParseTranscriptCommand(command).Verb)
 				}
-				if test.examines == 0 && len(after) != 1 || len(after) == 0 || testkit.ParseTranscriptCommand(after[len(after)-1]).Verb != "LOGOUT" {
-					t.Fatalf("commands before the end = %+v, want a final LOGOUT", after)
+				if !slices.Equal(sent, test.sent) {
+					t.Fatalf("commands = %q, want %q", sent, test.sent)
 				}
 			})
 		}
+
+		// The real descriptor must refuse a write it cannot take, as a paused
+		// terminal or this full pipe does, for the foreground to be checked again.
+		t.Run("Paused", func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			defer time.AfterFunc(10*time.Second, func() { _ = reader.Close() }).Stop()
+			checks := 0
+			err = writeTerminal(t.Context(), watchTerminal{writer, int(writer.Fd())}, func() bool { checks++; return checks < 4 }, strings.Repeat("x", 1<<20))
+			if err != errWatchBackground {
+				t.Fatalf("paused write = %v, want %v", err, errWatchBackground)
+			}
+			_ = reader.Close()
+		})
 	})
 
 	t.Run("Consent", func(t *testing.T) {
@@ -421,11 +483,28 @@ func TestInboxWatch(t *testing.T) {
 			}
 		}
 
+		// Started with & by a job-control shell, it leaves the terminal alone.
+		sh, err := exec.LookPath("sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		refusal := filepath.Join(t.TempDir(), "stderr")
+		cmd = setupTerminal(ctx, sh, "yes\n", "-c", `set -m; "$@" 2>"$0" & wait $!`, refusal, cmd.Path, "watch-inbox", "--config", f.config)
+		cmd.Env = append(os.Environ(), runMainEnv+"=1")
+		shown, err := cmd.Output()
+		written, _ := os.ReadFile(refusal)
+		requireRefused(err, string(written), watchBackground)
+		if strings.Contains(string(shown), "watch-inbox") {
+			t.Fatalf("a background watch-inbox showed %q", shown)
+		}
+
 		// Canceling leaves an unanswered prompt, and one stalled on its way out.
 		silent, typist := io.Pipe()
 		defer typist.Close()
 		for _, paused := range []bool{false, true} {
-			w := &inboxWatch{stalled: make(chan struct{})}
+			w := &inboxWatch{stalled: make(chan struct{}, 1)}
 			w.paused.Store(paused)
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
@@ -445,17 +524,13 @@ func TestInboxWatch(t *testing.T) {
 	// The installed command starts a baseline on a yes, and SIGTERM cancels
 	// that check while Bridge holds its reply.
 	t.Run("Consent/Yes", func(t *testing.T) {
-		held := startHeldWatch(t)
-		if err := held.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		if err := <-held.exited; err != nil {
-			t.Fatalf("SIGTERM = %v, %q", err, held.terminal.String())
+		if terminal, err := endHeldWatch(t); err != nil {
+			t.Fatalf("SIGTERM = %v, %q", err, terminal)
 		}
 	})
 
-	// A shell that suspends the installed command and resumes it in the
-	// background, as Ctrl-Z and bg do, gets an error rather than a count.
+	// A shell that stops the installed command and resumes it in the background
+	// ends it while Bridge still holds its check.
 	t.Run("Stop/Shell", func(t *testing.T) {
 		const shell = `
 import os, signal, sys
@@ -464,7 +539,6 @@ def background(*_):
     os.waitpid(job, os.WUNTRACED)
     os.tcsetpgrp(0, os.getpgrp())
     os.kill(job, signal.SIGCONT)
-    open(sys.argv[1], "x").close()
 signal.signal(signal.SIGTERM, background)
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
 job = os.fork()
@@ -472,7 +546,7 @@ if job == 0:
     os.setpgid(0, 0)
     os.tcsetpgrp(0, os.getpgrp())
     signal.signal(signal.SIGTTOU, signal.SIG_DFL)
-    os.execv(sys.argv[2], sys.argv[2:])
+    os.execv(sys.argv[1], sys.argv[1:])
 _, status = os.waitpid(job, 0)
 sys.exit(os.waitstatus_to_exitcode(status))
 `
@@ -480,15 +554,8 @@ sys.exit(os.waitstatus_to_exitcode(status))
 		if err != nil {
 			t.Fatal(err)
 		}
-		marker := filepath.Join(t.TempDir(), "backgrounded")
-		held := startHeldWatch(t, python, "-I", "-c", shell, marker)
-		if err := held.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		waitForMarker(t, marker)
-		held.release()
-		err = <-held.exited
-		if terminal := held.terminal.String(); !isExitCode(err, 1, new(*exec.ExitError)) || !strings.Contains(terminal, "croton-mcp: "+watchBackground) {
+		terminal, err := endHeldWatch(t, python, "-I", "-c", shell)
+		if !isExitCode(err, 1, new(*exec.ExitError)) || !strings.Contains(terminal, "croton-mcp: "+watchBackground) {
 			t.Fatalf("background watch = %v, %q", err, terminal)
 		}
 	})
