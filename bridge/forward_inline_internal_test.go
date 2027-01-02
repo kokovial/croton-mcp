@@ -13,7 +13,8 @@ import (
 // TestRichInline covers which reference to a picture formattedHTML accepts and
 // how encodePicture writes one again.
 func TestRichInline(t *testing.T) {
-	const source, kept = "logo+1@Sender.test", `<img src="cid:new@croton.invalid" alt="Image">`
+	const pictureID, draftID = "logo+1@Sender.test", "new@croton.invalid"
+	const kept = `<img src="cid:` + draftID + `" alt="Image">`
 
 	// The img keeps no attribute of its own, no link around it and no other
 	// picture, and shows as [Image] in the text.
@@ -25,7 +26,7 @@ func TestRichInline(t *testing.T) {
 			{"link", `<a href="https://link.test/x"><img src="cid:logo+1@Sender.test"></a> Shop`, kept + " Shop", "[Image] Shop"},
 			{"comment", `a<!-- cid:logo+1@Sender.test --><img src="cid:logo+1@Sender.test">`, "a" + kept, "a[Image]"},
 		} {
-			formatted, err := formattedHTML(t.Context(), tc.source, true, source, "new@croton.invalid")
+			formatted, err := formattedHTML(t.Context(), tc.source, true, pictureID, draftID)
 			if err != nil || formatted != tc.html {
 				t.Errorf("%s: HTML = %q, %v, want %q", tc.name, formatted, err, tc.html)
 				continue
@@ -50,7 +51,7 @@ func TestRichInline(t *testing.T) {
 			"longer address":   `a<img src="cid:logo+1@Sender.test.more">`,
 			"no text":          img,
 		} {
-			if formatted, err := formattedHTML(t.Context(), source, false, "logo+1@Sender.test", "new@croton.invalid"); CodeOf(err) != CodeUnsupported || formatted != "" {
+			if formatted, err := formattedHTML(t.Context(), source, false, pictureID, draftID); CodeOf(err) != CodeUnsupported || formatted != "" {
 				t.Errorf("%s: HTML = %q, %v, want %s", name, formatted, err, CodeUnsupported)
 			}
 		}

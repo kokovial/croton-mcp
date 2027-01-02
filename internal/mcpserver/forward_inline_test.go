@@ -27,8 +27,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"golang.org/x/net/html"
 )
 
 const (
@@ -38,6 +36,8 @@ const (
 
 	logoHTML      = `<p>Acme</p><img src="cid:logo@sender.test">`
 	relatedHeader = "Content-Type: multipart/related; type=\"text/html\"; boundary=r\r\n"
+	mixedHeader   = "Content-Type: multipart/mixed; boundary=mixed\r\n"
+	pdfStructure  = `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)`
 	logoHeader    = "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <logo@sender.test>\r\n"
 )
 
@@ -200,7 +200,7 @@ func TestRichInline(t *testing.T) {
 	keep := map[string]any{"keepInline": true}
 	crlf := func(text string) string { return strings.ReplaceAll(text, "\n", "\r\n") }
 	quoteHTML := func(notice string) string {
-		return strings.ReplaceAll(html.EscapeString(notice+"\n"+forwardQuote("")), "\n", "<br>\r\n")
+		return normalHTML(crlf(notice + "\n" + forwardQuote("")))
 	}
 
 	// A newsletter keeps its table and its logo, pixel for pixel, and nothing
@@ -282,7 +282,7 @@ func TestRichInline(t *testing.T) {
 		// An inline picture has no part ID, so list it as an attachment first.
 		f.set(strings.Replace(structure, `("inline"`, `("attachment"`, 1), "1.1", logoHTML, "1.2", "2")
 		f.locked(func() { f.bodies = map[string]string{"1.2": encoded, "2": file} })
-		f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/mixed; boundary=mixed\r\n", "1.MIME": relatedHeader, "1.1.MIME": richHTMLHeader,
+		f.setMIME(map[string]string{"HEADER": mixedHeader, "1.MIME": relatedHeader, "1.1.MIME": richHTMLHeader,
 			"1.2.MIME": strings.Replace(logoHeader, "png", "jpeg; name=acme.jpg", 1) + "Content-Disposition: inline; filename=acme.jpg\r\n", "2.MIME": fileFields("application/pdf", "filename=receipt.pdf")})
 		ids := f.partIDs(t)
 		if len(ids) != 2 {
@@ -322,7 +322,6 @@ func TestRichInline(t *testing.T) {
 	// hold nothing else. A related body need not declare its type.
 	t.Run("Layouts", func(t *testing.T) {
 		f, session := richFixture(t)
-		const mixedHeader, pdf = "Content-Type: multipart/mixed; boundary=mixed\r\n", `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)`
 		encoded := wrappedBase64(encodedPNG(t))
 		related := strings.Replace(relatedStructure(htmlStructure(logoHTML), pictureStructure("png", `"<logo@sender.test>"`, "NIL", len(encoded))), `"type" "text/html" `, "", 1)
 		relatedMIME := strings.Replace(relatedHeader, " type=\"text/html\";", "", 1)
@@ -332,7 +331,7 @@ func TestRichInline(t *testing.T) {
 			fields                                         map[string]string
 		}{
 			{"related alone in mixed", multiStructure("mixed", related), "1.1", "1.2", inlineNotice, 0, map[string]string{"HEADER": mixedHeader, "1.MIME": relatedMIME}},
-			{"pair before a file", multiStructure("mixed", multiStructure("alternative", plainStructure("Hello"), related), pdf), "1.2.1", "1.2.2", inlinePairNotice, 1,
+			{"pair before a file", multiStructure("mixed", multiStructure("alternative", plainStructure("Hello"), related), pdfStructure), "1.2.1", "1.2.2", inlinePairNotice, 1,
 				map[string]string{"HEADER": mixedHeader, "1.MIME": "Content-Type: multipart/alternative; boundary=pair\r\n", "1.1.MIME": plainMIME, "1.2.MIME": relatedMIME}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -375,7 +374,7 @@ func TestRichInline(t *testing.T) {
 			{"no picture", page},
 			{"no picture in the pair", multiStructure("alternative", plainStructure("Hello"), page)},
 			{"picture beside the HTML", multiStructure("mixed", page, logo)},
-			{"related after a file", multiStructure("mixed", `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)`, relatedStructure(page, logo))},
+			{"related after a file", multiStructure("mixed", pdfStructure, relatedStructure(page, logo))},
 			{"related alone in the alternative", multiStructure("alternative", relatedStructure(page, logo))},
 			{"text after the pair", multiStructure("mixed", pair, plainStructure("Hello"))},
 			{"pair in related", relatedStructure(multiStructure("alternative", plainStructure("Hello"), page), logo)},
