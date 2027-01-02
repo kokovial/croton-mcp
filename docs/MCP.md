@@ -3011,7 +3011,7 @@ settings. It never changes the source message.
 | `from` (optional) | the draft's From when it is not the login, under the `create_draft` `from` rules |
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
-| `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); omit it or give `false` to refuse such a message, with [`html_only`](#html_only) when only the conversion is missing |
+| `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); without it or `preserveHtml`, such a message is refused, with [`html_only`](#html_only) when only the conversion is missing; the two cannot both be `true` |
 | `preserveHtml` (optional) | `true` to save such a message with [its tables and basic formatting kept](#formatted-receipts) instead; it cannot be `true` together with `convertHtml`, and omitting it or giving `false` changes nothing |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
@@ -3041,8 +3041,8 @@ quoted plain text under the `prepare_forward` forwarded-message header with
 the From, declared Date and first Subject, and the subject is `Fwd: ` and
 that Subject. The rendered subject may be at most 512 bytes and the text with
 its quote at most 16 384 bytes, counting each line end as LF, as
-[`send_draft`](#send_draft) takes them; a larger one returns
-`bounds_exceeded` before any `APPEND`.
+[`send_draft`](#send_draft) takes them for a draft saved without
+`preserveHtml`; a larger one returns `bounds_exceeded` before any `APPEND`.
 
 #### HTML-only mail
 
@@ -3107,7 +3107,8 @@ files, at least one. Any other message returns `unsupported`, including one
 that also has a plain body, and is never saved as plain text instead. The
 consent, `partIds`, size, header, decoding, nesting, control-character and
 no-text rules of `convertHtml` apply, and nothing the HTML names is fetched
-or run.
+or run. Here characters with no visible form, such as zero-width spaces, also
+count as no text.
 
 This line stands above the forwarded-message header in both versions:
 
@@ -3171,7 +3172,8 @@ the forwarded message, when Bridge's own reply to the `APPEND` reports it:
 
 Pass it to [`get_message`](#get_message) to reopen exactly that draft, even
 among other forwards with the same subject, and compare its saved quote and
-files before asking for separate approval to send. When Bridge reports no
+files before asking for separate approval to send. Only the user sends a
+draft saved with `preserveHtml`, in Proton. When Bridge reports no
 usable ID, and after `not_saved` or `unknown`, the result keeps its outcome and
 omissions without one; that is never a reason to save again, so search
 Drafts instead. The ID shows neither that the draft has synced to Proton nor

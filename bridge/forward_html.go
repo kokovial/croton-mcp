@@ -30,25 +30,41 @@ func forwardHTML(source string) (string, error) {
 // formattedHTML rebuilds the complete decoded HTML source, offline, from a
 // fixed list of elements. It writes every tag itself and the source's text
 // escaped, and no attribute but a small colspan or rowspan. Like forwardHTML,
-// it keeps text that CSS would hide. More than MaxForwardMIMEBytes is refused.
+// it keeps text that CSS would hide. More than MaxForwardMIMEBytes is refused,
+// and so is a result whose text has no visible character.
 func formattedHTML(source string) (string, error) {
 	document, err := html.Parse(strings.NewReader(strings.TrimPrefix(source, "\ufeff")))
 	if err != nil {
 		return "", errorCode(CodeUnsupported)
 	}
-	var out strings.Builder
+	var out forwardFormatter
 	formatNode(&out, document, false)
 	if out.Len() > MaxForwardMIMEBytes {
 		return "", errorCode(CodeBoundsExceeded)
 	}
+	if !out.visible {
+		return "", errorCode(CodeUnsupported)
+	}
 	return out.String(), nil
+}
+
+type forwardFormatter struct {
+	strings.Builder
+	visible bool
+}
+
+// visibleRune excludes spaces, controls and the characters that Unicode gives
+// no glyph, such as zero-width spaces, which pad mail that shows only images.
+func visibleRune(r rune) bool {
+	return unicode.IsGraphic(r) && !unicode.IsSpace(r) && r != '\u2800' &&
+		!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 var spaceControls = strings.NewReplacer("\v", " ", "\f", " ", "\r", " ", "\u0085", " ")
 
 // formatNode writes nothing more once out is over the limit: misnested source
 // can parse into a far larger tree.
-func formatNode(out *strings.Builder, node *html.Node, pre bool) {
+func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
 	if out.Len() > MaxForwardMIMEBytes {
 		return
 	}
@@ -61,6 +77,7 @@ func formatNode(out *strings.Builder, node *html.Node, pre bool) {
 			// can name here, so the text check never sees them.
 			text = spaceControls.Replace(text)
 		}
+		out.visible = out.visible || strings.ContainsFunc(text, visibleRune)
 		out.WriteString(html.EscapeString(text))
 		return
 	case html.ElementNode:
@@ -111,7 +128,7 @@ func isCaption(node *html.Node) bool {
 	return node.Type == html.ElementNode && node.Data == "caption"
 }
 
-func writeSpans(out *strings.Builder, cell *html.Node) {
+func writeSpans(out *forwardFormatter, cell *html.Node) {
 	for _, name := range []string{"colspan", "rowspan"} {
 		index := slices.IndexFunc(cell.Attr, func(attr html.Attribute) bool { return attr.Key == name })
 		if index < 0 {

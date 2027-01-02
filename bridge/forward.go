@@ -107,9 +107,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return err
 		}
 
-		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML || preserveHTML, sections, approved)
+		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, preserveHTML, sections, approved)
 		if !convertHTML && !preserveHTML && CodeOf(err) == CodeUnsupported {
-			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, sections, approved); convertErr == nil {
+			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, false, sections, approved); convertErr == nil {
 				return errorCode(CodeHTMLOnly)
 			}
 		}
@@ -118,9 +118,6 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		}
 
 		section := plan.section
-		if preserveHTML && section.source != TextSourceHTML {
-			return errorCode(CodeUnsupported)
-		}
 		// Reserve one octet in both read budgets to detect an underdeclared section.
 		if uint64(section.size) >= uint64(min(bounds.MaxBodyBytes, MaxForwardMIMEBytes)) {
 			return errPreflightBounds
@@ -190,10 +187,14 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 
 // selectForward selects from structure the text section to forward and the
 // attachment leaves at sections, and refuses an omission without textOnly.
-func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
-	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML}
+// With preserveHTML, any section but HTML is refused before a leaf is sized.
+func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML, preserveHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
+	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML}
 	if err := plan.visit(structure, nil, ""); err != nil {
 		return nil, nil, err
+	}
+	if preserveHTML && (plan.section == nil || plan.section.source != TextSourceHTML) {
+		return nil, nil, errorCode(CodeUnsupported)
 	}
 	leaves, err := plan.selectFiles(structure, bounds, sections, approved)
 	if err != nil {

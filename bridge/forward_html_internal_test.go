@@ -36,6 +36,19 @@ func TestRichReceipt(t *testing.T) {
 		}
 	})
 
+	// Spaces, controls and characters without a glyph are no text, even where
+	// the text converter adds a list marker, but any visible one is.
+	t.Run("Visible", func(t *testing.T) {
+		for _, source := range []string{"<p>&#8203;</p>", `<img src="x">&zwnj;&nbsp;&#847;&shy;&#65279;`, "<ul><li>&#8203;</ul>", "<pre>&#8205;</pre>", "&#12644;&#65039;&#10240;", "&#8203;<textarea>a</textarea>"} {
+			if formatted, err := formattedHTML(source); CodeOf(err) != CodeUnsupported || formatted != "" {
+				t.Errorf("%q: HTML = %q, %v, want %s", source, formatted, err, CodeUnsupported)
+			}
+		}
+		if formatted, err := formattedHTML("<p>&#8203;€</p>"); err != nil || formatted != "<p>\u200b€</p>" {
+			t.Errorf("visible text: HTML = %q, %v", formatted, err)
+		}
+	})
+
 	// The size is that of the rebuilt HTML, which implied end tags and
 	// misnested source can make far larger than the source.
 	t.Run("Limit", func(t *testing.T) {

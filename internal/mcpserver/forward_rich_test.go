@@ -208,6 +208,7 @@ func TestRichReceipt(t *testing.T) {
 	t.Run("Refuse", func(t *testing.T) {
 		f, session := local(t)
 		const body, empty = "<p>Receipt</p>", `<img src="x" alt="a"><textarea>1</textarea><p> &nbsp;</p>`
+		const padded = `<img src="x"><p>&#8203;</p>`
 		structure := func(body string) string { return textStructure("html", "8bit", utf8Params, len(body)) }
 		const image = `("image" "png" NIL "<logo@sender.test>" NIL "base64" 420 NIL ("inline" NIL) NIL NIL)`
 		const pdf = `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)`
@@ -223,6 +224,7 @@ func TestRichReceipt(t *testing.T) {
 			{"HTML then plain", multiStructure("mixed", structure(body), plainStructure("Hello")), "", body, structureRead},
 			{"related", fmt.Sprintf(`(%s %s "related" ("type" "text/html" "boundary" "r") NIL NIL NIL)`, structure(body), image), "", body, structureRead},
 			{"no text", structure(empty), richHTMLHeader, empty, wholeRead(empty)},
+			{"only zero-width text", structure(padded), richHTMLHeader, padded, wholeRead(padded)},
 			{"control reference", structure("<p>a&#27;b</p>"), richHTMLHeader, "<p>a&#27;b</p>", wholeRead("<p>a&#27;b</p>")},
 			{"charset mismatch", structure(body), strings.Replace(richHTMLHeader, "utf-8", "iso-8859-1", 1), body, header},
 			{"transfer mismatch", structure(body), strings.Replace(richHTMLHeader, "8bit", "base64", 1), body, header},
@@ -235,6 +237,20 @@ func TestRichReceipt(t *testing.T) {
 				f.requireNoAppend(t, tc.reads)
 			})
 		}
+
+		// A plain body is refused before a selected file is found too large.
+		t.Run("plain before an oversized file", func(t *testing.T) {
+			encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)))
+			f.locked(func() {
+				f.structure = strings.Replace(f.structure, fmt.Sprintf(`"base64" %d `, len(encoded[0])), fmt.Sprintf(`"base64" %d `, bridge.MaxDraftMIMEBytes+1), 1)
+			})
+			args := map[string]any{"partIds": ids}
+			requireToolError(t, save(t, f, session, args), errUnsupported)
+			f.requireNoAppend(t, structureRead)
+			args["preserveHtml"] = false
+			requireToolError(t, save(t, f, session, args), errBoundsExceeded)
+			f.requireNoAppend(t, structureRead)
+		})
 	})
 
 	// The plain part keeps its 16,384-byte limit, with each line end as LF,
@@ -295,6 +311,14 @@ func TestRichReceipt(t *testing.T) {
 	// file nor the grants that returnId needs.
 	t.Run("Access", func(t *testing.T) {
 		f, session := local(t)
+		for _, convert := range []bool{false, true} {
+			requireForwardOutcome(t, save(t, f, session, map[string]any{"preserveHtml": false, "convertHtml": convert}), "accepted", 0, 0)
+			literal, _ := f.requirePartsAppend(t, plainSourceRead)
+			if text := plainDraftText(t, literal); text != strings.ReplaceAll(forwardQuote("Hello"), "\n", "\r\n") {
+				t.Fatalf("convertHtml %t: text = %q, want the plain quote alone", convert, text)
+			}
+		}
+
 		const body = "<p>Receipt</p>"
 		serve(f, body)
 		requireToolError(t, save(t, f, session, map[string]any{"preserveHtml": false}), errHTMLOnly)
