@@ -136,12 +136,13 @@ func (reader *parseReader) Read(buffer []byte) (int, error) {
 	for i := range min(open.Len(), 2) {
 		reader.work += open.Index(i).Elem().FieldByName("Attr").Len()
 	}
+	if reader.links != nil {
+		reader.followLinks()
+	}
+	// The last read adds work too, and no later one would refuse it.
 	if reader.work > maxParseWork {
 		reader.err = errorCode(CodeBoundsExceeded)
 		return 0, reader.err
-	}
-	if reader.links != nil {
-		reader.followLinks()
 	}
 	rest := reader.source[reader.offset:]
 	if rest == "" {

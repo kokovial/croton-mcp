@@ -314,6 +314,15 @@ func TestRichLinks(t *testing.T) {
 				t.Errorf("%.40q: %d bytes, %v, want bounds_exceeded", source, len(formatted), err)
 			}
 		}
+		// Each search here goes through 485 open elements, and the one after the
+		// last tag counts as well. The anchor itself adds 2.
+		last := (maxParseWork - 2) / 485
+		for tags, code := range map[int]string{last - 1: "", last: CodeBoundsExceeded} {
+			source := divs + `<table><tr><td><a href="https://link.test/a">Shop</td>` + strings.Repeat("</x>", tags)
+			if formatted, err := formattedHTML(t.Context(), source, true); CodeOf(err) != code {
+				t.Errorf("%d end tags: %d bytes, %v, want code %q", tags, len(formatted), err, code)
+			}
+		}
 		links := strings.Repeat(`<a href="https://link.test/a">Shop</a>`, 3000)
 		if formatted, err := formattedHTML(t.Context(), divs+links, true); err != nil || strings.Count(formatted, "<a ") != 3000 {
 			t.Errorf("nested links: %d bytes, %v", len(formatted), err)
