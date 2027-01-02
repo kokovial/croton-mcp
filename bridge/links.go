@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"context"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -143,13 +144,17 @@ func (links *linkCollector) result() ([]LinkHost, LinkStatus) {
 // complete tokens followed by a sentinel template element carrying a random
 // nonce the sender cannot write. The anchors enclosing the sentinel were
 // still open where source was cut, so their captions may be cut and they are
-// skipped. Without the sentinel no anchor is listed.
-func (links *linkCollector) collectCut(source string) {
+// skipped. Without the sentinel, or when parseHTML refuses source, no anchor
+// is listed. The only error is that of ctx ending.
+func (links *linkCollector) collectCut(ctx context.Context, source string) error {
 	links.partial = true
 	nonce := strconv.FormatUint(rand.Uint64(), 36)
-	document, err := html.Parse(strings.NewReader(source[:completeTokens(source)] + `<template data-croton-cut="` + nonce + `"></template>`))
+	document, err := parseHTML(ctx, source[:completeTokens(source)]+`<template data-croton-cut="`+nonce+`"></template>`)
+	if code := CodeOf(err); code == CodeBoundsExceeded || code == CodeUnsupported {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 
 	var sentinel *html.Node
@@ -159,7 +164,7 @@ func (links *linkCollector) collectCut(source string) {
 		}
 	}
 	if sentinel == nil {
-		return
+		return nil
 	}
 
 	links.open = make(map[*html.Node]bool)
@@ -169,6 +174,7 @@ func (links *linkCollector) collectCut(source string) {
 		}
 	}
 	walkHTML(document, nil, links)
+	return nil
 }
 
 // completeTokens returns the length of source's longest prefix of whole

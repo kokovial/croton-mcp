@@ -157,13 +157,21 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		var formatted string
 		if converted {
 			if preserveHTML {
-				if formatted, err = formattedHTML(ctx, body, keepLinks); err != nil {
-					return err
-				}
+				formatted, err = formattedHTML(ctx, body, keepLinks)
 				body = formatted
 			}
+			if err == nil {
+				body, err = forwardHTML(ctx, body)
+			}
+			// The section is already read, so the session stays usable.
+			if CodeOf(err) == CodeBoundsExceeded {
+				return errPreflightBounds
+			}
+			if err != nil {
+				return err
+			}
 			// A character reference can still name a control.
-			if body, err = forwardHTML(body); err != nil || strings.ContainsFunc(body, forwardControl) {
+			if strings.ContainsFunc(body, forwardControl) {
 				return errorCode(CodeUnsupported)
 			}
 		}

@@ -1,9 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -104,6 +106,42 @@ func TestLoadFailsClosed(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "xxxx") || strings.Contains(err.Error(), "prompts") {
 				t.Fatalf("error leaks file contents: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadHook(t *testing.T) {
+	t.Parallel()
+
+	// 32 bytes of 0xfb encode to a key that needs the standard alphabet.
+	key := strings.Repeat("+/v7", 10) + "+/s="
+	for _, port := range []string{"1024", "65535"} {
+		loaded, err := LoadHook(writeConfig(t, `{"port":`+port+`,"key":"`+key+`"}`))
+		if err != nil || strconv.Itoa(loaded.Port) != port || !bytes.Equal(loaded.Key, bytes.Repeat([]byte{0xfb}, 32)) {
+			t.Fatalf("LoadHook = port %d and a key of %d bytes, %v; want port %s", loaded.Port, len(loaded.Key), err, port)
+		}
+	}
+
+	for name, contents := range map[string]string{
+		"no port":           `{"key":"` + key + `"}`,
+		"no key":            `{"port":8788}`,
+		"privileged port":   `{"port":1023,"key":"` + key + `"}`,
+		"port too high":     `{"port":65536,"key":"` + key + `"}`,
+		"text port":         `{"port":"8788","key":"` + key + `"}`,
+		"short key":         `{"port":8788,"key":"` + strings.Repeat("+/v7", 10) + `+w=="}`,
+		"long key":          `{"port":8788,"key":"` + strings.Repeat("+/v7", 11) + `"}`,
+		"unpadded key":      `{"port":8788,"key":"` + strings.TrimSuffix(key, "=") + `"}`,
+		"URL-safe key":      `{"port":8788,"key":"` + strings.Repeat("-_v7", 10) + `-_s="}`,
+		"line break in key": `{"port":8788,"key":"` + key + `\n"}`,
+		"stray bits in key": `{"port":8788,"key":"` + strings.Repeat("+/v7", 10) + `+/t="}`,
+		"host":              `{"port":8788,"key":"` + key + `","host":"127.0.0.1"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if loaded, err := LoadHook(writeConfig(t, contents)); err != ErrConfigInvalid || loaded.Port != 0 || loaded.Key != nil {
+				t.Fatalf("LoadHook error = %v, want %v and no hook", err, ErrConfigInvalid)
 			}
 		})
 	}

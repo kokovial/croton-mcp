@@ -18,12 +18,12 @@ import (
 
 // forwardHTML renders the complete decoded HTML source as text, offline and
 // without truncation. It keeps text that CSS would hide, but no attribute, so
-// no link address, image source or alternative text. Source that shows no
-// text at all is refused.
-func forwardHTML(source string) (string, error) {
-	document, err := html.Parse(strings.NewReader(strings.TrimPrefix(source, "\ufeff")))
+// no link address, image source or alternative text. Source that parseHTML
+// refuses or that shows no text at all is refused.
+func forwardHTML(ctx context.Context, source string) (string, error) {
+	document, err := parseHTML(ctx, strings.TrimPrefix(source, "\ufeff"))
 	if err != nil {
-		return "", errorCode(CodeUnsupported)
+		return "", err
 	}
 	var out forwardRenderer
 	out.render(document, false)
@@ -40,19 +40,18 @@ func forwardHTML(source string) (string, error) {
 // attribute and in brackets after it, source with a forwardControl outside an
 // href of an anchor is refused, and text loses its directionControls, which
 // could show an address reversed. Like forwardHTML, it keeps text that CSS
-// would hide. More than MaxForwardMIMEBytes is refused, and so are source
-// that takes more than maxParseWork to parse and a result whose text has no
-// visible character. Parsing stops when ctx ends.
+// would hide. More than MaxForwardMIMEBytes is refused, and so are source that
+// parse refuses and a result whose text has no visible character.
 func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, error) {
 	reader := &parseReader{ctx: ctx, source: strings.TrimPrefix(source, "\ufeff")}
 	if keepLinks {
 		reader.links = map[*html.Node]bool{}
 	}
-	document, err := html.ParseWithOptions(reader, reader.option())
-	if reader.err != nil {
-		return "", reader.err
+	document, err := reader.parse()
+	if err != nil {
+		return "", err
 	}
-	if err != nil || keepLinks && countControls(reader.source) != reader.controls {
+	if keepLinks && countControls(reader.source) != reader.controls {
 		return "", errorCode(CodeUnsupported)
 	}
 	out := forwardFormatter{links: reader.links}
@@ -66,11 +65,30 @@ func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, 
 	return out.String(), nil
 }
 
+// parseHTML parses source as parse does, without following its links.
+func parseHTML(ctx context.Context, source string) (*html.Node, error) {
+	return (&parseReader{ctx: ctx, source: source}).parse()
+}
+
+// parse parses all sender HTML, offline. Source that takes more than
+// maxParseWork returns CodeBoundsExceeded, and source the parser refuses
+// CodeUnsupported. Parsing stops when ctx ends, with that end's own code.
+func (reader *parseReader) parse() (*html.Node, error) {
+	document, err := html.ParseWithOptions(reader, reader.option())
+	if reader.err != nil {
+		return nil, reader.err
+	}
+	if err != nil {
+		return nil, errorCode(CodeUnsupported)
+	}
+	return document, nil
+}
+
 // maxParseWork limits the elements and attributes that the parser may copy.
 // Ordinary mail leaves few elements open and stays far below it.
 const maxParseWork = 1 << 19
 
-// parseReader gives html.Parse its source one tag at a time and stops it when
+// parseReader gives the parser its source one tag at a time and stops it when
 // ctx ends or its work passes maxParseWork. The parser copies each formatting
 // element left open, with its attributes, into every later block, and goes
 // through those of html and body again at each such tag. It reads on only once
