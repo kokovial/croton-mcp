@@ -25,8 +25,9 @@ type arrivalsPage struct {
 		Subject           string `json:"subject"`
 		MetadataTruncated bool   `json:"metadataTruncated"`
 	} `json:"messages"`
-	Truncated  bool   `json:"truncated"`
-	NextCursor string `json:"nextCursor"`
+	Truncated                bool   `json:"truncated"`
+	NextCursor               string `json:"nextCursor"`
+	SenderCoverageIncomplete bool   `json:"senderCoverageIncomplete"`
 }
 
 func arrivalsInbox() *testkit.StatefulOptions {
@@ -136,7 +137,7 @@ func checkSender(t *testing.T, session *mcp.ClientSession, args map[string]any, 
 
 // checkIDs calls check_inbox_arrivals as given, then with idsOnly, and requires
 // the second to return exactly the IDs of the first, in order, beside the same
-// page fields. It returns the first page.
+// page fields, so the cursor of the returned first page is the second's too.
 func checkIDs(t *testing.T, session *mcp.ClientSession, args map[string]any) arrivalsPage {
 	t.Helper()
 	ordinary := callTool(t, session, checkInboxArrivalsTool, args)
@@ -752,16 +753,45 @@ func TestInboxArrivals(t *testing.T) {
 		requireHeaderReads(t, server)
 	})
 
-	// The output cap shortens the ordinary page before its IDs are taken.
-	t.Run("IDsShrink", func(t *testing.T) {
+	// The output cap shortens the ordinary page before its IDs are taken, so
+	// following the idsOnly cursor examines every arrival once, through a first
+	// page with no match.
+	t.Run("IDsResume", func(t *testing.T) {
 		server, adapter := startIntegrationAdapter(t, testkit.Options{Stateful: arrivalsInbox()}, bridge.BoundsPatch{MaxHeaderBytes: bridge.Int(65536), MaxOutputBytes: bridge.Int(400000)})
 		session := connectTestClient(t, Options{Mail: adapter})
 		cursor := checkArrivals(t, session, map[string]any{}).NextCursor
-		for range 6 {
-			deliver(t, server, "Synthetic arrival "+strings.Repeat("s", 30000))
+
+		padding := strings.Repeat("s", 30000)
+		senderless := deliverBody(t, server, senderlessBody("Synthetic senderless "+padding))
+		want := []uint32{senderless}
+		for range 4 {
+			want = append(want, deliver(t, server, "Synthetic unrelated "+padding))
 		}
-		if page := checkIDs(t, session, map[string]any{"cursor": cursor, "limit": 6}); len(page.Messages) == 0 || len(page.Messages) >= 6 || !page.Truncated {
-			t.Fatalf("page = %d messages, truncated %v, want it shrunk", len(page.Messages), page.Truncated)
+		match := deliverFrom(t, server, "Awaited <awaited@example.test>", "Synthetic awaited "+padding)
+		want = append(want, match, deliver(t, server, "Synthetic last "+padding))
+
+		var examined, matched []uint32
+		for calls, more := 0, true; more; calls++ {
+			if calls == len(want) {
+				t.Fatalf("arrivals stopped at %v, want %v", examined, want)
+			}
+			ordinary := checkIDs(t, session, map[string]any{"cursor": cursor, "limit": 7})
+			page := checkIDs(t, session, map[string]any{"cursor": cursor, "limit": 7, "senderContains": "awaited@"})
+			if page.Truncated != ordinary.Truncated || page.NextCursor != ordinary.NextCursor {
+				t.Fatalf("filtered page of %v left the ordinary page of %v", arrivalUIDs(page), arrivalUIDs(ordinary))
+			}
+			if calls == 0 && (len(page.Messages) != 0 || !page.Truncated) {
+				t.Fatalf("first page = %v, truncated %v, want it empty and truncated", arrivalUIDs(page), page.Truncated)
+			}
+			if incomplete := slices.Contains(arrivalUIDs(ordinary), senderless); page.SenderCoverageIncomplete != incomplete {
+				t.Fatalf("page of %v has incomplete %v, want %v", arrivalUIDs(ordinary), page.SenderCoverageIncomplete, incomplete)
+			}
+			examined = append(examined, arrivalUIDs(ordinary)...)
+			matched = append(matched, arrivalUIDs(page)...)
+			cursor, more = page.NextCursor, page.Truncated
+		}
+		if !slices.Equal(examined, want) || !slices.Equal(matched, []uint32{match}) {
+			t.Fatalf("examined %v, matched %v; want %v and %d once", examined, matched, want, match)
 		}
 
 		// A filtered page too big for the output limit is refused, though its
