@@ -3,19 +3,24 @@ package bridge
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
+
+	"github.com/kokovial/croton-mcp/internal/testkit"
 )
 
-// endingContext is canceled once its error has been checked checks times.
+// endingContext ends with err once its error has been checked checks times.
 type endingContext struct {
 	context.Context
 	checks int
+	err    error
 }
 
 func (ctx *endingContext) Err() error {
 	if ctx.checks == 0 {
-		return context.Canceled
+		return ctx.err
 	}
 	ctx.checks--
 	return nil
@@ -54,7 +59,7 @@ func TestRichReceipt(t *testing.T) {
 				t.Errorf("%s: HTML = %q, %v, want %q", tc.name, formatted, err, tc.html)
 				continue
 			}
-			if text, err := forwardHTML(formatted); err != nil || text != tc.text {
+			if text, err := forwardHTML(t.Context(), formatted); err != nil || text != tc.text {
 				t.Errorf("%s: text = %q, %v, want %q", tc.name, text, err, tc.text)
 			}
 		}
@@ -91,7 +96,7 @@ func TestRichReceipt(t *testing.T) {
 	})
 
 	t.Run("Canceled", func(t *testing.T) {
-		ctx := &endingContext{Context: t.Context(), checks: 3}
+		ctx := &endingContext{Context: t.Context(), checks: 3, err: context.Canceled}
 		if formatted, err := formattedHTML(ctx, "a<p>b<p>c<p>d<p>e"); CodeOf(err) != CodeOperationCanceled || formatted != "" {
 			t.Errorf("HTML = %q, %v, want %s", formatted, err, CodeOperationCanceled)
 		}
@@ -124,6 +129,107 @@ func TestRichReceipt(t *testing.T) {
 			if formatted, err := formattedHTML(t.Context(), source); CodeOf(err) != CodeBoundsExceeded || formatted != "" {
 				t.Errorf("%s: %d bytes, %v, want %s", name, len(formatted), err, CodeBoundsExceeded)
 			}
+		}
+	})
+}
+
+func TestHTMLParseLimit(t *testing.T) {
+	heavy := func(blocks int) string {
+		var source strings.Builder
+		source.WriteString(`<p><a href="https://sender.test/">Pay</a></p><p>`)
+		for i := range 200 {
+			fmt.Fprintf(&source, `<font size="%d">`, i)
+		}
+		return source.String() + "</p>" + strings.Repeat("<p>", blocks)
+	}
+
+	// A second parse lists the links of a cut section.
+	t.Run("CutLinks", func(t *testing.T) {
+		blocks := sort.Search(1<<12, func(blocks int) bool {
+			_, truncated, _, _, err := htmlText(t.Context(), heavy(blocks), 1<<20, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return truncated
+		}) - 1
+		text, truncated, links, status, err := htmlText(t.Context(), heavy(blocks), 1<<20, true)
+		if err != nil || text != "Pay" || truncated || len(links) != 0 || status != LinkStatusPartial {
+			t.Errorf("%d blocks: text = %q, truncated %t, links %v %s, %v", blocks, text, truncated, links, status, err)
+		}
+	})
+
+	t.Run("Cancel", func(t *testing.T) {
+		server, adapter := startReadPool(t, BoundsPatch{}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", Messages: []testkit.MessageSeed{
+			{Body: "Subject: Heavy\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + heavy(15_000)},
+		}}}})
+		page, err := adapter.SearchMailPage(t.Context(), SearchQuery{Mailbox: "INBOX"})
+		if err != nil || len(page.Messages) != 1 {
+			t.Fatalf("search = %+v, %v, want one message", page, err)
+		}
+
+		for code, end := range map[string]error{CodeOperationCanceled: context.Canceled, CodeCommandTimedOut: context.DeadlineExceeded} {
+			before := len(server.Commands())
+			// Only parsing checks the caller's context this often.
+			ctx := &endingContext{Context: t.Context(), checks: 100, err: end}
+			if message, err := adapter.GetMessage(ctx, page.Messages[0].ID); CodeOf(err) != code || message.Headers.Subject != "" {
+				t.Errorf("message = %+v, %v, want %s", message.Headers, err, code)
+			}
+			if !slices.ContainsFunc(server.Commands()[before:], func(command testkit.Command) bool {
+				return strings.Contains(command.Raw, "BODY.PEEK[1]")
+			}) {
+				t.Errorf("%s: the read ended before its body was fetched", code)
+			}
+
+			// The first parse reads twice and then the end.
+			ctx = &endingContext{Context: t.Context(), checks: 3, err: end}
+			if text, _, _, _, err := htmlText(ctx, "<p>a</p>", 100, true); CodeOf(err) != code || text != "" {
+				t.Errorf("second parse: text = %q, %v, want %s", text, err, code)
+			}
+
+			ctx = &endingContext{Context: t.Context(), checks: 100, err: end}
+			if text, err := forwardHTML(ctx, heavy(15_000)); CodeOf(err) != code || text != "" {
+				t.Errorf("conversion: %d bytes, %v, want %s", len(text), err, code)
+			}
+		}
+	})
+
+	t.Run("Ordinary", func(t *testing.T) {
+		var source, text, converted strings.Builder
+		source.WriteString(`<html lang="en"><body bgcolor="#ffffff"><table width="600"><tr><td><h1><b>Weekly</b></h1></td></tr>`)
+		text.WriteString("Weekly")
+		converted.WriteString("Weekly")
+		var links []LinkHost
+		for i := 0; source.Len() < 200<<10; i++ {
+			offer := "Offer"
+			if i < maxLinkRows {
+				host := fmt.Sprintf("shop%d.test", i)
+				offer = fmt.Sprintf(`<a href="https://%s/offer"><i>Offer</i></a>`, host)
+				links = append(links, LinkHost{Caption: "Offer", Host: host})
+			}
+			fmt.Fprintf(&source, `<tr><td><table width="100%%" cellpadding="0"><tr><td style="padding:8px"><font face="Arial" size="2" color="#333333"><b>Item</b> %d</font></td><td><p><strong>%s</strong></p></td></tr></table></td></tr>`, i, offer)
+			fmt.Fprintf(&text, " Item %d Offer", i)
+			fmt.Fprintf(&converted, "\nItem %d\tOffer", i)
+		}
+		end := strings.LastIndex(source.String(), "<tr><td><table")
+		source.WriteString("</table></body></html>")
+
+		for _, tc := range []struct {
+			name, source, text string
+			limit              int
+			cut, truncated     bool
+			status             LinkStatus
+		}{
+			{"whole", source.String(), text.String(), 1 << 20, false, false, LinkStatusComplete},
+			{"text limit", source.String(), text.String()[:1000], 1000, false, true, LinkStatusComplete},
+			{"cut", source.String()[:end], text.String()[:strings.LastIndex(text.String(), " Item")], 1 << 20, true, false, LinkStatusPartial},
+		} {
+			got, truncated, hosts, status, err := htmlText(t.Context(), tc.source, tc.limit, tc.cut)
+			if err != nil || got != tc.text || truncated != tc.truncated || !slices.Equal(hosts, links) || status != tc.status {
+				t.Errorf("%s: %d bytes of text, want %d, truncated %t, links %v %s, %v", tc.name, len(got), len(tc.text), truncated, hosts, status, err)
+			}
+		}
+		if got, err := forwardHTML(t.Context(), source.String()); err != nil || got != converted.String() {
+			t.Errorf("converted: %d bytes, want %d, %v", len(got), converted.Len(), err)
 		}
 	})
 }

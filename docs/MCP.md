@@ -982,9 +982,10 @@ and attachment bytes are never fetched. It returns `id`, `mailbox`,
 `uidvalidity`, `uid`, `size`, `headers`, `text`, `textSource` (`plain`, `html`
 or `none`), attachment metadata from the structure as in `list_attachments`,
 and a `truncation` object. A section longer than `N`, or text longer than `N`
-once decoded, is cut and sets `text`. Header and structure reads keep 100
-header fields, `bounds.maxMimeParts` parts at depth 10,
-`bounds.maxAttachmentCount` attachment entries and 50 references.
+once decoded, is cut and sets `text`. HTML over Croton's parse limit returns
+empty text, sets `truncation.text` and has `linkStatus` `unavailable`. Header
+and structure reads keep 100 header fields, `bounds.maxMimeParts` parts at
+depth 10, `bounds.maxAttachmentCount` attachment entries and 50 references.
 
 `headers` holds `date`, `from`, `to`, `cc`, `subject`, `messageId`,
 `inReplyTo` and `references` when present. `cc` is the one Cc field among the
@@ -3067,7 +3068,8 @@ text. The charset and transfer encoding in its MIME header must match
 cannot be decoded losslessly, is nested deeper than 512 elements, contains a
 control character other than a line end or tab, or shows no text returns
 `unsupported`. Croton parses it offline: it never fetches or runs anything
-the HTML names.
+the HTML names. HTML over the parse limit, the same one as for `preserveHtml`
+below, returns `bounds_exceeded` before any `APPEND`.
 
 This line stands above the forwarded-message header:
 

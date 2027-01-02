@@ -155,8 +155,11 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 				}
 				body = formatted
 			}
+			if body, err = forwardHTML(ctx, body); err != nil {
+				return err
+			}
 			// A character reference can still name a control.
-			if body, err = forwardHTML(body); err != nil || strings.ContainsFunc(body, control) {
+			if strings.ContainsFunc(body, control) {
 				return errorCode(CodeUnsupported)
 			}
 		}
