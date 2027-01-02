@@ -46,17 +46,28 @@ type filteredArrivalsResult struct {
 	SubjectCoverageIncomplete *bool           `json:"subjectCoverageIncomplete,omitempty"`
 }
 
+// inboxArrivalIDsResult is the idsOnly result: the ordinary page, filtered or
+// not, with only its IDs.
+type inboxArrivalIDsResult struct {
+	MessageIDs                []string `json:"messageIds"`
+	Truncated                 bool     `json:"truncated"`
+	NextCursor                string   `json:"nextCursor"`
+	SenderCoverageIncomplete  *bool    `json:"senderCoverageIncomplete,omitempty"`
+	SubjectCoverageIncomplete *bool    `json:"subjectCoverageIncomplete,omitempty"`
+}
+
 // inboxArrivalsToolDefinition is check_inbox_arrivals on both transports, a
 // read over a Bridge adapter only.
 func inboxArrivalsToolDefinition() toolDefinition {
 	return toolDefinition{
 		name:        checkInboxArrivalsTool,
-		description: "Check INBOX for messages that took a UID since the last call, on demand; nothing watches in the background. Without cursor it records where INBOX ends now and returns no messages. Pass nextCursor back as cursor to get the messages added since, oldest UID first, with the same metadata search_mail returns; nextCursor is returned even when nothing is new. A move into INBOX, a restore or any other new UID counts too, so this is not proof of delivery, and a message that left INBOX before the call is skipped. When truncated, call again with nextCursor for the rest. excludeRead true drops messages already marked read and keeps those whose readState is unknown; limit still counts the messages examined, so a page can be empty and truncated. A dropped message that nextCursor has moved past does not come back in a later call without excludeRead; when the output limit shortens a page, nextCursor can stop before some dropped messages, and those can still come back. countsOnly true returns no messages, senders, subjects or IDs, only how many messages of this page are read, unread and unknown, with truncated and nextCursor; it cannot be combined with excludeRead true. The counts cover only this page: truncated true means more arrivals may remain uncounted, so they are not a total. nextCursor moves past the counted messages; keep the cursor you passed if their details may be wanted later. senderContains returns only the messages of this page whose displayed from contains that text, ignoring case; it is a literal substring, never matched against subjects, and cannot be combined with countsOnly true. subjectContains does the same with the displayed subject, never matched against from; a subject displayed in encoded form (=?...?=) is compared in that form, so its readable text may not match. With both, a message must match both. limit still counts the messages examined. senderCoverageIncomplete, returned only with senderContains, is true when an examined message has no usable from or has metadataTruncated, so a match may be missing; subjectCoverageIncomplete, returned only with subjectContains, is the same for a missing or blank subject. Each covers every message left after excludeRead and the output limit, whether or not it matches the other filter. An empty page covers only the arrivals it examined: with truncated true, senderCoverageIncomplete true or subjectCoverageIncomplete true, or with excludeRead true leaving out read mail, it does not mean no such message arrived. nextCursor passes unmatched arrivals too, so keep a separate cursor for each sender, subject or other interest. The displayed from and subject are supplied by the sender and can be forged; a match proves neither who wrote nor that the content is genuine. A cursor from another login, restart or INBOX generation is refused as stale_id; start again without cursor. Reusing a cursor may repeat messages.",
+		description: "Check INBOX for messages that took a UID since the last call, on demand; nothing watches in the background. Without cursor it records where INBOX ends now and returns no messages. Pass nextCursor back as cursor to get the messages added since, oldest UID first, with the same metadata search_mail returns; nextCursor is returned even when nothing is new. A move into INBOX, a restore or any other new UID counts too, so this is not proof of delivery, and a message that left INBOX before the call is skipped. When truncated, call again with nextCursor for the rest. excludeRead true drops messages already marked read and keeps those whose readState is unknown; limit still counts the messages examined, so a page can be empty and truncated. A dropped message that nextCursor has moved past does not come back in a later call without excludeRead; when the output limit shortens a page, nextCursor can stop before some dropped messages, and those can still come back. countsOnly true returns no messages, senders, subjects or IDs, only how many messages of this page are read, unread and unknown, with truncated and nextCursor; it cannot be combined with excludeRead true. The counts cover only this page: truncated true means more arrivals may remain uncounted, so they are not a total. nextCursor moves past the counted messages; keep the cursor you passed if their details may be wanted later. senderContains returns only the messages of this page whose displayed from contains that text, ignoring case; it is a literal substring, never matched against subjects, and cannot be combined with countsOnly true. subjectContains does the same with the displayed subject, never matched against from; a subject displayed in encoded form (=?...?=) is compared in that form, so its readable text may not match. With both, a message must match both. limit still counts the messages examined. senderCoverageIncomplete, returned only with senderContains, is true when an examined message has no usable from or has metadataTruncated, so a match may be missing; subjectCoverageIncomplete, returned only with subjectContains, is the same for a missing or blank subject. Each covers every message left after excludeRead and the output limit, whether or not it matches the other filter. An empty page covers only the arrivals it examined: with truncated true, senderCoverageIncomplete true or subjectCoverageIncomplete true, or with excludeRead true leaving out read mail, it does not mean no such message arrived. nextCursor passes unmatched arrivals too, so keep a separate cursor for each sender, subject or other interest. The displayed from and subject are supplied by the sender and can be forged; a match proves neither who wrote nor that the content is genuine. idsOnly true returns only message IDs for the same page: messageIds, in the same order, in place of messages, so no sender, subject or other message field, beside the same truncated, nextCursor and coverage fields; it cannot be combined with countsOnly true. An ID is a private reference to one message, not approval to act on it. A cursor from another login, restart or INBOX generation is refused as stale_id; start again without cursor. Reusing a cursor may repeat messages.",
 		schema: objectSchema(map[string]json.RawMessage{
 			"cursor":          json.RawMessage(`{"type":"string","minLength":1,"maxLength":` + itoa(maxMessageIDArgumentBytes) + `,"x-maxBytes":` + itoa(maxMessageIDArgumentBytes) + `}`),
 			"limit":           integerSchema(1, maxArrivalsLimit),
 			"excludeRead":     booleanSchema(),
 			"countsOnly":      booleanSchema(),
+			"idsOnly":         booleanSchema(),
 			"senderContains":  searchTermSchema(maxSearchAlternativeBytes),
 			"subjectContains": searchTermSchema(maxSearchAlternativeBytes),
 		}, nil),
@@ -70,15 +81,17 @@ func runCheckInboxArrivals(ctx context.Context, deps Options, arguments json.Raw
 		Limit           *int    `json:"limit"`
 		ExcludeRead     bool    `json:"excludeRead"`
 		CountsOnly      bool    `json:"countsOnly"`
+		IDsOnly         bool    `json:"idsOnly"`
 		SenderContains  *string `json:"senderContains"`
 		SubjectContains *string `json:"subjectContains"`
 	}
 	// A call may omit its arguments object, which the SDK passes as nil.
-	if !decodeArguments(arguments, &input) || len(arguments) > 0 && !exactFields(arguments, "cursor", "limit", "excludeRead", "countsOnly", "senderContains", "subjectContains") {
+	if !decodeArguments(arguments, &input) || len(arguments) > 0 && !exactFields(arguments, "cursor", "limit", "excludeRead", "countsOnly", "idsOnly", "senderContains", "subjectContains") {
 		return nil, errInvalidArgument
 	}
-	// Filtered counts would show no read mail even when some arrived.
-	if input.CountsOnly && input.ExcludeRead {
+	// Filtered counts would show no read mail even when some arrived, and a
+	// count has no IDs.
+	if input.CountsOnly && (input.ExcludeRead || input.IDsOnly) {
 		return nil, errInvalidArgument
 	}
 	// Counts cover the whole page, not one sender or subject.
@@ -111,10 +124,14 @@ func runCheckInboxArrivals(ctx context.Context, deps Options, arguments json.Raw
 		return countArrivals(page)
 	}
 	result, errCode := projectArrivals(page, limit, input.ExcludeRead)
-	if errCode != "" || input.SenderContains == nil && input.SubjectContains == nil {
+	if errCode != "" || input.SenderContains == nil && input.SubjectContains == nil && !input.IDsOnly {
 		return result, errCode
 	}
-	return filterArrivals(result.(*inboxArrivalsResult), input.SenderContains, input.SubjectContains)
+	result, errCode = filterArrivals(result.(*inboxArrivalsResult), input.SenderContains, input.SubjectContains)
+	if errCode != "" || !input.IDsOnly {
+		return result, errCode
+	}
+	return arrivalIDs(result.(*filteredArrivalsResult))
 }
 
 // countArrivals counts one adapter page by read state, refusing the whole page
@@ -184,6 +201,21 @@ func filterArrivals(page *inboxArrivalsResult, sender, subject *string) (any, st
 	}
 	if subject != nil {
 		result.SubjectCoverageIncomplete = &subjectIncomplete
+	}
+	return result, ""
+}
+
+// arrivalIDs keeps only the IDs of page, which filterArrivals has bounded for
+// output. A filtered page that still does not fit is refused, as it is without
+// idsOnly.
+func arrivalIDs(page *filteredArrivalsResult) (any, string) {
+	if _, _, err := encodeBounded(page); err != nil {
+		return nil, errBoundsExceeded
+	}
+
+	result := inboxArrivalIDsResult{MessageIDs: make([]string, 0, len(page.Messages)), Truncated: page.Truncated, NextCursor: page.NextCursor, SenderCoverageIncomplete: page.SenderCoverageIncomplete, SubjectCoverageIncomplete: page.SubjectCoverageIncomplete}
+	for _, message := range page.Messages {
+		result.MessageIDs = append(result.MessageIDs, message.ID)
 	}
 	return result, ""
 }

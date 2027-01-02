@@ -640,7 +640,7 @@ lists has [`preview_unsubscribe`](#preview_unsubscribe).
 | `select_digest_candidates` | `mailbox` (required), `sinceHours` (1–168, default 24), `limit` (1–50, default 20), `unreadOnly` (default true; false includes read mail), `senderSummaryOnly` (default false), `excludeSubject`, `excludeSender` (1–255 bytes each, not blank) |
 | `server_status` | none |
 | `preview_cleanup` | `mailbox`, `uidvalidity`, `uids` and `action` (all required) |
-| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true), `senderContains` and `subjectContains` (each 1–255 bytes, not blank; not with `countsOnly` true) |
+| `check_inbox_arrivals` | `cursor`, `limit` (1–50, default 20), `excludeRead` (default false), `countsOnly` (default false; not with `excludeRead` true), `idsOnly` (default false; not with `countsOnly` true), `senderContains` and `subjectContains` (each 1–255 bytes, not blank; not with `countsOnly` true) |
 | `check_sent_message` | `subject` (required, 1–512 bytes), `to` (required, 1–10 mailboxes), `cc` (0–9 mailboxes), `from` |
 
 Mailbox arguments are 1 to 512 bytes. `limit` and `limitPerFolder` are
@@ -967,7 +967,8 @@ is empty:
 Omitted or false, the result is unchanged. An `idsOnly` that is `null` or not a
 boolean fails with `invalid_argument` before any Bridge command. So does
 `idsOnly`, even false, spelled in another case; it does not change how any
-other argument's spelling is treated. Only `search_mail` takes it.
+other argument's spelling is treated. Of the other tools, only
+[`check_inbox_arrivals`](#check_inbox_arrivals) has an `idsOnly`.
 
 ### `get_message`
 
@@ -4215,10 +4216,11 @@ It is a read, listed wherever the reads are: on stdio always, even with
 writes off, and over HTTP to a grant with `mail.read`.
 
 It takes `cursor`, a `nextCursor` from an earlier call, `limit`, the booleans
-`excludeRead` and `countsOnly`, and the texts `senderContains` and
+`excludeRead`, `countsOnly` and `idsOnly`, and the texts `senderContains` and
 `subjectContains`, all optional; the arguments object may be omitted. An empty,
-null or unknown value, a zero `limit`, a non-boolean `excludeRead` or
-`countsOnly`, both of them true, a `senderContains` or `subjectContains` that is
+null or unknown value, a zero `limit`, a non-boolean `excludeRead`,
+`countsOnly` or `idsOnly`, `countsOnly` true beside `excludeRead` or `idsOnly`
+true, a `senderContains` or `subjectContains` that is
 not a string, is blank, over 255 UTF-8 bytes, malformed UTF-8 or beside
 `countsOnly` true, or an argument spelled in another case fails with
 `invalid_argument` before any IMAP command.
@@ -4313,6 +4315,32 @@ call without its filter returns it.
 - A filtered result that does not fit the output limit fails with
   `bounds_exceeded` instead of dropping a match; use a smaller `limit`, or omit
   the filters.
+
+`idsOnly: true` returns only message IDs for the same page:
+`{"messageIds": [...], "truncated", "nextCursor"}`, with
+`senderCoverageIncomplete` and `subjectCoverageIncomplete` when their filters
+are given. `messageIds` holds the `id` of each message the same call without
+`idsOnly` returns, in the same order, and `[]` when it returns none, so no
+sender, subject or other message field is returned. The other fields are that
+call's own. To check for an expected receipt, pass the `nextCursor` of an
+earlier call:
+
+```json
+{"cursor": "CURSOR-1", "senderContains": "service@example.test", "subjectContains": "receipt", "idsOnly": true}
+```
+
+Then pass `messageIds` unchanged to [`get_messages`](#get_messages), at most ten
+per call, unless it is empty.
+
+- `nextCursor` passes unmatched arrivals, and an empty page can have more after
+  it: while `truncated` is true, call again with `nextCursor` as `cursor` and the
+  same filters.
+- An ID is a private reference to one message, not approval to act on it.
+- The page is cut to the output limit as the ordinary one is, before its other
+  fields are dropped, so it can hold fewer IDs than would fit, and a call the
+  ordinary form refuses is refused. Bridge sees the same commands.
+- A cut subject or missing sender is shown only by the two coverage fields, not
+  for each message and not without the filters.
 
 The cursor is opaque and HMAC-bound to INBOX, its UIDVALIDITY, the next
 unchecked UID and the Bridge login generation. One from another Croton run,
