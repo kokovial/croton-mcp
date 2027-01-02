@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/url"
@@ -19,13 +20,14 @@ import (
 // forwardHTML renders the complete decoded HTML source as text, offline and
 // without truncation. It keeps text that CSS would hide, but no attribute, so
 // no link address, image source or alternative text. Source that parseHTML
-// refuses or that shows no text at all is refused.
-func forwardHTML(ctx context.Context, source string) (string, error) {
+// refuses or that shows no text at all is refused. With images, an img shows as
+// "[Image]".
+func forwardHTML(ctx context.Context, source string, images bool) (string, error) {
 	document, err := parseHTML(ctx, strings.TrimPrefix(source, "\ufeff"))
 	if err != nil {
 		return "", err
 	}
-	var out forwardRenderer
+	out := forwardRenderer{images: images}
 	out.render(document, false)
 	if !out.visible {
 		return "", errorCode(CodeUnsupported)
@@ -42,7 +44,11 @@ func forwardHTML(ctx context.Context, source string) (string, error) {
 // could show an address reversed. Like forwardHTML, it keeps text that CSS
 // would hide. More than MaxForwardMIMEBytes is refused, and so are source that
 // parse refuses and a result whose text has no visible character.
-func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, error) {
+//
+// A nonempty pictureID is the Content-ID of the one picture to keep. The source
+// must then refer to it exactly once, as the src of an img that stays, and that
+// img names draftID instead. Every other img is left out.
+func formattedHTML(ctx context.Context, source string, keepLinks bool, pictureID, draftID string) (string, error) {
 	reader := &parseReader{ctx: ctx, source: strings.TrimPrefix(source, "\ufeff")}
 	if keepLinks {
 		reader.links = map[*html.Node]bool{}
@@ -54,15 +60,58 @@ func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, 
 	if keepLinks && countControls(reader.source) != reader.controls {
 		return "", errorCode(CodeUnsupported)
 	}
-	out := forwardFormatter{links: reader.links}
+	out := forwardFormatter{links: reader.links, pictureID: pictureID, draftID: draftID}
 	formatNode(&out, document, false)
 	if out.Len() > MaxForwardMIMEBytes {
 		return "", errorCode(CodeBoundsExceeded)
 	}
-	if !out.visible {
+	if !out.visible || (pictureID != "" && (out.pictures != 1 || pictureReferences(reader.source, pictureID) != 1)) {
 		return "", errorCode(CodeUnsupported)
 	}
 	return out.String(), nil
+}
+
+var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+// pictureReferences counts the cid addresses of id, in any case, in the text
+// and attributes of source. It reads tokens, since the parsed tree can repeat
+// an attribute many times over.
+func pictureReferences(source, id string) int {
+	count, address := 0, "cid:"+strings.ToLower(id)
+	tokenizer := html.NewTokenizer(strings.NewReader(source))
+	for kind := tokenizer.Next(); kind != html.ErrorToken; kind = tokenizer.Next() {
+		if kind == html.CommentToken {
+			continue
+		}
+		token := tokenizer.Token()
+		values := []string{token.Data}
+		for _, attr := range token.Attr {
+			values = append(values, attr.Val)
+		}
+		for _, value := range values {
+			// A stray percent sign, as in a style, hides no escape beside it.
+			value = percentEscape.ReplaceAllStringFunc(value, func(escape string) string {
+				octet, _ := hex.DecodeString(escape[1:])
+				return string(octet)
+			})
+			count += strings.Count(strings.ToLower(value), address)
+		}
+	}
+	return count
+}
+
+// pictureSource returns the Content-ID that the src of an img names, or "".
+func pictureSource(img *html.Node) string {
+	for _, attr := range img.Attr {
+		scheme, id, ok := strings.Cut(strings.TrimSpace(attr.Val), ":")
+		if attr.Key != "src" || !ok || !strings.EqualFold(scheme, "cid") {
+			continue
+		}
+		if decoded, err := url.PathUnescape(id); err == nil {
+			return decoded
+		}
+	}
+	return ""
 }
 
 // parseHTML parses source as parse does, without following its links.
@@ -252,6 +301,9 @@ type forwardFormatter struct {
 	strings.Builder
 	links   map[*html.Node]bool
 	visible bool
+	// pictures counts each img written for one that names pictureID.
+	pictureID, draftID string
+	pictures           int
 }
 
 // visibleRune excludes spaces, controls and the characters that Unicode gives
@@ -296,6 +348,12 @@ func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
 			return
 		case "br":
 			out.WriteString("<br>")
+			return
+		case "img":
+			if out.pictureID != "" && pictureSource(node) == out.pictureID {
+				out.WriteString(`<img src="cid:` + out.draftID + `" alt="Image">`)
+				out.pictures++
+			}
 			return
 		case "a":
 			if !out.links[node] {
@@ -444,6 +502,7 @@ type forwardRenderer struct {
 	brk     bool
 	space   bool
 	visible bool
+	images  bool
 }
 
 func (out *forwardRenderer) render(node *html.Node, pre bool) {
@@ -458,6 +517,11 @@ func (out *forwardRenderer) render(node *html.Node, pre bool) {
 			return
 		case "br":
 			out.lineBreak()
+			return
+		case "img":
+			if out.images {
+				out.write("[Image]", pre)
+			}
 			return
 		case "li":
 			// An item that opens a later cell keeps its marker after the tab.
