@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -160,8 +162,8 @@ func TestHTMLParseLimit(t *testing.T) {
 	})
 
 	t.Run("Cancel", func(t *testing.T) {
-		server, adapter := startReadPool(t, BoundsPatch{}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", Messages: []testkit.MessageSeed{
-			{Body: "Subject: Heavy\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + heavy(15_000)},
+		server, adapter := startReadPool(t, BoundsPatch{MaxBodyBytes: Int(1 << 20)}, testkit.StatefulOptions{Mailboxes: []testkit.MailboxSeed{{Name: "INBOX", Messages: []testkit.MessageSeed{
+			{Body: "Subject: Heavy\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + strings.Repeat("<p>", 250_000) + heavy(15_000)},
 		}}}})
 		// A read releases the gate after its last fetch and before parsing.
 		released := func() {}
@@ -180,8 +182,16 @@ func TestHTMLParseLimit(t *testing.T) {
 			ctx  context.Context
 			end  func()
 		}{
-			{CodeOperationCanceled, canceled, cancel},
-			{CodeCommandTimedOut, budgeted, func() { time.Sleep(time.Until(budget.execution)) }},
+			{CodeOperationCanceled, canceled, func() {
+				go func() {
+					stacks := make([]byte, 1<<20)
+					for t.Context().Err() == nil && !bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("bridge.parseHTML(")) {
+						runtime.Gosched()
+					}
+					cancel()
+				}()
+			}},
+			{CodeCommandTimedOut, budgeted, func() { time.Sleep(time.Until(budget.execution) - 20*time.Millisecond) }},
 		} {
 			before := len(server.Commands())
 			released = tc.end
@@ -196,13 +206,8 @@ func TestHTMLParseLimit(t *testing.T) {
 		}
 
 		for code, end := range map[string]error{CodeOperationCanceled: context.Canceled, CodeCommandTimedOut: context.DeadlineExceeded} {
-			ctx := &endingContext{Context: t.Context(), checks: 100, err: end}
-			if text, _, _, _, err := htmlText(ctx, heavy(15_000), 100, false); CodeOf(err) != code || text != "" {
-				t.Errorf("first parse: text = %q, %v, want %s", text, err, code)
-			}
-
 			// The first parse reads twice and then the end.
-			ctx = &endingContext{Context: t.Context(), checks: 3, err: end}
+			ctx := &endingContext{Context: t.Context(), checks: 3, err: end}
 			if text, _, _, _, err := htmlText(ctx, "<p>a</p>", 100, true); CodeOf(err) != code || text != "" {
 				t.Errorf("second parse: text = %q, %v, want %s", text, err, code)
 			}

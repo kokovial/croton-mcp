@@ -150,12 +150,17 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		var formatted string
 		if converted {
 			if preserveHTML {
-				if formatted, err = formattedHTML(ctx, body); err != nil {
-					return err
-				}
+				formatted, err = formattedHTML(ctx, body)
 				body = formatted
 			}
-			if body, err = forwardHTML(ctx, body); err != nil {
+			if err == nil {
+				body, err = forwardHTML(ctx, body)
+			}
+			// The section is already read, so the session stays usable.
+			if CodeOf(err) == CodeBoundsExceeded {
+				return errPreflightBounds
+			}
+			if err != nil {
 				return err
 			}
 			// A character reference can still name a control.

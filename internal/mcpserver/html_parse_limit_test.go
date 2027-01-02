@@ -80,13 +80,24 @@ func TestHTMLParseLimit(t *testing.T) {
 
 	t.Run("Convert", func(t *testing.T) {
 		server, _, session, id := forwardMailbox(t, source.String())
-		bounded(t, func() {
-			requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": id, "convertHtml": true}), errBoundsExceeded)
-		})
+		for _, argument := range []string{"convertHtml", "preserveHtml"} {
+			bounded(t, func() {
+				requireToolError(t, callTool(t, session, createForwardDraftTool, map[string]any{"messageId": id, argument: true}), errBoundsExceeded)
+			})
+		}
+		var found wireSearch
+		callJSON(t, session, "search_mail", map[string]any{"mailbox": "INBOX"}, &found)
+		logins := 0
 		for _, recorded := range server.Commands() {
-			if testkit.ParseTranscriptCommand(recorded).Verb == "APPEND" {
+			switch testkit.ParseTranscriptCommand(recorded).Verb {
+			case "APPEND":
 				t.Fatal("a refused conversion reached APPEND")
+			case "LOGIN":
+				logins++
 			}
+		}
+		if logins != 1 {
+			t.Errorf("%d LOGINs, want the one session kept", logins)
 		}
 	})
 
