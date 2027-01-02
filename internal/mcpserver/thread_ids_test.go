@@ -79,8 +79,8 @@ func TestThreadIDs(t *testing.T) {
 		session := seenClient(t, endpoint, "reader.test", "2026-07-28")
 
 		thread, text := threadIDs(t, server, session, map[string]any{"messageId": recheckAnchor(t, session), "includeSent": true, "extraFolders": []string{"Archive", "Folders/Tax"}})
-		if got, want := fmt.Sprint(slices.Sorted(maps.Keys(threadParents(t, thread)))), "[Archive/7 Folders/Tax/7 Gesendet/7 INBOX/7]"; got != want {
-			t.Fatalf("thread holds %s, want %s", got, want)
+		if got, want := fmt.Sprint(slices.Sorted(maps.Keys(threadParents(t, thread)))), "[Archive/7 Folders/Tax/7 Gesendet/7 INBOX/7]"; len(thread.Nodes) != 4 || got != want {
+			t.Fatalf("thread holds %d nodes in %s, want one each in %s", len(thread.Nodes), got, want)
 		}
 		if want := `],"truncated":false,"sentStatus":"searched","extraFolderStatuses":[{"mailbox":"Archive","status":"searched"},{"mailbox":"Folders/Tax","status":"searched"}]}`; !strings.HasSuffix(text, want) {
 			t.Fatalf("idsOnly = %s, want it to end %s", text, want)
@@ -114,8 +114,8 @@ func TestThreadIDs(t *testing.T) {
 		} {
 			test.arguments["messageId"] = anchor
 			thread, text := threadIDs(t, f.server, session, test.arguments)
-			if got := fmt.Sprint(slices.Sorted(maps.Keys(threadParents(t, thread)))); got != test.locations || !strings.HasSuffix(text, test.suffix) {
-				t.Fatalf("idsOnly for %v = %s of %s, want %s ending %s", test.arguments, text, got, test.locations, test.suffix)
+			if got := fmt.Sprint(slices.Sorted(maps.Keys(threadParents(t, thread)))); len(thread.Nodes) != 2 || got != test.locations || !strings.HasSuffix(text, test.suffix) {
+				t.Fatalf("idsOnly for %v = %s of %s, want one ID each of %s ending %s", test.arguments, text, got, test.locations, test.suffix)
 			}
 		}
 
@@ -177,12 +177,12 @@ func TestThreadIDs(t *testing.T) {
 			t.Fatalf("a refused idsOnly reached Bridge: %+v", commands)
 		}
 
-		for _, mode := range []string{"includeReadState", "countsOnly"} {
-			arguments := map[string]any{"messageId": anchor, mode: true}
+		for _, arguments := range []map[string]any{{}, {"includeReadState": true}, {"countsOnly": true}} {
+			arguments["messageId"] = anchor
 			want := callTool(t, session, "get_thread", arguments)
 			arguments["idsOnly"] = false
 			if got := callTool(t, session, "get_thread", arguments); got.IsError || resultText(t, got) != resultText(t, want) {
-				t.Fatalf("idsOnly false with %q = %s, want %s", mode, resultText(t, got), resultText(t, want))
+				t.Fatalf("idsOnly false for %v = %s, want %s", arguments, resultText(t, got), resultText(t, want))
 			}
 		}
 
