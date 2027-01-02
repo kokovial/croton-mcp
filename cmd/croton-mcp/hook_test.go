@@ -29,9 +29,8 @@ var (
 )
 
 type hookRequest struct {
-	method, path, contentType string
-	signature                 []string
-	body                      []byte
+	*http.Request
+	body []byte
 }
 
 // hookReceiver is a loopback HTTP server that counts connections and keeps
@@ -55,7 +54,7 @@ func newHookReceiver(t *testing.T, reply http.HandlerFunc) *hookReceiver {
 		if err != nil {
 			t.Error(err)
 		}
-		r.requests <- hookRequest{request.Method, request.URL.Path, request.Header.Get("Content-Type"), request.Header.Values("X-Croton-Signature"), body}
+		r.requests <- hookRequest{request, body}
 		reply(w, request)
 	}))
 	r.Config.ConnState = func(_ net.Conn, state http.ConnState) {
@@ -85,10 +84,10 @@ func (r *hookReceiver) requireConnections(t *testing.T, want int32) {
 	}
 }
 
-func writeHook(t *testing.T, port int, extra string) string {
+func writeHook(t *testing.T, port int, key []byte, extra string) string {
 	t.Helper()
 	path := filepath.Join(canonicalTempDir(t), "hook.json")
-	contents := fmt.Sprintf(`{"port":%d,"key":%q%s}`, port, base64.StdEncoding.EncodeToString(hookTestKey), extra)
+	contents := fmt.Sprintf(`{"port":%d,"key":%q%s}`, port, base64.StdEncoding.EncodeToString(key), extra)
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +115,7 @@ func TestHookTest(t *testing.T) {
 	t.Run("Signed", func(t *testing.T) {
 		t.Parallel()
 		receiver := newHookReceiver(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-		path := writeHook(t, receiver.port, "")
+		path := writeHook(t, receiver.port, hookTestKey, "")
 
 		// The default mail configuration names a listener that no one may dial.
 		bridge := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
@@ -143,11 +142,11 @@ func TestHookTest(t *testing.T) {
 			got := <-receiver.requests
 			mac := hmac.New(sha256.New, hookTestKey)
 			mac.Write(got.body)
-			if len(got.signature) != 1 || got.signature[0] != hex.EncodeToString(mac.Sum(nil)) {
-				t.Fatalf("signature = %q, which does not match the body", got.signature)
+			if signature := got.Header.Values("X-Croton-Signature"); len(signature) != 1 || signature[0] != hex.EncodeToString(mac.Sum(nil)) {
+				t.Fatalf("signature = %q, which does not match the body", signature)
 			}
-			if got.method != http.MethodPost || got.path != "/croton/events" || got.contentType != "application/json" {
-				t.Fatalf("request = %s %s as %q", got.method, got.path, got.contentType)
+			if contentType := got.Header.Get("Content-Type"); got.Method != http.MethodPost || got.URL.Path != "/croton/events" || contentType != "application/json" {
+				t.Fatalf("request = %s %s as %q", got.Method, got.URL.Path, contentType)
 			}
 			fields := hookBody.FindSubmatch(got.body)
 			if fields == nil {
@@ -198,7 +197,7 @@ func TestHookTest(t *testing.T) {
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				receiver := newHookReceiver(t, test.reply)
-				terminal, stderr, err := runHook(t, nil, "yes\n", writeHook(t, receiver.port, ""))
+				terminal, stderr, err := runHook(t, nil, "yes\n", writeHook(t, receiver.port, hookTestKey, ""))
 				// Exact output leaves no room for the key, signature or reply.
 				if want := "croton-mcp: webhook-test failed: " + test.want + "\n"; err == nil || stderr != want || terminal != hookPrompt(receiver.port) {
 					t.Fatalf("webhook-test = %v, terminal %q, stderr %q; want %q", err, terminal, stderr, want)
@@ -212,17 +211,13 @@ func TestHookTest(t *testing.T) {
 	t.Run("Policy", func(t *testing.T) {
 		t.Parallel()
 		receiver := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
-		good := writeHook(t, receiver.port, "")
+		good := writeHook(t, receiver.port, hookTestKey, "")
 		link := filepath.Join(filepath.Dir(good), "link.json")
 		if err := os.Symlink(good, link); err != nil {
 			t.Fatal(err)
 		}
-		readable := writeHook(t, receiver.port, "")
+		readable := writeHook(t, receiver.port, hookTestKey, "")
 		if err := os.Chmod(readable, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		short := filepath.Join(canonicalTempDir(t), "hook.json")
-		if err := os.WriteFile(short, fmt.Appendf(nil, `{"port":%d,"key":%q}`, receiver.port, base64.StdEncoding.EncodeToString(hookTestKey[1:])), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
@@ -231,9 +226,9 @@ func TestHookTest(t *testing.T) {
 		for _, test := range []struct{ name, path, input, terminal, want string }{
 			{"symlink", link, "yes\n", "", unreadable},
 			{"world-readable", readable, "yes\n", "", unreadable},
-			{"URL field", writeHook(t, receiver.port, `,"url":"`+receiver.URL+`"`), "yes\n", "", invalid},
-			{"zero port", writeHook(t, 0, ""), "yes\n", "", invalid},
-			{"short key", short, "yes\n", "", invalid},
+			{"URL field", writeHook(t, receiver.port, hookTestKey, `,"url":"`+receiver.URL+`"`), "yes\n", "", invalid},
+			{"zero port", writeHook(t, 0, hookTestKey, ""), "yes\n", "", invalid},
+			{"short key", writeHook(t, receiver.port, hookTestKey[1:], ""), "yes\n", "", invalid},
 			{"no", good, "no\n", hookPrompt(receiver.port), cancelled},
 			{"y", good, "y\n", hookPrompt(receiver.port), cancelled},
 		} {
