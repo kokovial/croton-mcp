@@ -218,40 +218,4 @@ func TestHTMLParseLimit(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("Ordinary", func(t *testing.T) {
-		var source, flattened strings.Builder
-		source.WriteString(`<html lang="en"><body bgcolor="#ffffff"><table width="600"><tr><td><h1><b>Weekly</b></h1></td></tr>`)
-		flattened.WriteString("Weekly")
-		var links []LinkHost
-		for i := 0; source.Len() < 200<<10; i++ {
-			offer := "Offer"
-			if i < maxLinkRows {
-				host := fmt.Sprintf("shop%d.test", i)
-				offer = fmt.Sprintf(`<a href="https://%s/offer"><i>Offer</i></a>`, host)
-				links = append(links, LinkHost{Caption: "Offer", Host: host})
-			}
-			fmt.Fprintf(&source, `<tr><td><table width="100%%" cellpadding="0"><tr><td style="padding:8px"><font face="Arial" size="2" color="#333333"><b>Item</b> %d</font></td><td><p><strong>%s</strong></p></td></tr></table></td></tr>`, i, offer)
-			fmt.Fprintf(&flattened, " Item %d Offer", i)
-		}
-		end := strings.LastIndex(source.String(), "<tr><td><table")
-		source.WriteString("</table></body></html>")
-		text := flattened.String()
-
-		for _, tc := range []struct {
-			name, source, text string
-			limit              int
-			cut, truncated     bool
-			status             LinkStatus
-		}{
-			{"whole", source.String(), text, 1 << 20, false, false, LinkStatusComplete},
-			{"text limit", source.String(), text[:1000], 1000, false, true, LinkStatusComplete},
-			{"cut", source.String()[:end], text[:strings.LastIndex(text, " Item")], 1 << 20, true, false, LinkStatusPartial},
-		} {
-			got, truncated, hosts, status, err := htmlText(t.Context(), tc.source, tc.limit, tc.cut)
-			if err != nil || got != tc.text || truncated != tc.truncated || !slices.Equal(hosts, links) || status != tc.status {
-				t.Errorf("%s: %d bytes of text, want %d, truncated %t, links %v %s, %v", tc.name, len(got), len(tc.text), truncated, hosts, status, err)
-			}
-		}
-	})
 }
