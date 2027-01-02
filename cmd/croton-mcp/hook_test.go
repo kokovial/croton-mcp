@@ -234,18 +234,17 @@ func TestHookTest(t *testing.T) {
 		bridge.requireConnections(t, 0)
 	})
 
-	// Not parallel: it replaces the client's dialer and the log output.
+	// Not parallel: it replaces the transport's dialer and the log output.
 	t.Run("Body", func(t *testing.T) {
 		defer log.SetOutput(log.Writer())
 		const headers = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"
 		client, receiver := net.Pipe()
 		defer receiver.Close()
 		conn := &countedConn{Conn: client, closed: make(chan struct{})}
-		original := hookClient.Transport
-		defer func() { hookClient.Transport = original }()
-		transport := original.(*http.Transport).Clone()
-		transport.DialContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
-		hookClient.Transport = transport
+		original := hookTransport
+		defer func() { hookTransport = original }()
+		hookTransport = original.Clone()
+		hookTransport.DialContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
 
 		go func() {
 			request, err := http.ReadRequest(bufio.NewReader(receiver))
@@ -287,7 +286,13 @@ func TestHookTest(t *testing.T) {
 				w.Header().Set("X-Reply", hookReply)
 				http.Error(w, hookReply, http.StatusBadRequest)
 			}},
-			{"timeout", noReply, func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() }},
+			{"timeout", noReply, func(_ http.ResponseWriter, request *http.Request) {
+				start := time.Now()
+				<-request.Context().Done()
+				if waited := time.Since(start); waited < 4*time.Second || waited > 8*time.Second {
+					t.Errorf("webhook-test waited %v for a reply, want about 5s", waited)
+				}
+			}},
 			{"large headers", noReply, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("X-Reply", strings.Repeat(hookReply, 2000))
 			}},
@@ -332,8 +337,8 @@ func TestHookTest(t *testing.T) {
 
 		// Go itself never proxies loopback, so the run below cannot tell whether
 		// the transport would.
-		if hookClient.Transport.(*http.Transport).Proxy != nil || hookClient.Timeout != 5*time.Second {
-			t.Fatal("the webhook client takes a proxy or has another deadline")
+		if hookTransport.Proxy != nil {
+			t.Fatal("the webhook transport takes a proxy")
 		}
 		proxy := newHookReceiver(t, func(http.ResponseWriter, *http.Request) {})
 		env := []string{"NO_PROXY=", "no_proxy="}

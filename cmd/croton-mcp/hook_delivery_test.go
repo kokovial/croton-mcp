@@ -32,7 +32,7 @@ func (f watchFixture) startHook(t *testing.T, receiver *hookReceiver) *inboxWatc
 	return f.startWith(t, watchHookPrompt(receiver.port), "--hook", writeHook(t, receiver.port, hookTestKey, ""))
 }
 
-// TestInboxHook is not parallel: it signals this process, replaces the client's
+// TestInboxHook is not parallel: it signals this process, replaces the webhook
 // transport and redirects standard error.
 func TestInboxHook(t *testing.T) {
 	defer log.SetOutput(log.Writer())
@@ -67,15 +67,14 @@ func TestInboxHook(t *testing.T) {
 			t.Fatal("two events had the same eventId")
 		}
 
-		// Without the option, the client that sends events dials nothing.
-		original := hookClient.Transport
-		defer func() { hookClient.Transport = original }()
-		transport := original.(*http.Transport).Clone()
-		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		// Without the option, the transport that sends events dials nothing.
+		original := hookTransport
+		defer func() { hookTransport = original }()
+		hookTransport = original.Clone()
+		hookTransport.DialContext = func(context.Context, string, string) (net.Conn, error) {
 			t.Error("a watch without --hook sent an event")
 			return nil, errors.New("refused")
 		}
-		hookClient.Transport = transport
 		w = f.start(t)
 		f.deliver(t, testkit.MessageSeed{})
 		w.tick(t)
@@ -103,11 +102,15 @@ func TestInboxHook(t *testing.T) {
 		for range 21 {
 			f.deliver(t, testkit.MessageSeed{})
 		}
+		before := f.count("EXAMINE")
 		w.tick(t)
 		counts := "New Inbox entries: 20, more remaining to check\n"
 		w.requireWait(t, time.Second, counts)
 		receiver.requireConnections(t, 1)
 		checked := len(f.server.Commands())
+		if got := f.count("EXAMINE") - before; got != 1 {
+			t.Fatalf("watch sent %d EXAMINEs by its first retry wait, want only the one for the page", got)
+		}
 		w.tick(t)
 		w.requireWait(t, 4*time.Second, counts)
 		receiver.requireConnections(t, 2)
@@ -158,6 +161,10 @@ func TestInboxHook(t *testing.T) {
 			replies    []http.HandlerFunc
 		}{
 			{"Redirect", refused, []http.HandlerFunc{answer(http.StatusFound)}},
+			{"MalformedRedirect", refused, []http.HandlerFunc{func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", "/%zz")
+				w.WriteHeader(http.StatusFound)
+			}}},
 			{"BadRequest", refused, []http.HandlerFunc{answer(http.StatusBadRequest)}},
 			{"RefusedRetry", refused, []http.HandlerFunc{answer(http.StatusInternalServerError), answer(http.StatusUnauthorized)}},
 			{"ThirdFailure", failed, []http.HandlerFunc{answer(http.StatusTooManyRequests), notHTTP(t), answer(599)}},
@@ -205,14 +212,14 @@ func TestInboxHook(t *testing.T) {
 				receiver := newHookReceiver(t, answer(http.StatusServiceUnavailable))
 				w := f.startHook(t, receiver)
 				f.deliver(t, testkit.MessageSeed{})
+				before := f.count("EXAMINE")
 				w.tick(t)
 				w.requireWait(t, time.Second, counts)
-				before := f.count("EXAMINE")
 				test.stop(t, w)
 				w.requireEnd(t, test.want, counts)
 				receiver.requireConnections(t, 1)
-				if got := f.count("EXAMINE") - before; got != 0 {
-					t.Fatalf("stopped watch sent %d EXAMINEs", got)
+				if got := f.count("EXAMINE") - before; got != 1 {
+					t.Fatalf("stopped watch sent %d EXAMINEs, want only the one for the page", got)
 				}
 			})
 		}

@@ -20,14 +20,11 @@ import (
 	"github.com/kokovial/croton-mcp/internal/config"
 )
 
-// hookClient reaches only the address it is given: its transport takes no
-// proxy from the environment, and it follows no redirect. Each request has a
-// new connection, which the transport never retries.
-var hookClient = &http.Client{
-	Timeout:       5 * time.Second,
-	Transport:     &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+// hookTransport reaches only the address it is given: it takes no proxy from
+// the environment. Each request has a new connection, which it never retries.
+// An http.Client would parse a redirect's Location even if told not to follow
+// it, and lose the reply's status when that fails.
+var hookTransport = &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10}
 
 // runHookTest sends one synthetic event to the owner's loopback receiver after
 // confirmation on the owner's terminal. It reads no mail configuration.
@@ -88,8 +85,10 @@ func newHookEvent(hook config.Hook, kind string, count int) hookEvent {
 }
 
 // post sends the event once and returns the reply's status, or 0 without a
-// valid reply. The client's own error can quote the reply, so it is dropped.
+// valid reply. The transport's own error can quote the reply, so it is dropped.
 func (e hookEvent) post(ctx context.Context) int {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, e.destination, bytes.NewReader(e.body))
 	if err != nil {
 		return 0
@@ -101,7 +100,7 @@ func (e hookEvent) post(ctx context.Context) int {
 
 	// The transport logs what a receiver sends before it gets the request.
 	log.SetOutput(io.Discard)
-	response, err := hookClient.Do(request)
+	response, err := hookTransport.RoundTrip(request)
 	if err != nil {
 		return 0
 	}

@@ -110,7 +110,7 @@ func (f watchFixture) dropExamine(t *testing.T) {
 
 // requireRefusal replaces the credential helper with one that leaves a trace.
 // The returned function requires that watch-inbox ended with want before it ran
-// that helper or sent Bridge a command.
+// that helper or connected to Bridge.
 func (f watchFixture) requireRefusal(t *testing.T) func(err error, stderr, want string) {
 	t.Helper()
 	sentinel := filepath.Join(t.TempDir(), "helper-ran")
@@ -129,8 +129,8 @@ func (f watchFixture) requireRefusal(t *testing.T) func(err error, stderr, want 
 		if _, err := os.Lstat(sentinel); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal("a refused watch-inbox ran the credential helper")
 		}
-		if sent := f.server.Commands(); len(sent) != 0 {
-			t.Fatalf("a refused watch-inbox sent %+v", sent)
+		if got := f.server.PeakConnections(); got != 0 {
+			t.Fatalf("a refused watch-inbox had %d Bridge connections open at once", got)
 		}
 	}
 }
