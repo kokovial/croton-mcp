@@ -36,6 +36,10 @@ const (
 
 	// formattedNotice is the line above a quote rebuilt as formatted HTML.
 	formattedNotice = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]\n"
+
+	// formattedOnlyNotice replaces formattedNotice when the source also has a
+	// plain version.
+	formattedOnlyNotice = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown. The separate plain-text version was not used.]\n"
 )
 
 type forwardInput struct {
@@ -43,8 +47,8 @@ type forwardInput struct {
 	To        string `json:"to"`
 	Text      string `json:"text"`
 	TextOnly  bool   `json:"text_only"`
-	// ConvertHTML renders an HTML-only source as text, and PreserveHTML as
-	// formatted HTML beside its text. Only create_forward_draft sets either.
+	// ConvertHTML renders an HTML-only source as text, and PreserveHTML the
+	// HTML of a source as formatted HTML beside its text. Only create_forward_draft sets either.
 	ConvertHTML  bool `json:"-"`
 	PreserveHTML bool `json:"-"`
 }
@@ -222,6 +226,8 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		authored += "\n\n"
 	}
 	switch {
+	case source.PlainUnused:
+		authored += formattedOnlyNotice
 	case in.PreserveHTML:
 		authored += formattedNotice
 	case source.Converted:

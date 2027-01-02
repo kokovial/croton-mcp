@@ -37,7 +37,10 @@ type ForwardSource struct {
 	Converted bool
 	// HTML is the formatted body that Text was rendered from. Only
 	// preserveHTML sets it.
-	HTML             string
+	HTML string
+	// PlainUnused reports that preserveHTML took the HTML of a message that
+	// also has a plain version, which was not read.
+	PlainUnused      bool
 	Omissions        ForwardOmissions
 	ConnectionClosed <-chan struct{}
 }
@@ -75,8 +78,11 @@ type ForwardOmissions struct {
 // Without it, a message refused only for want of that conversion returns
 // CodeHTMLOnly, from its BODYSTRUCTURE alone.
 //
-// With preserveHTML, only such an HTML body is taken, under the same checks.
-// formattedHTML rebuilds it, and Text is rendered from the rebuilt HTML.
+// With preserveHTML, only such an HTML body is taken, under the same checks,
+// or the HTML of one multipart/alternative of exactly a plain and then an HTML
+// part in the same place. The MIME headers of both parts are checked, but the
+// plain section is never fetched. formattedHTML rebuilds the HTML, and Text is
+// rendered from the rebuilt HTML.
 func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
@@ -182,7 +188,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			closed = first
 		}
 		source = ForwardSource{Login: worker.login, ConnectionClosed: closed,
-			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted, HTML: formatted,
+			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted, HTML: formatted, PlainUnused: plan.plain != nil,
 			Attachments: attachments, Omissions: plan.omissions}
 		return nil
 	})
@@ -196,7 +202,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 // before a limit: every part is visited, no leaf is sized, and a structure
 // over the part limit leaves plan.remaining negative and no leaf selected.
 func selectForward(structure bodyStructure, bounds Bounds, textOnly, convertHTML, preserveHTML bool, sections []string, approved []AttachmentMetadata) (*forwardSelection, []*attachmentLeaf, error) {
-	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML}
+	plan := &forwardSelection{remaining: bounds.MaxMimeParts, convertHTML: convertHTML || preserveHTML, preserveHTML: preserveHTML}
 	limit := MaxDraftMIMEBytes
 	if preserveHTML {
 		plan.remaining, limit = math.MaxInt, math.MaxInt
@@ -282,6 +288,11 @@ type forwardSelection struct {
 	omissions ForwardOmissions
 	// convertHTML accepts an HTML body as the section when none is plain.
 	convertHTML bool
+	// preserveHTML also accepts the HTML of a plain and HTML pair. pairHTML
+	// is the path of that HTML, and plain the section it replaced.
+	preserveHTML bool
+	pairHTML     []int
+	plain        *textSection
 	// files are the dotted sections of the entities counted as files.
 	files []string
 }
@@ -366,6 +377,9 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		plan.inline = append(plan.inline, inline)
 	}
 
+	// An HTML body is the whole message or opens its multipart/mixed.
+	opening := len(path) == 0 || (parent == mixed && slices.Equal(path, []int{1}))
+
 	switch entity.mediaType {
 	case "multipart/related":
 		if parent != alternative || !forwardParameter(params, entity.parameters, "type") ||
@@ -378,6 +392,10 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		if plan.section != nil {
 			return errorCode(CodeUnsupported)
 		}
+		if plan.preserveHTML && opening && entity.mediaType == alternative && len(entity.children) == 2 &&
+			entity.children[0].MediaType() == "text/plain" && entity.children[1].MediaType() == "text/html" {
+			plan.pairHTML = append(slices.Clone(path), 2)
+		}
 
 		for index, child := range entity.children {
 			if err := plan.visit(child, append(slices.Clone(path), index+1), entity.mediaType); err != nil {
@@ -388,7 +406,7 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 			return errorCode(CodeUnsupported)
 		}
 		// A converted body may be followed only by files, and by at least one.
-		if plan.section.source == TextSourceHTML && (len(plan.files) == 0 || plan.omissions.AttachedMessages > 0) {
+		if entity.mediaType == mixed && plan.section.source == TextSourceHTML && (len(plan.files) == 0 || plan.omissions.AttachedMessages > 0) {
 			return errorCode(CodeUnsupported)
 		}
 	case "text/plain":
@@ -401,10 +419,12 @@ func (plan *forwardSelection) visit(structure bodyStructure, path []int, parent 
 		}
 		plan.selectText(entity, structure.(*singlePartStructure), path, TextSourcePlain)
 	case "text/html":
-		if plan.convertHTML && (len(path) == 0 || (parent == mixed && slices.Equal(path, []int{1}))) {
+		paired := plan.section != nil && slices.Equal(path, plan.pairHTML)
+		if paired || (plan.convertHTML && opening) {
 			if !forwardParameter(params, entity.parameters, "charset") {
 				return errorCode(CodeUnsupported)
 			}
+			plan.plain = plan.section
 			plan.selectText(entity, structure.(*singlePartStructure), path, TextSourceHTML)
 			return nil
 		}
@@ -487,8 +507,12 @@ func (plan *forwardSelection) readHeaders(ctx context.Context, session bridgeSes
 		if _, truncated := boundedHeaderCount(raw, defaultMaxHeaderCount); truncated {
 			return CanonicalHeaders{}, errorCode(CodeBoundsExceeded)
 		}
+		section := plan.section
+		if plan.plain != nil && entity.mediaType == "text/plain" {
+			section = plan.plain
+		}
 		message, err := mail.ReadMessage(bytes.NewReader(raw))
-		if err != nil || !entity.validHeader(message.Header, plan.section) {
+		if err != nil || !entity.validHeader(message.Header, section) {
 			return CanonicalHeaders{}, errorCode(CodeUnsupported)
 		}
 
@@ -602,7 +626,7 @@ func (entity inlineEntity) validHeader(header mail.Header, section *textSection)
 	if strings.HasPrefix(kind, "multipart/") {
 		return strings.EqualFold(transfer, "7bit") || strings.EqualFold(transfer, "8bit") || strings.EqualFold(transfer, "binary")
 	}
-	// HTML beside a plain section is never read.
+	// HTML beside a selected plain section is never read.
 	if kind != "text/plain" && (kind != "text/html" || section.source != TextSourceHTML) {
 		return true
 	}

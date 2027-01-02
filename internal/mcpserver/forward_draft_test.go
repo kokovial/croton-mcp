@@ -549,16 +549,19 @@ func TestCreateForwardDraft(t *testing.T) {
 		}
 		f.requireNoBridge(t, "a convertHtml that is not a boolean")
 
-		// A plain alternative is quoted as it is, without the notice.
+		// A plain alternative is quoted as it is, without the notice, whether
+		// or not convertHtml is true.
 		f.set(multiStructure("alternative", plainStructure("Hello"), html("<p>Other")), "1", "Hello")
 		f.setMIME(map[string]string{"HEADER": "Content-Type: multipart/alternative; boundary=a\r\n", "1.MIME": plainMIME, "2.MIME": htmlHeader})
 		f.takeLog()
-		if text := resultText(t, save(nil)); text != `{"outcome":"accepted","omissions":{"htmlAlternatives":1,"files":0,"attachedMessages":0}}` {
-			t.Fatalf("result = %s, want the omitted HTML alternative", text)
-		}
-		literal, _ := f.requirePartsAppend(t, append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", "UID FETCH 1 (UID BODY.PEEK[2.MIME])", sectionPeek("1", len("Hello"))))
-		if text := plainDraftText(t, literal); text != strings.ReplaceAll(forwardQuote("Hello"), "\n", "\r\n") {
-			t.Fatalf("text = %q, want the plain quote alone", text)
+		for _, convert := range []bool{false, true} {
+			if text := resultText(t, save(map[string]any{"convertHtml": convert})); text != `{"outcome":"accepted","omissions":{"htmlAlternatives":1,"files":0,"attachedMessages":0}}` {
+				t.Fatalf("convertHtml %t: result = %s, want the omitted HTML alternative", convert, text)
+			}
+			literal, _ := f.requirePartsAppend(t, append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", "UID FETCH 1 (UID BODY.PEEK[2.MIME])", sectionPeek("1", len("Hello"))))
+			if text := plainDraftText(t, literal); text != strings.ReplaceAll(forwardQuote("Hello"), "\n", "\r\n") {
+				t.Fatalf("convertHtml %t: text = %q, want the plain quote alone", convert, text)
+			}
 		}
 
 		// HTML before one PDF, which is omitted only by consent or saved.
@@ -576,7 +579,7 @@ func TestCreateForwardDraft(t *testing.T) {
 		requireNoSMTP(t, peer, "an addressed HTML-only draft")
 		reads := append(header, "UID FETCH 1 (UID BODY.PEEK[1.MIME])", sectionPeek("1", len(body)))
 		requireForwardOutcome(t, save(map[string]any{"omitUnselected": true}), "accepted", 1, 0)
-		literal, _ = f.requirePartsAppend(t, reads)
+		literal, _ := f.requirePartsAppend(t, reads)
 		if text := plainDraftText(t, literal); text != strings.ReplaceAll(convertedNotice+forwardQuote("Receipt"), "\n", "\r\n") {
 			t.Fatalf("text = %q, want the converted quote", text)
 		}
