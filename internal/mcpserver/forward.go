@@ -33,6 +33,9 @@ const (
 
 	// convertedNotice is the line above a quote rendered from HTML.
 	convertedNotice = "[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n"
+
+	// formattedNotice is the line above a quote rebuilt as formatted HTML.
+	formattedNotice = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]\n"
 )
 
 type forwardInput struct {
@@ -40,9 +43,10 @@ type forwardInput struct {
 	To        string `json:"to"`
 	Text      string `json:"text"`
 	TextOnly  bool   `json:"text_only"`
-	// ConvertHTML renders an HTML-only source as text. Only
-	// create_forward_draft sets it.
-	ConvertHTML bool `json:"-"`
+	// ConvertHTML renders an HTML-only source as text, and PreserveHTML as
+	// formatted HTML beside its text. Only create_forward_draft sets either.
+	ConvertHTML  bool `json:"-"`
+	PreserveHTML bool `json:"-"`
 }
 
 type forwardPreview struct {
@@ -64,7 +68,8 @@ type forwardPreview struct {
 	// HTML is the text/html alternative of Body, rendered from it. Only
 	// send_draft, for format normal, and send_mail,
 	// send_mail_with_attachments, reply_mail, reply_mail_with_attachments and
-	// reply_all_mail, for normal or simple, set it.
+	// reply_all_mail, for normal or simple, set it. create_forward_draft, for
+	// preserveHtml, sets one whose quote Body was rendered from instead.
 	HTML string `json:"-"`
 	// Cc and Bcc follow To in the envelope. send_mail and reply_mail set
 	// them; create_draft, create_forward_draft, edit_draft and send_draft
@@ -205,7 +210,7 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 
-	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, in.ConvertHTML, partIDs, approved)
+	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, in.ConvertHTML, in.PreserveHTML, partIDs, approved)
 	if err != nil {
 		return forwardPreview{}, nil, mapAdapterError(err)
 	}
@@ -216,15 +221,22 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 	if authored != "" {
 		authored += "\n\n"
 	}
-	if source.Converted {
+	switch {
+	case in.PreserveHTML:
+		authored += formattedNotice
+	case source.Converted:
 		authored += convertedNotice
 	}
-	body := fmt.Sprintf("%s---------- Forwarded message ----------\nFrom: %s\nDate: %s\nSubject: %s\n\n%s",
-		authored, source.From, source.Date, source.Subject, source.Text)
+	quote := strings.ReplaceAll(fmt.Sprintf("%s---------- Forwarded message ----------\nFrom: %s\nDate: %s\nSubject: %s\n\n",
+		authored, source.From, source.Date, source.Subject), "\n", "\r\n")
+	formatted := ""
+	if in.PreserveHTML {
+		formatted = normalHTML(quote) + strings.ReplaceAll(source.HTML, "\n", "\r\n")
+	}
 
 	return forwardPreview{
 		From: source.Login, To: in.To, Subject: strings.TrimSpace("Fwd: " + strings.Join(strings.Fields(source.Subject), " ")),
-		Body: strings.ReplaceAll(body, "\n", "\r\n"), Omissions: source.Omissions, Attachments: source.Attachments,
+		Body: quote + strings.ReplaceAll(source.Text, "\n", "\r\n"), HTML: formatted, Omissions: source.Omissions, Attachments: source.Attachments,
 	}, source.ConnectionClosed, ""
 }
 

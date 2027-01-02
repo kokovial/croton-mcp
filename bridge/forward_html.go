@@ -1,6 +1,9 @@
 package bridge
 
 import (
+	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -22,6 +25,107 @@ func forwardHTML(source string) (string, error) {
 		return "", errorCode(CodeUnsupported)
 	}
 	return out.text.String(), nil
+}
+
+// formattedHTML rebuilds the complete decoded HTML source, offline, from a
+// fixed list of elements. It writes every tag itself and the source's text
+// escaped, and no attribute but a small colspan or rowspan. Like forwardHTML,
+// it keeps text that CSS would hide. More than MaxForwardMIMEBytes is refused.
+func formattedHTML(source string) (string, error) {
+	document, err := html.Parse(strings.NewReader(strings.TrimPrefix(source, "\ufeff")))
+	if err != nil {
+		return "", errorCode(CodeUnsupported)
+	}
+	var out strings.Builder
+	formatNode(&out, document, false)
+	if out.Len() > MaxForwardMIMEBytes {
+		return "", errorCode(CodeBoundsExceeded)
+	}
+	return out.String(), nil
+}
+
+// formatNode writes nothing more once out is over the limit: misnested source
+// can parse into a far larger tree.
+func formatNode(out *strings.Builder, node *html.Node, pre bool) {
+	if out.Len() > MaxForwardMIMEBytes {
+		return
+	}
+	tag := ""
+	switch node.Type {
+	case html.TextNode:
+		text := node.Data
+		if !pre {
+			// forwardHTML collapses these, which only a character reference
+			// can name here, so the text check never sees them.
+			text = strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) && unicode.IsSpace(r) && r != '\n' && r != '\t' {
+					return ' '
+				}
+				return r
+			}, text)
+		}
+		out.WriteString(html.EscapeString(text))
+		return
+	case html.ElementNode:
+		switch node.Data {
+		case "head", "script", "style", "template", "noscript", "iframe", "noembed", "noframes",
+			"textarea", "select", "object", "svg", "math":
+			return
+		case "br":
+			out.WriteString("<br>")
+			return
+		case "table":
+			// Without its element, a caption's content is not valid in a table.
+			for child := range node.ChildNodes() {
+				if isCaption(child) {
+					formatNode(out, child, pre)
+				}
+			}
+			tag = "table"
+		case "thead", "tbody", "tfoot", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6",
+			"p", "div", "ul", "ol", "li", "pre", "strong", "b", "em", "i":
+			tag = node.Data
+		}
+	}
+
+	if tag != "" {
+		out.WriteString("<" + tag)
+		if tag == "td" || tag == "th" {
+			writeSpans(out, node)
+		}
+		out.WriteString(">")
+	}
+	if tag == "pre" {
+		// HTML drops one line end here, so a line end of the content stays.
+		out.WriteString("\n")
+		pre = true
+	}
+	for child := range node.ChildNodes() {
+		if tag != "table" || !isCaption(child) {
+			formatNode(out, child, pre)
+		}
+	}
+	if tag != "" {
+		out.WriteString("</" + tag + ">")
+	}
+}
+
+func isCaption(node *html.Node) bool {
+	return node.Type == html.ElementNode && node.Data == "caption"
+}
+
+// writeSpans writes the cell's colspan and rowspan, each only when it is a
+// whole number from 2 to 20.
+func writeSpans(out *strings.Builder, cell *html.Node) {
+	for _, name := range []string{"colspan", "rowspan"} {
+		index := slices.IndexFunc(cell.Attr, func(attr html.Attribute) bool { return attr.Key == name })
+		if index < 0 {
+			continue
+		}
+		if span, err := strconv.Atoi(cell.Attr[index].Val); err == nil && span >= 2 && span <= 20 {
+			fmt.Fprintf(out, ` %s="%d"`, name, span)
+		}
+	}
 }
 
 // forwardRenderer holds back separators until something follows them, so

@@ -2990,11 +2990,12 @@ so Croton cannot detect a missing one.
 
 ### `create_forward_draft`
 
-`create_forward_draft` saves one inline plain-text forward of one message to
-the account's Drafts mailbox in a single call over stdio or HTTP, optionally
-with independent copies of one to ten of that message's own attachments, so
-the user can review the quote and files there before a separate send
-decision. It never sends it; see [`send_draft`](#send_draft). It is listed,
+`create_forward_draft` saves one inline forward of one message, as plain text
+unless [`preserveHtml`](#formatted-receipts) is `true`, to the account's
+Drafts mailbox in a single call over stdio or HTTP, optionally with
+independent copies of one to ten of that message's own attachments, so the
+user can review the quote and files there before a separate send decision. It
+never sends it; see [`send_draft`](#send_draft). It is listed,
 omitted and refused by name under the rules of
 [`create_draft`](#create_draft): it needs writes on and `mail.organize`
 granted by the stdio `writes.groups` list or the HTTP grant, or
@@ -3011,14 +3012,16 @@ settings. It never changes the source message.
 | `partIds` (optional) | one to ten distinct `partId` values that [`list_attachments`](#list_attachments) listed for the same message as `messageId`, under the [`forward_with_attachments`](#forward_with_attachments) rules |
 | `omitUnselected` (optional) | `true` to consent to omitting the message's files and attached messages that `partIds` does not select |
 | `convertHtml` (optional) | `true` to save a message whose only body is HTML as [converted text](#html-only-mail); omit it or give `false` to refuse such a message, with [`html_only`](#html_only) when only the conversion is missing |
+| `preserveHtml` (optional) | `true` to save such a message with [its tables and basic formatting kept](#formatted-receipts) instead; it cannot be `true` together with `convertHtml`, and omitting it or giving `false` changes nothing |
 | `returnId` (optional) | `true` to also return the saved draft's `messageId` when Bridge reports it; omit it or give `false` for the outcome and omissions alone |
 
 Malformed arguments return `invalid_argument` and more than ten addresses or
 parts return `bounds_exceeded`, both before any Bridge command. This
 includes a missing `messageId`, an empty `partIds`, the `to`, `cc` and
-`from` refusals of `create_draft`, a `convertHtml` or `returnId` that is not
-a boolean, such as null or a string, and any other field such as `subject`,
-`bcc`, `uploadId` or `text_only`. Field names are case-sensitive. A part ID of
+`from` refusals of `create_draft`, a `convertHtml`, `preserveHtml` or
+`returnId` that is not a boolean, such as null or a string, `convertHtml` and
+`preserveHtml` both `true`, and any other field such as `subject`, `bcc`,
+`uploadId` or `text_only`. Field names are case-sensitive. A part ID of
 another message, or the same part named twice, returns
 `invalid_argument`, and a message ID used as a part ID, or an ID this Croton
 process did not issue, returns `stale_id`, also before any Bridge command.
@@ -3090,6 +3093,46 @@ This line stands above the forwarded-message header:
 - Text is never truncated. With its notice and quote it must fit the limit of
   16 384 bytes above.
 
+#### Formatted receipts
+
+Converted text can make an amount look like it belongs to the wrong item.
+With `preserveHtml: true`, the draft instead holds HTML that Croton builds
+from the message's own, with a plain-text version beside it, for the user to
+review. **Review and send this draft in Proton: `send_draft` refuses it.**
+Croton does not promise that Proton shows it exactly like the original.
+
+It takes the same two layouts as `convertHtml`: HTML as the whole message, or
+as the first part of a top-level `multipart/mixed` body followed only by
+files, at least one. Any other message returns `unsupported`, including one
+that also has a plain body, and is never saved as plain text instead. The
+consent, `partIds`, size, header, decoding, nesting, control-character and
+no-text rules of `convertHtml` apply, and nothing the HTML names is fetched
+or run.
+
+This line stands above the forwarded-message header in both versions:
+
+```text
+[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]
+```
+
+- Kept elements are `table`, `thead`, `tbody`, `tfoot`, `tr`, `td`, `th`, `h1`
+  to `h6`, `p`, `div`, `br`, `ul`, `ol`, `li`, `pre`, `strong`, `b`, `em` and
+  `i`. The only attributes are `colspan` and `rowspan` on `td` and `th`, each
+  a whole number from 2 to 20; any other value is left out.
+- `head`, `script`, `style`, `template`, `noscript`, `iframe`, `noembed`,
+  `noframes`, `textarea`, `select`, `object`, `svg` and `math` are left out
+  with their content, and so are images.
+- Every other element, such as `a`, is removed and its text stays, with
+  nothing put in its place, so the text of two neighbouring elements such as
+  `section` can run together. The text of a `caption` stands before its table.
+- Colors, widths, borders, alignment, images and link addresses are lost. An
+  address the sender typed as visible text stays, and text hidden with CSS is
+  shown.
+- The plain version is the new HTML converted by the `convertHtml` rules, so
+  both show the same text. With its notice and quote it must fit the limit of
+  16 384 bytes above, and the HTML version, with the same lines above it,
+  262,144 bytes; a larger one returns `bounds_exceeded` before any `APPEND`.
+
 #### Saving the forward
 
 From is the Bridge login that read the message. With `from`, it is instead
@@ -3099,7 +3142,8 @@ the address that the owner approved for that login in
 `APPEND`. Within the call, Croton fixes the MIME of `create_draft`: From,
 one To field only when `to` is given, one Cc field only when `cc` is
 nonempty, Date, a fresh `Message-ID`, the encoded subject and the
-quoted-printable text. With `partIds`, that text is the first part of a
+quoted-printable text, which with `preserveHtml` is a `multipart/alternative`
+of the plain and HTML versions. With `partIds`, that text is the first part of a
 `multipart/mixed` body, followed by each file in order under a generated
 file name, `attachment-1.bin` to `attachment-10.bin`, as for `create_draft`.
 The sender's file names, types and other part headers are never copied,

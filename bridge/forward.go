@@ -33,7 +33,10 @@ type ForwardSource struct {
 	Login, From, Date, Subject, Text string
 	Attachments                      [][]byte
 	// Converted reports that Text was rendered from an HTML body.
-	Converted        bool
+	Converted bool
+	// HTML is the formatted body that Text was rendered from. Only
+	// preserveHTML sets it.
+	HTML             string
 	Omissions        ForwardOmissions
 	ConnectionClosed <-chan struct{}
 }
@@ -70,7 +73,10 @@ type ForwardOmissions struct {
 // checks and rendered as text. A plain section is still taken as it is.
 // Without it, a message refused only for want of that conversion returns
 // CodeHTMLOnly, from its BODYSTRUCTURE alone.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
+//
+// With preserveHTML, only such an HTML body is taken, under the same checks.
+// formattedHTML rebuilds it, and Text is rendered from the rebuilt HTML.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -101,8 +107,8 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return err
 		}
 
-		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML, sections, approved)
-		if !convertHTML && CodeOf(err) == CodeUnsupported {
+		plan, leaves, err := selectForward(structure, bounds, textOnly, convertHTML || preserveHTML, sections, approved)
+		if !convertHTML && !preserveHTML && CodeOf(err) == CodeUnsupported {
 			if _, _, convertErr := selectForward(structure, bounds, textOnly, true, sections, approved); convertErr == nil {
 				return errorCode(CodeHTMLOnly)
 			}
@@ -112,6 +118,9 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		}
 
 		section := plan.section
+		if preserveHTML && section.source != TextSourceHTML {
+			return errorCode(CodeUnsupported)
+		}
 		// Reserve one octet in both read budgets to detect an underdeclared section.
 		if uint64(section.size) >= uint64(min(bounds.MaxBodyBytes, MaxForwardMIMEBytes)) {
 			return errPreflightBounds
@@ -140,7 +149,14 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			return errorCode(CodeUnsupported)
 		}
 		converted := section.source == TextSourceHTML
+		var formatted string
 		if converted {
+			if preserveHTML {
+				if formatted, err = formattedHTML(body); err != nil {
+					return err
+				}
+				body = formatted
+			}
 			// A character reference can still name a control.
 			if body, err = forwardHTML(body); err != nil || strings.ContainsFunc(body, control) {
 				return errorCode(CodeUnsupported)
@@ -164,7 +180,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 			closed = first
 		}
 		source = ForwardSource{Login: worker.login, ConnectionClosed: closed,
-			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted,
+			From: headers.From, Date: headers.Date, Subject: headers.Subject, Text: body, Converted: converted, HTML: formatted,
 			Attachments: attachments, Omissions: plan.omissions}
 		return nil
 	})
