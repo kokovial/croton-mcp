@@ -150,7 +150,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		var formatted string
 		if converted {
 			if preserveHTML {
-				if formatted, err = formattedHTML(body); err != nil {
+				if formatted, err = formattedHTML(ctx, body); err != nil {
 					return err
 				}
 				body = formatted

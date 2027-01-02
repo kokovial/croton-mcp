@@ -3135,6 +3135,10 @@ This line stands above the forwarded-message header in both versions:
   both show the same text. With its notice and quote it must fit the limit of
   16 384 bytes above, and the HTML version, with the same lines above it,
   262,144 bytes; a larger one returns `bounds_exceeded` before any `APPEND`.
+- HTML repeats a formatting element left open, such as `b` or `font`, in
+  every later block. HTML whose parsing could copy more than 524,288 elements
+  and attributes that way, counting those of `html` and `body` at every tag,
+  returns `bounds_exceeded` before any `APPEND`.
 
 #### Saving the forward
 

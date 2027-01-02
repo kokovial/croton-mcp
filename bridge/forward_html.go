@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"context"
 	"fmt"
-	"regexp"
+	"io"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,9 +34,14 @@ func forwardHTML(source string) (string, error) {
 // fixed list of elements. It writes every tag itself and the source's text
 // escaped, and no attribute but a small colspan or rowspan. Like forwardHTML,
 // it keeps text that CSS would hide. More than MaxForwardMIMEBytes is refused,
-// and so is a result whose text has no visible character.
-func formattedHTML(source string) (string, error) {
-	document, err := html.Parse(strings.NewReader(boundedHTML(strings.TrimPrefix(source, "\ufeff"))))
+// and so are source that takes more than maxParseWork to parse and a result
+// whose text has no visible character. Parsing stops when ctx ends.
+func formattedHTML(ctx context.Context, source string) (string, error) {
+	reader := &parseReader{ctx: ctx, source: strings.TrimPrefix(source, "\ufeff")}
+	document, err := html.ParseWithOptions(reader, reader.option())
+	if reader.err != nil {
+		return "", reader.err
+	}
 	if err != nil {
 		return "", errorCode(CodeUnsupported)
 	}
@@ -49,22 +56,64 @@ func formattedHTML(source string) (string, error) {
 	return out.String(), nil
 }
 
-var (
-	growingTag = regexp.MustCompile(`(?i)<(html|body|a|b|big|code|em|font|i|nobr|s|small|strike|strong|tt|u)([ \t\r\n\f/])`)
-	styledFont = regexp.MustCompile(`(?i)<font><link([^<>]*[ \t\r\n\f/"'](?:color|face|size)[ \t\r\n\f/=>])`)
-)
+// maxParseWork limits the elements and attributes that the parser may copy.
+// Ordinary mail leaves few elements open and stays far below it.
+const maxParseWork = 1 << 19
 
-// boundedHTML keeps the work of html.Parse in proportion to source. The parser
-// copies each formatting element left open into every later block, up to three
-// of a kind with equal attributes, and merges those of every html and body tag.
-// So their attributes move here to an empty link, which is neither copied nor
-// merged and, unlike most elements, ends neither a head nor an svg. That is
-// done wherever such a tag could start, even inside an attribute or literal
-// text, as only the parser knows which are tags. A font that had a color, face
-// or size keeps an empty color, as only then does it end an svg.
-func boundedHTML(source string) string {
-	source = growingTag.ReplaceAllString(source, "<$1><link$2")
-	return styledFont.ReplaceAllString(source, "<font color><link$1")
+// parseReader gives html.Parse its source one tag at a time and stops it when
+// ctx ends or its work passes maxParseWork. The parser copies each formatting
+// element left open, with its attributes, into every later block, and goes
+// through those of html and body again at each such tag. It reads on only once
+// it has handled all it was given, so its own lists then show what the next
+// tag can make it copy. It exports neither list, hence the reflection.
+type parseReader struct {
+	ctx    context.Context
+	source string
+	parser reflect.Value
+	work   int
+	err    error
+}
+
+func (reader *parseReader) option() html.ParseOption {
+	return reflect.MakeFunc(reflect.TypeFor[html.ParseOption](), func(args []reflect.Value) []reflect.Value {
+		reader.parser = args[0].Elem()
+		return nil
+	}).Interface().(html.ParseOption)
+}
+
+func (reader *parseReader) Read(buffer []byte) (int, error) {
+	if err := reader.ctx.Err(); err != nil {
+		reader.err = mapIMAPError(reader.ctx, err)
+		return 0, reader.err
+	}
+	// Only the elements after the last marker, which is no element, are copied.
+	formatting := reader.parser.FieldByName("afe")
+	for i := formatting.Len() - 1; i >= 0; i-- {
+		node := formatting.Index(i).Elem()
+		if html.NodeType(node.FieldByName("Type").Uint()) != html.ElementNode {
+			break
+		}
+		reader.work += 1 + node.FieldByName("Attr").Len()
+	}
+	// The html and body elements are the first two open ones.
+	open := reader.parser.FieldByName("oe")
+	for i := range min(open.Len(), 2) {
+		reader.work += open.Index(i).Elem().FieldByName("Attr").Len()
+	}
+	if reader.work > maxParseWork {
+		reader.err = errorCode(CodeBoundsExceeded)
+		return 0, reader.err
+	}
+	if reader.source == "" {
+		return 0, io.EOF
+	}
+	end := strings.IndexByte(reader.source, '>') + 1
+	if end == 0 {
+		end = len(reader.source)
+	}
+	n := copy(buffer, reader.source[:end])
+	reader.source = reader.source[n:]
+	return n, nil
 }
 
 type forwardFormatter struct {
