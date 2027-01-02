@@ -32,24 +32,30 @@ func richFixture(t *testing.T) (*forwardFixture, *mcp.ClientSession) {
 	return f, connectTestClient(t, Options{Mail: f.store.adapter, Forward: NewForwardPreviews(f.store.adapter), Writes: true})
 }
 
+// serveHTML replaces f's source with body as one whole HTML message.
+func serveHTML(f *forwardFixture, body string) {
+	f.set(textStructure("html", "8bit", utf8Params, len(body)), "1", body)
+	f.setMIME(map[string]string{"HEADER": richHTMLHeader})
+	f.takeLog()
+}
+
+// wholeHTMLRead is the Bridge transcript of reading a source that serveHTML set.
+func wholeHTMLRead(body string) []string {
+	return slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])", sectionPeek("1", len(body))})
+}
+
+// saveFormatted calls create_forward_draft for f's source with preserveHtml
+// and any extra arguments.
+func saveFormatted(t *testing.T, f *forwardFixture, session *mcp.ClientSession, extra map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	args := map[string]any{"messageId": f.id, "preserveHtml": true}
+	maps.Copy(args, extra)
+	return callTool(t, session, createForwardDraftTool, args)
+}
+
 func TestRichReceipt(t *testing.T) {
 	// quoteHTML opens the HTML part of a draft without the caller's text.
 	quoteHTML := normalHTML(strings.ReplaceAll(richNotice+"\n"+forwardQuote(""), "\n", "\r\n"))
-	// serve replaces f's source with body as one whole HTML message.
-	serve := func(f *forwardFixture, body string) {
-		f.set(textStructure("html", "8bit", utf8Params, len(body)), "1", body)
-		f.setMIME(map[string]string{"HEADER": richHTMLHeader})
-		f.takeLog()
-	}
-	wholeRead := func(body string) []string {
-		return slices.Concat(structureRead, []string{"UID FETCH 1 (UID BODY.PEEK[HEADER])", sectionPeek("1", len(body))})
-	}
-	save := func(t *testing.T, f *forwardFixture, session *mcp.ClientSession, extra map[string]any) *mcp.CallToolResult {
-		t.Helper()
-		args := map[string]any{"messageId": f.id, "preserveHtml": true}
-		maps.Copy(args, extra)
-		return callTool(t, session, createForwardDraftTool, args)
-	}
 
 	// A receipt with a PDF is saved once over TLS. Its HTML keeps each amount
 	// in its item's row, both parts show the same text, and the PDF is intact.
@@ -64,7 +70,7 @@ func TestRichReceipt(t *testing.T) {
 			"<p>Total <b>=E2=82=AC 8.75</b></p></body></html>\r\n" +
 			"--mixed\r\nContent-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=receipt.pdf\r\n\r\n" +
 			base64.StdEncoding.EncodeToString(pdf) + "\r\n--mixed--\r\n"
-		server, peer, session, sourceID := forwardMailbox(t, source)
+		server, peer, session, sourceID := forwardMailbox(t, source, nil)
 		parts := listParts(t, session, sourceID)
 		if len(parts) != 1 {
 			t.Fatalf("source attachments = %+v, want one", parts)
@@ -108,9 +114,9 @@ func TestRichReceipt(t *testing.T) {
 			`<table border="1"><thead><tr><th scope="col" colspan="21">Item</th></tr></thead><tfoot><tr><td rowspan="2" onclick="run()">Sum</td></tr></tfoot></table>` +
 			`<span style="display:none">Hidden</span></body></html>`
 		f, session := richFixture(t)
-		serve(f, body)
-		requireForwardOutcome(t, save(t, f, session, nil), "accepted", 0, 0)
-		literal, _ := f.requirePartsAppend(t, wholeRead(body))
+		serveHTML(f, body)
+		requireForwardOutcome(t, saveFormatted(t, f, session, nil), "accepted", 0, 0)
+		literal, _ := f.requirePartsAppend(t, wholeHTMLRead(body))
 		plain, formatted := alternative(t, literal)
 
 		want := strings.ReplaceAll(richNotice+"\n"+forwardQuote("Order\nCodePay\nSee your order or call\nItem\nSum\nHidden"), "\n", "\r\n")
@@ -152,10 +158,10 @@ func TestRichReceipt(t *testing.T) {
 	t.Run("Escape", func(t *testing.T) {
 		const body = "<p>1 &lt;u&gt;2&lt;/u&gt;</p>"
 		f, session := richFixture(t)
-		serve(f, body)
+		serveHTML(f, body)
 		f.setHeader(strings.Replace(forwardHeader, "Original  subject", `<img src="x"> & <script>s</script>`, 1))
-		requireForwardOutcome(t, save(t, f, session, map[string]any{"text": "<b>note</b>\n</p><a href='y'>&amp;"}), "accepted", 0, 0)
-		literal, _ := f.requirePartsAppend(t, wholeRead(body))
+		requireForwardOutcome(t, saveFormatted(t, f, session, map[string]any{"text": "<b>note</b>\n</p><a href='y'>&amp;"}), "accepted", 0, 0)
+		literal, _ := f.requirePartsAppend(t, wholeHTMLRead(body))
 		_, formatted := alternative(t, literal)
 		want := "&lt;b&gt;note&lt;/b&gt;<br>\r\n&lt;/p&gt;&lt;a href=&#39;y&#39;&gt;&amp;amp;<br>\r\n<br>\r\n" +
 			strings.Replace(quoteHTML, "Original  subject", "&lt;img src=&#34;x&#34;&gt; &amp; &lt;script&gt;s&lt;/script&gt;", 1) +
@@ -174,7 +180,7 @@ func TestRichReceipt(t *testing.T) {
 		structure := func(body string) string { return textStructure("html", "8bit", utf8Params, len(body)) }
 		const image = `("image" "png" NIL "<logo@sender.test>" NIL "base64" 420 NIL ("inline" NIL) NIL NIL)`
 		const pdf = `("application" "pdf" ("name" "a.pdf") NIL NIL "base64" 8 NIL ("attachment" ("filename" "a.pdf")) NIL NIL)`
-		header := wholeRead("")[:len(structureRead)+1]
+		header := wholeHTMLRead("")[:len(structureRead)+1]
 		for _, tc := range []struct {
 			name, structure, header, body string
 			reads                         []string
@@ -187,9 +193,9 @@ func TestRichReceipt(t *testing.T) {
 			{"HTML then plain", multiStructure("mixed", structure(body), plainStructure("Hello")), "", body, structureRead},
 			{"HTML and too many files then plain", multiStructure("mixed", slices.Concat([]string{structure(body)}, slices.Repeat([]string{pdf}, 60), []string{plainStructure("Hello")})...), "", body, structureRead},
 			{"related", fmt.Sprintf(`(%s %s "related" ("type" "text/html" "boundary" "r") NIL NIL NIL)`, structure(body), image), "", body, structureRead},
-			{"no text", structure(empty), richHTMLHeader, empty, wholeRead(empty)},
-			{"only zero-width text", structure(padded), richHTMLHeader, padded, wholeRead(padded)},
-			{"control reference", structure("<p>a&#27;b</p>"), richHTMLHeader, "<p>a&#27;b</p>", wholeRead("<p>a&#27;b</p>")},
+			{"no text", structure(empty), richHTMLHeader, empty, wholeHTMLRead(empty)},
+			{"only zero-width text", structure(padded), richHTMLHeader, padded, wholeHTMLRead(padded)},
+			{"control reference", structure("<p>a&#27;b</p>"), richHTMLHeader, "<p>a&#27;b</p>", wholeHTMLRead("<p>a&#27;b</p>")},
 			{"charset mismatch", structure(body), strings.Replace(richHTMLHeader, "utf-8", "iso-8859-1", 1), body, header},
 			{"transfer mismatch", structure(body), strings.Replace(richHTMLHeader, "8bit", "base64", 1), body, header},
 		} {
@@ -197,7 +203,7 @@ func TestRichReceipt(t *testing.T) {
 				f.set(tc.structure, "1", tc.body)
 				f.setMIME(map[string]string{"HEADER": tc.header})
 				f.takeLog()
-				requireToolError(t, save(t, f, session, map[string]any{"omitUnselected": true}), errUnsupported)
+				requireToolError(t, saveFormatted(t, f, session, map[string]any{"omitUnselected": true}), errUnsupported)
 				f.requireNoAppend(t, tc.reads)
 			})
 		}
@@ -213,9 +219,9 @@ func TestRichReceipt(t *testing.T) {
 			}
 			encoded, ids := f.setForwardFiles(t, namedFile("application/pdf", "report.pdf", exportPayload(600)))
 			grow(encoded[0])
-			requireToolError(t, save(t, f, session, map[string]any{"partIds": ids}), errUnsupported)
+			requireToolError(t, saveFormatted(t, f, session, map[string]any{"partIds": ids}), errUnsupported)
 			f.requireNoAppend(t, structureRead)
-			requireToolError(t, save(t, f, session, map[string]any{"partIds": ids, "preserveHtml": false}), errBoundsExceeded)
+			requireToolError(t, saveFormatted(t, f, session, map[string]any{"partIds": ids, "preserveHtml": false}), errBoundsExceeded)
 			f.requireNoAppend(t, structureRead)
 
 			headers := slices.Clip(slices.Concat(header, []string{"UID FETCH 1 (UID BODY.PEEK[1.MIME])"}))
@@ -237,12 +243,12 @@ func TestRichReceipt(t *testing.T) {
 				within := f.structure
 				grow(encoded[1])
 				t.Run(tc.name, func(t *testing.T) {
-					requireToolError(t, save(t, f, session, map[string]any{"partIds": ids}), tc.want)
+					requireToolError(t, saveFormatted(t, f, session, map[string]any{"partIds": ids}), tc.want)
 					f.requireNoAppend(t, tc.reads)
 					f.locked(func() {
 						f.structure = strings.Replace(within, ` "mixed"`, strings.Repeat(" "+pdf, 60)+` "mixed"`, 1)
 					})
-					requireToolError(t, save(t, f, session, map[string]any{"partIds": ids, "omitUnselected": true}), tc.want)
+					requireToolError(t, saveFormatted(t, f, session, map[string]any{"partIds": ids, "omitUnselected": true}), tc.want)
 					f.requireNoAppend(t, tc.reads)
 				})
 			}
@@ -272,22 +278,22 @@ func TestRichReceipt(t *testing.T) {
 			{"HTML over alone", "a" + strings.Repeat(line, 400), errBoundsExceeded},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				serve(f, tc.body)
-				result := save(t, f, session, nil)
+				serveHTML(f, tc.body)
+				result := saveFormatted(t, f, session, nil)
 				if tc.want != "" {
 					requireToolError(t, result, tc.want)
-					f.requireNoAppend(t, wholeRead(tc.body))
+					f.requireNoAppend(t, wholeHTMLRead(tc.body))
 					return
 				}
 				requireForwardOutcome(t, result, "accepted", 0, 0)
-				f.requirePartsAppend(t, wholeRead(tc.body))
+				f.requirePartsAppend(t, wholeHTMLRead(tc.body))
 			})
 		}
 	})
 
 	t.Run("Input", func(t *testing.T) {
 		f, session := richFixture(t)
-		serve(f, "<p>Receipt</p>")
+		serveHTML(f, "<p>Receipt</p>")
 		for _, args := range []map[string]any{
 			{"preserveHtml": nil},
 			{"preserveHtml": "true"},
@@ -307,7 +313,7 @@ func TestRichReceipt(t *testing.T) {
 	t.Run("Access", func(t *testing.T) {
 		f, session := richFixture(t)
 		for _, convert := range []bool{false, true} {
-			requireForwardOutcome(t, save(t, f, session, map[string]any{"preserveHtml": false, "convertHtml": convert}), "accepted", 0, 0)
+			requireForwardOutcome(t, saveFormatted(t, f, session, map[string]any{"preserveHtml": false, "convertHtml": convert}), "accepted", 0, 0)
 			literal, _ := f.requirePartsAppend(t, plainSourceRead)
 			if text := plainDraftText(t, literal); text != strings.ReplaceAll(forwardQuote("Hello"), "\n", "\r\n") {
 				t.Fatalf("convertHtml %t: text = %q, want the plain quote alone", convert, text)
@@ -315,33 +321,33 @@ func TestRichReceipt(t *testing.T) {
 		}
 
 		const body = "<p>Receipt</p>"
-		serve(f, body)
-		requireToolError(t, save(t, f, session, map[string]any{"preserveHtml": false}), errHTMLOnly)
+		serveHTML(f, body)
+		requireToolError(t, saveFormatted(t, f, session, map[string]any{"preserveHtml": false}), errHTMLOnly)
 		f.requireNoAppend(t, structureRead)
-		requireForwardOutcome(t, save(t, f, session, map[string]any{"preserveHtml": false, "convertHtml": true}), "accepted", 0, 0)
-		literal, _ := f.requirePartsAppend(t, wholeRead(body))
+		requireForwardOutcome(t, saveFormatted(t, f, session, map[string]any{"preserveHtml": false, "convertHtml": true}), "accepted", 0, 0)
+		literal, _ := f.requirePartsAppend(t, wholeHTMLRead(body))
 		if text := plainDraftText(t, literal); text != strings.ReplaceAll(convertedNotice+forwardQuote("Receipt"), "\n", "\r\n") {
 			t.Fatalf("text = %q, want the converted quote alone", text)
 		}
-		requireForwardOutcome(t, save(t, f, session, map[string]any{"convertHtml": false}), "accepted", 0, 0)
-		literal, _ = f.requirePartsAppend(t, wholeRead(body))
+		requireForwardOutcome(t, saveFormatted(t, f, session, map[string]any{"convertHtml": false}), "accepted", 0, 0)
+		literal, _ = f.requirePartsAppend(t, wholeHTMLRead(body))
 		alternative(t, literal)
 
 		f.setHTMLForward(t, body, exportPayload(600))
 		f.takeLog()
-		requireToolError(t, save(t, f, session, nil), errUnsupported)
+		requireToolError(t, saveFormatted(t, f, session, nil), errUnsupported)
 		f.requireNoAppend(t, structureRead)
-		requireForwardOutcome(t, save(t, f, session, map[string]any{"omitUnselected": true}), "accepted", 1, 0)
-		reads := slices.Insert(wholeRead(body), len(structureRead)+1, "UID FETCH 1 (UID BODY.PEEK[1.MIME])")
+		requireForwardOutcome(t, saveFormatted(t, f, session, map[string]any{"omitUnselected": true}), "accepted", 1, 0)
+		reads := slices.Insert(wholeHTMLRead(body), len(structureRead)+1, "UID FETCH 1 (UID BODY.PEEK[1.MIME])")
 		f.requirePartsAppend(t, reads)
 
 		const forwards, both = "mail.organize.forward_drafts", "mail.read,mail.organize.forward_drafts"
 		settings := owneroauth.Settings{RemoteWrites: true}
 		server := httpEndpoint(t, f.store.adapter, settings, nil, "", nil, nil, grantAccess(settings), 10*time.Second)
 		receipt := map[string]any{"omitUnselected": true, "returnId": true}
-		requireToolError(t, save(t, f, seenClient(t, server, forwards, "2026-07-28"), receipt), errAccessDenied)
+		requireToolError(t, saveFormatted(t, f, seenClient(t, server, forwards, "2026-07-28"), receipt), errAccessDenied)
 		f.requireNoBridge(t, "returnId without mail.read")
-		requireForwardReceipt(t, save(t, f, seenClient(t, server, both, "2026-07-28"), receipt), 1)
+		requireForwardReceipt(t, saveFormatted(t, f, seenClient(t, server, both, "2026-07-28"), receipt), 1)
 		f.requirePartsAppend(t, reads)
 	})
 }
@@ -389,7 +395,7 @@ func TestRichAlternative(t *testing.T) {
 	// The two versions show different totals. Only the HTML one is read,
 	// saved and shown when the draft is reopened.
 	t.Run("Choice", func(t *testing.T) {
-		server, _, session, sourceID := forwardMailbox(t, sourceHeader+pair)
+		server, _, session, sourceID := forwardMailbox(t, sourceHeader+pair, nil)
 		literal, id, sections := save(t, server, session, 0, map[string]any{"messageId": sourceID})
 		if want := []string{"HEADER", "1.MIME", "2.MIME", "2"}; !slices.Equal(sections, want) {
 			t.Fatalf("sections read = %q, want %q", sections, want)
@@ -412,7 +418,7 @@ func TestRichAlternative(t *testing.T) {
 			return "--mixed\r\n" + fileFields(kind, "filename="+name) + "\r\n" + base64.StdEncoding.EncodeToString(content) + "\r\n"
 		}
 		server, peer, session, sourceID := forwardMailbox(t, sourceHeader+"Content-Type: multipart/mixed; boundary=mixed\r\n\r\n--mixed\r\n"+pair+
-			file("application/pdf", "receipt.pdf", pdf)+file("application/zip", "terms.zip", []byte("not selected"))+"--mixed--\r\n")
+			file("application/pdf", "receipt.pdf", pdf)+file("application/zip", "terms.zip", []byte("not selected"))+"--mixed--\r\n", nil)
 		parts := listParts(t, session, sourceID)
 		if len(parts) != 2 || parts[0].Filename != "receipt.pdf" {
 			t.Fatalf("source attachments = %+v, want the PDF and one more", parts)

@@ -82,8 +82,9 @@ type ForwardOmissions struct {
 // or the HTML of one multipart/alternative of exactly a plain and then an HTML
 // part in the same place. The MIME headers of both parts are checked, but the
 // plain section is never fetched. formattedHTML rebuilds the HTML, and Text is
-// rendered from the rebuilt HTML.
-func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
+// rendered from the rebuilt HTML. Only then does keepLinks matter: it keeps the
+// links that formattedHTML allows, each with its full address in both.
+func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string, textOnly, convertHTML, preserveHTML, keepLinks bool, partIDs []string, approved []AttachmentMetadata) (ForwardSource, error) {
 	id, err := adapter.decodeMessageID(identifier)
 	if err != nil {
 		return ForwardSource{}, err
@@ -156,7 +157,7 @@ func (adapter *Adapter) ReadForwardSource(ctx context.Context, identifier string
 		var formatted string
 		if converted {
 			if preserveHTML {
-				if formatted, err = formattedHTML(ctx, body); err != nil {
+				if formatted, err = formattedHTML(ctx, body, keepLinks); err != nil {
 					return err
 				}
 				body = formatted

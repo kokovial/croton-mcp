@@ -32,11 +32,13 @@ func forwardHTML(source string) (string, error) {
 
 // formattedHTML rebuilds the complete decoded HTML source, offline, from a
 // fixed list of elements. It writes every tag itself and the source's text
-// escaped, and no attribute but a small colspan or rowspan. Like forwardHTML,
-// it keeps text that CSS would hide. More than MaxForwardMIMEBytes is refused,
-// and so are source that takes more than maxParseWork to parse and a result
-// whose text has no visible character. Parsing stops when ctx ends.
-func formattedHTML(ctx context.Context, source string) (string, error) {
+// escaped, and no attribute but a small colspan or rowspan. With keepLinks, an
+// anchor with a linkAddress also stays, with that address as its only
+// attribute and in brackets after it. Like forwardHTML, it keeps text that CSS
+// would hide. More than MaxForwardMIMEBytes is refused, and so are source that
+// takes more than maxParseWork to parse and a result whose text has no visible
+// character. Parsing stops when ctx ends.
+func formattedHTML(ctx context.Context, source string, keepLinks bool) (string, error) {
 	reader := &parseReader{ctx: ctx, source: strings.TrimPrefix(source, "\ufeff")}
 	document, err := html.ParseWithOptions(reader, reader.option())
 	if reader.err != nil {
@@ -45,7 +47,7 @@ func formattedHTML(ctx context.Context, source string) (string, error) {
 	if err != nil {
 		return "", errorCode(CodeUnsupported)
 	}
-	var out forwardFormatter
+	out := forwardFormatter{keepLinks: keepLinks}
 	formatNode(&out, document, false)
 	if out.Len() > MaxForwardMIMEBytes {
 		return "", errorCode(CodeBoundsExceeded)
@@ -69,6 +71,7 @@ const maxParseWork = 1 << 19
 type parseReader struct {
 	ctx    context.Context
 	source string
+	offset int
 	parser reflect.Value
 	work   int
 	err    error
@@ -104,21 +107,59 @@ func (reader *parseReader) Read(buffer []byte) (int, error) {
 		reader.err = errorCode(CodeBoundsExceeded)
 		return 0, reader.err
 	}
-	if reader.source == "" {
+	reader.restoreHref()
+	rest := reader.source[reader.offset:]
+	if rest == "" {
 		return 0, io.EOF
 	}
-	end := strings.IndexByte(reader.source, '>') + 1
+	end := strings.IndexByte(rest, '>') + 1
 	if end == 0 {
-		end = len(reader.source)
+		end = len(rest)
 	}
-	n := copy(buffer, reader.source[:end])
-	reader.source = reader.source[n:]
+	n := copy(buffer, rest[:end])
+	reader.offset += n
 	return n, nil
+}
+
+// restoreHref adds a second href to the anchor just opened when its tag had
+// one. The tokenizer drops a repeated attribute, and linkAddress refuses such
+// an anchor. Between tokens, the tokenizer's spans of the last tag's attributes
+// count back from offset.
+func (reader *parseReader) restoreHref() {
+	tokenizer, token := reader.parser.FieldByName("tokenizer").Elem(), reader.parser.FieldByName("tok")
+	if tokenizer.FieldByName("raw").FieldByName("end").Int() != 0 ||
+		html.TokenType(token.FieldByName("Type").Uint()) != html.StartTagToken || token.FieldByName("Data").String() != "a" {
+		return
+	}
+	open := reader.parser.FieldByName("oe")
+	anchor := (*html.Node)(open.Index(open.Len() - 1).UnsafePointer())
+	if !isAnchor(anchor) {
+		return
+	}
+	attrs := tokenizer.FieldByName("attr")
+	for i := range attrs.Len() {
+		key, value := attrs.Index(i).Index(0), attrs.Index(i).Index(1)
+		start, end := key.FieldByName("start").Int(), key.FieldByName("end").Int()
+		if !strings.EqualFold(reader.source[reader.offset+int(start):reader.offset+int(end)], "href") {
+			continue
+		}
+		// The byte after the value, such as its quote, belongs to no name.
+		rest := reader.source[reader.offset+int(value.FieldByName("end").Int())+1 : reader.offset]
+		later := html.NewTokenizer(strings.NewReader("<a " + rest))
+		later.Next()
+		for _, attr := range later.Token().Attr {
+			if attr.Key == "href" {
+				anchor.Attr = append(anchor.Attr, attr)
+			}
+		}
+		return
+	}
 }
 
 type forwardFormatter struct {
 	strings.Builder
-	visible bool
+	keepLinks bool
+	visible   bool
 }
 
 // visibleRune excludes spaces, controls and the characters that Unicode gives
@@ -156,6 +197,18 @@ func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
 		case "br":
 			out.WriteString("<br>")
 			return
+		case "a":
+			if !out.keepLinks {
+				break
+			}
+			if address := html.EscapeString(linkAddress(node)); address != "" {
+				out.WriteString(`<a href="` + address + `">`)
+				for child := range node.ChildNodes() {
+					formatNode(out, child, pre)
+				}
+				out.WriteString("</a> [" + address + "]")
+				return
+			}
 		case "table":
 			// Without its element, a caption's content is not valid in a table.
 			for child := range node.ChildNodes() {
@@ -190,6 +243,69 @@ func formatNode(out *forwardFormatter, node *html.Node, pre bool) {
 	if tag != "" {
 		out.WriteString("</" + tag + ">")
 	}
+}
+
+// maxLinkBytes limits the address of a kept link.
+const maxLinkBytes = 2048
+
+// linkAddress returns, exactly as parsed, the one href of an anchor whose
+// link may be kept, or "". Its caption must show some text and hold no element
+// but strong, b, em and i.
+func linkAddress(anchor *html.Node) string {
+	address, found := "", false
+	for _, attr := range anchor.Attr {
+		if attr.Key != "href" {
+			continue
+		}
+		if found {
+			return ""
+		}
+		address, found = attr.Val, true
+	}
+	if !plainHTTPS(address) {
+		return ""
+	}
+
+	visible := false
+	for node := range anchor.Descendants() {
+		switch node.Type {
+		case html.TextNode:
+			visible = visible || strings.ContainsFunc(node.Data, visibleRune)
+		case html.ElementNode:
+			if !slices.Contains([]string{"strong", "b", "em", "i"}, node.Data) {
+				return ""
+			}
+		}
+	}
+	if !visible {
+		return ""
+	}
+	return address
+}
+
+// plainHTTPS reports whether address is an absolute https address of printable
+// ASCII, at most maxLinkBytes long, that is only a DNS name with a dot and an
+// optional path. No escape in it may hide a slash, backslash, percent sign or
+// control.
+func plainHTTPS(address string) bool {
+	const scheme = "https://"
+	if len(address) > maxLinkBytes || len(address) < len(scheme) ||
+		strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r >= 127 || strings.ContainsRune(`?#\`, r) }) ||
+		!strings.EqualFold(address[:len(scheme)], scheme) {
+		return false
+	}
+	// A user name, a port or an escape is no part of a DNS name.
+	host, _, _ := strings.Cut(address[len(scheme):], "/")
+	if !strings.Contains(host, ".") || !dnsName(host) {
+		return false
+	}
+	for _, escape := range strings.Split(address, "%")[1:] {
+		octet, err := strconv.ParseUint(escape[:min(2, len(escape))], 16, 8)
+		if len(escape) < 2 || err != nil || octet < ' ' || octet == 127 || strings.ContainsRune(`/\%`, rune(octet)) {
+			return false
+		}
+	}
+	return true
 }
 
 func isCaption(node *html.Node) bool {

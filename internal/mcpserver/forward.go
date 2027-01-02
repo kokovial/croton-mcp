@@ -34,12 +34,12 @@ const (
 	// convertedNotice is the line above a quote rendered from HTML.
 	convertedNotice = "[Converted from HTML. Formatting, images and link addresses were left out; hidden text may be shown.]\n"
 
-	// formattedNotice is the line above a quote rebuilt as formatted HTML.
-	formattedNotice = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown.]\n"
-
-	// formattedOnlyNotice replaces formattedNotice when the source also has a
-	// plain version.
-	formattedOnlyNotice = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown. The separate plain-text version was not used.]\n"
+	// formattedNotice opens the line above a quote rebuilt as formatted HTML,
+	// and linkedNotice replaces it when links are kept. plainUnusedNotice
+	// follows either when the source also has a plain version, and then "]".
+	formattedNotice   = "[Formatted from HTML. Styling, images and link addresses were left out; hidden text may be shown."
+	linkedNotice      = "[Formatted from HTML. Styling and images were left out; hidden text may be shown. Full link addresses are shown: apps that can read Drafts can see them, and an address can open a private page. Other links keep only their caption."
+	plainUnusedNotice = " The separate plain-text version was not used."
 )
 
 type forwardInput struct {
@@ -48,9 +48,11 @@ type forwardInput struct {
 	Text      string `json:"text"`
 	TextOnly  bool   `json:"text_only"`
 	// ConvertHTML renders an HTML-only source as text, and PreserveHTML the
-	// HTML of a source as formatted HTML beside its text. Only create_forward_draft sets either.
+	// HTML of a source as formatted HTML beside its text, where KeepLinks also
+	// keeps links with their addresses. Only create_forward_draft sets any.
 	ConvertHTML  bool `json:"-"`
 	PreserveHTML bool `json:"-"`
+	KeepLinks    bool `json:"-"`
 }
 
 type forwardPreview struct {
@@ -214,7 +216,7 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		return forwardPreview{}, nil, errInvalidArgument
 	}
 
-	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, in.ConvertHTML, in.PreserveHTML, partIDs, approved)
+	source, err := mail.ReadForwardSource(ctx, in.MessageID, in.TextOnly, in.ConvertHTML, in.PreserveHTML, in.KeepLinks, partIDs, approved)
 	if err != nil {
 		return forwardPreview{}, nil, mapAdapterError(err)
 	}
@@ -226,10 +228,15 @@ func renderForwardParts(ctx context.Context, mail *bridge.Adapter, args json.Raw
 		authored += "\n\n"
 	}
 	switch {
-	case source.PlainUnused:
-		authored += formattedOnlyNotice
 	case in.PreserveHTML:
-		authored += formattedNotice
+		notice := formattedNotice
+		if in.KeepLinks {
+			notice = linkedNotice
+		}
+		if source.PlainUnused {
+			notice += plainUnusedNotice
+		}
+		authored += notice + "]\n"
 	case source.Converted:
 		authored += convertedNotice
 	}
