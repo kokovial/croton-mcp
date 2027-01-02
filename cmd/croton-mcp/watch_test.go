@@ -556,9 +556,11 @@ func TestInboxWatch(t *testing.T) {
 		cmd = setupTerminal(ctx, sh, "yes\n", "-c", `stty tostop; set -m; "$@" & wait $!`, sh, cmd.Path, "watch-inbox", "--config", f.config, "extra")
 		cmd.Env = append(os.Environ(), runMainEnv+"=1")
 		shown, err := cmd.Output()
-		before, refusal, _ := strings.Cut(string(shown), "croton-mcp: ")
-		requireRefused(err, "croton-mcp: "+strings.ReplaceAll(refusal, "\r\n", "\n"), watchBackground)
-		if strings.Contains(before, "watch-inbox") {
+		before, after, _ := strings.Cut(string(shown), "croton-mcp: ")
+		// The shell may report the finished job after the refusal line.
+		refusal := strings.SplitAfter(strings.ReplaceAll(after, "\r\n", "\n"), "\n")[0]
+		requireRefused(err, "croton-mcp: "+refusal, watchBackground)
+		if strings.Contains(before, "watch-inbox") || strings.Contains(after, "Type yes") {
 			t.Fatalf("a background watch-inbox showed %q", shown)
 		}
 
